@@ -69,24 +69,28 @@ const { values } = NodeUtil.parseArgs({
     "skip-ui-extras": { type: "boolean", default: false },
     "core-only": { type: "boolean", default: false },
     "diff-probe": { type: "boolean", default: false },
+    "terminal-probe": { type: "boolean", default: false },
   },
 });
 
 const executable = values.executable ?? DEFAULT_INSTALLED_EXE;
 const outDir = NodePath.resolve(values["out-dir"] ?? DEFAULT_OUT_DIR);
 const diffProbe = values["diff-probe"] === true;
-// --diff-probe uses --iterations for n (diff-only launches); defaults stay 5.
+const terminalProbe = values["terminal-probe"] === true;
+// --diff-probe / --terminal-probe use --iterations for n (probe-only launches); defaults stay 5.
 const iterations = Math.max(1, Number.parseInt(values.iterations ?? "5", 10) || 5);
-const idleSettleMs = diffProbe
-  ? 2_000
-  : Math.max(5_000, Number.parseInt(values["idle-settle-ms"] ?? "60000", 10) || 60_000);
+const idleSettleMs =
+  diffProbe || terminalProbe
+    ? 2_000
+    : Math.max(5_000, Number.parseInt(values["idle-settle-ms"] ?? "60000", 10) || 60_000);
 const targetFileCount = Math.max(
   100,
   Number.parseInt(values["file-count"] ?? "10000", 10) || 10_000,
 );
 const diffLines = Math.max(100, Number.parseInt(values["diff-lines"] ?? "5000", 10) || 5_000);
 const coreOnly = values["core-only"] === true;
-const skipUiExtras = diffProbe ? false : values["skip-ui-extras"] === true || coreOnly;
+const skipUiExtras =
+  diffProbe || terminalProbe ? false : values["skip-ui-extras"] === true || coreOnly;
 
 if (!NodeFS.existsSync(executable)) {
   throw new Error(`Executable missing: ${executable}`);
@@ -675,6 +679,57 @@ async function main() {
       }
       flushCsv();
     }
+  } else if (terminalProbe) {
+    // Lean path: only terminal_open_ms, n from --iterations; kill Zain between runs.
+    // launchTimed already opens the seeded thread (needed for terminal drawer cwd).
+    for (let i = 1; i <= iterations; i++) {
+      console.log(`\nZ14_ITER ${i}/${iterations} terminal-probe`);
+      killZainProcesses();
+      await NodeTimersPromises.setTimeout(1_500);
+
+      let app: ElectronApplication | undefined;
+      let home: string | undefined;
+      const freeBefore = freeRamMb();
+      try {
+        const launched = await launchTimed({
+          workspace: fixture.workspace,
+          artifactsDir: NodePath.join(artifactsRoot, `terminal-probe-${i}`),
+          providerMode: "none",
+        });
+        app = launched.app;
+        home = launched.home;
+        console.log(`Z14_TERMINAL_PROBE_SETTLE_MS=${idleSettleMs}`);
+        await NodeTimersPromises.setTimeout(idleSettleMs);
+        const termMs = await measureTerminalOpen(launched.page);
+        const value = Math.round(termMs);
+        pushRow({
+          product: PRODUCT,
+          metric: "terminal_open_ms",
+          run_index: i,
+          value,
+          unit: "ms",
+          free_ram_before_mb: freeBefore,
+          status: "OK",
+          notes: `toggle=Toggle terminal drawer; canvas=[data-terminal-owner] canvas; mode=terminal-probe; files=${fixture.fileCount}; ${fixture.note}`,
+        });
+        console.log(`Z14_TERMINAL_OPEN_MS iter=${i} value=${value}`);
+      } catch (error) {
+        pushRow({
+          product: PRODUCT,
+          metric: "terminal_open_ms",
+          run_index: i,
+          value: "",
+          unit: "ms",
+          free_ram_before_mb: freeBefore,
+          status: "FAIL",
+          notes: String(error instanceof Error ? error.message : error),
+        });
+        console.error(error);
+      } finally {
+        await safeClose(app, home);
+      }
+      flushCsv();
+    }
   } else {
     for (let i = 1; i <= iterations; i++) {
       console.log(`\nZ14_ITER ${i}/${iterations} core`);
@@ -868,7 +923,7 @@ async function main() {
   }
 
   // Optional agent-turn overhead (replay) — one run, separate launch to avoid compounding RSS.
-  if (!skipUiExtras && !diffProbe) {
+  if (!skipUiExtras && !diffProbe && !terminalProbe) {
     console.log("\nZ14_AGENT_TURN_OVERHEAD");
     killZainProcesses();
     let app: ElectronApplication | undefined;
