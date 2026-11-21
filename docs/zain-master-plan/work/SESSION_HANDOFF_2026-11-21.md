@@ -1,21 +1,20 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = tip after Y-00 NSIS evidence (see `git log -1`)
+HEAD = `d90968b9` (+ later)
 
 ## Verdict
 
-**R0a complete.** Y-00 Preview hardening Inc1+2 shipped in current NSIS (CDP cookie deny + BrowserImport quarantine). F-16 still IN_PROGRESS (A9/V1 PARTIAL). Recovery + PKG-02 MET. GATE-ID-01 / GATE-A11Y-01 NOT_MET (founder).
+**R0a complete.** F-16 much closer: C1 (Z-30 J06/J18/J21 consec×3) **PASS**; A9 PARTIAL; V1-01/V1-06 PARTIAL; TERM-01 PASS; Z-22 PASS; Y-00 Inc1+2 shipped. GATE-J13/REC-01/PKG-02 MET. GATE-ID-01 / GATE-A11Y-01 NOT_MET (founder).
 
-## Installer (current)
+## Installer
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
-SHA256 `609C7683942629DAECEBAA4D257224CEBC8FA7AE2183AF834DFADCA9703A6D13`  
-`work/Y00_NSIS_REBUILD_2026-11-21.md` · PE Company=`The Half Moon`
+SHA256 `609C7683942629DAECEBAA4D257224CEBC8FA7AE2183AF834DFADCA9703A6D13`
 
 ## Founder blockers
 
-1. Z-09 admin account
+1. Z-09 admin
 2. JetBrains Mono OFL
 3. T3 pin for Z-14
 4. DEC-17 wire allowlist → GATE-ID-01
@@ -23,9 +22,9 @@ SHA256 `609C7683942629DAECEBAA4D257224CEBC8FA7AE2183AF834DFADCA9703A6D13`
 
 ## Next agent-eligible
 
-1. Y-00 remaining (agent partition / eval outside Preview / full BrowserImport strip)
-2. F-16 V1-06 concurrent turns; Z-30 consec×3
+1. V1-06 concurrent provider turns toward PASS
+2. Y-00 remaining strip / agent partition
 3. GATE-A11Y-01 closeout
-4. R1 prep after F-16 closer
+4. Consider F-16 DONE_UNREVIEWED only when remaining PARTIAL/GAP dispositioned honestly
 
 No publish without founder approval.
