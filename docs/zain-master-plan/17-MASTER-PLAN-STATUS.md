@@ -8,40 +8,42 @@ RULE     = every line below cites evidence; no percentages
 
 ## 1. Planning tracks
 
-| Track | State | Evidence |
-|---|---|---|
-| Repository audit | DONE | 01 (code, CI, PRs, branches, history reconciliation) |
-| Competitor research (delta to V3 R10) | DONE, with stated limits | 03 §0, §5 |
-| Source verification (licenses, pins) | 42 sources: 20 VERIFIED (LICENSE re-read), 13 RECORDED_V3, 4 PROPRIETARY, 3 UNVERIFIED, 1 UNRESOLVED, 1 founder-owned | registry/zain-source-registry.csv |
-| Architecture readiness | DONE (ADR-001 confirmed; ADR-Z01..Z07) | 05 |
-| Design readiness | Proposal only; Z-17 finalizes tokens with contrast proofs | 08 §3 |
-| Task contracts | DONE for Z-01..Z-34; V3 contracts mirrored and drift-checked | 11; `zmp.py check` |
-| Registries and validator | DONE_UNREVIEWED (Z-05) | 15 |
-| Independent reviews | 4 EGM passes, 80 findings: 72 fixed, 3 partial, 3 decisions, 2 rejected with reasons | 14 |
-| Founder decisions | DONE: DEC-01..DEC-16 decided 2026-11-08 (Z-25, unreviewed) | 13 §2 |
+| Track                                 | State                                                                                                                 | Evidence                                             |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Repository audit                      | DONE                                                                                                                  | 01 (code, CI, PRs, branches, history reconciliation) |
+| Competitor research (delta to V3 R10) | DONE, with stated limits                                                                                              | 03 §0, §5                                            |
+| Source verification (licenses, pins)  | 42 sources: 20 VERIFIED (LICENSE re-read), 13 RECORDED_V3, 4 PROPRIETARY, 3 UNVERIFIED, 1 UNRESOLVED, 1 founder-owned | registry/zain-source-registry.csv                    |
+| Architecture readiness                | DONE (ADR-001 confirmed; ADR-Z01..Z07)                                                                                | 05                                                   |
+| Design readiness                      | Proposal only; Z-17 finalizes tokens with contrast proofs                                                             | 08 §3                                                |
+| Task contracts                        | DONE for Z-01..Z-34; V3 contracts mirrored and drift-checked                                                          | 11; `zmp.py check`                                   |
+| Registries and validator              | DONE_UNREVIEWED (Z-05)                                                                                                | 15                                                   |
+| Independent reviews                   | 4 EGM passes, 80 findings: 72 fixed, 3 partial, 3 decisions, 2 rejected with reasons                                  | 14                                                   |
+| Founder decisions                     | DONE: DEC-01..DEC-16 decided 2026-11-08 (Z-25, unreviewed)                                                            | 13 §2                                                |
 
 ## 2. Gates (state on 2026-11-08)
 
-| Gate | State | Evidence |
-|---|---|---|
-| GATE-PLAN-01 | MET in substance (exit 0), recorded NOT_MET until Z-05 review | 15 §1 |
-| GATE-PLAN-02 | MET in substance (35/35), recorded NOT_MET until Z-05 review | 15 §2 |
-| GATE-PRIV-03 | MET in substance (0 live credentials; DEC-16 accepted), recorded NOT_MET until Z-03 review | 18 |
-| GATE-PRIV-01 | NOT_APPLICABLE: the founder made both repositories public again at 01:31Z (DEC-02 reversed) | Z-01 evidence |
-| GATE-REV-01 | NOT MET: route authorized (DEC-01: founder T2 sign-off, OCR on ChatGPT as advisory); Z-06 dry run pending | 06 §3, 14 |
-| GATE-RES-01 | NOT MET (D:, chosen by DEC-12, has 15 GB free; needs at least 30 GB) | 09 §1 |
-| GATE-TOOL-01 | MET in substance (build shell: Node v26.12.1, pnpm 12.14.0; MSVC, SDK, Rust recorded), recorded NOT_MET until Z-07 and Z-08 close | 15 §4 |
-| All other gates | NOT MET (no build exists) | — |
+| Gate            | State                                                                                                                             | Evidence      |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| GATE-PLAN-01    | MET in substance (exit 0), recorded NOT_MET until Z-05 review                                                                     | 15 §1         |
+| GATE-PLAN-02    | MET in substance (35/35), recorded NOT_MET until Z-05 review                                                                      | 15 §2         |
+| GATE-PRIV-03    | MET in substance (0 live credentials; DEC-16 accepted), recorded NOT_MET until Z-03 review                                        | 18            |
+| GATE-PRIV-01    | NOT_APPLICABLE: the founder made both repositories public again at 01:31Z (DEC-02 reversed)                                       | Z-01 evidence |
+| GATE-REV-01     | NOT MET: route authorized (DEC-01: founder T2 sign-off, OCR on ChatGPT as advisory); Z-06 dry run pending                         | 06 §3, 14     |
+| GATE-RES-01     | NOT MET (D:, chosen by DEC-12, has 15 GB free; needs at least 30 GB)                                                              | 09 §1         |
+| GATE-TOOL-01    | MET in substance (build shell: Node v26.12.1, pnpm 12.14.0; MSVC, SDK, Rust recorded), recorded NOT_MET until Z-07 and Z-08 close | 15 §4         |
+| All other gates | NOT MET (no build exists)                                                                                                         | —             |
 
 ## 3. Blockers
 
-| Blocker | Dependency | Owner |
-|---|---|---|
-| Reviewer route qualification: OCR on the ChatGPT login, one dry-run review | Z-06 | Founder + agent |
-| Disk capacity (was D: 15 GB) | Z-07 DONE_UNREVIEWED — D: ~90.7 GB free on 2026-11-21 | — |
-| Isolated account, provider route | Z-09, Z-10 | Founder |
+| Blocker                                                                    | Dependency                                                                                        | Owner           |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | --------------- |
+| Reviewer route qualification: OCR on the ChatGPT login, one dry-run review | Z-06                                                                                              | Founder + agent |
+| Disk capacity (was D: 15 GB)                                               | Z-07 DONE_UNREVIEWED — D: ~90.7 GB free on 2026-11-21                                             | —               |
+| Isolated account, provider route                                           | Z-09 **BLOCKED_PENDING_FOUNDER_ADMIN** (runbook in work/Z09_ISOLATED_ACCOUNT_2026-11-21.md); Z-10 | Founder         |
 
 ## 4. Session handoff log
+
+**2026-11-21, Z-09 Increment 1.** Isolated-account runbook written (`work/Z09_ISOLATED_ACCOUNT_2026-11-21.md`). Agent session is Medium IL (Administrators deny-only); `New-LocalUser` probe returned Access denied. Account **not** created. Status **BLOCKED** / `BLOCKED_PENDING_FOUNDER_ADMIN`: founder runs elevated create for `ZainSmoke`, first logon, then pastes `whoami /groups` + profile listing for GATE-ISO-01.
 
 **2026-11-21 (implementation session).** Canonical checkout created at `D:\Zain-Dev` from TheHalfMoon/Zain (id 1334408699) `main`@`0a843a2`. Planning docs checked out onto local `build/first-working`. Validators: `zmp.py check` 0 errors; mutation suite 35/35; `plan_graph.py --check` 0 errors. D: free ~90.7 GB (Z-07 unblocked); build shell Node v26.12.1 / pnpm 12.14.0. Q-00 remains DONE. Founder DEC-17: all copied sources renamed to Zain. Q-01: T3 v0.1.7 (`322f6544` / tree `c18fd951`) imported; mechanical Zain rename applied across product code; provenance under `THIRD_PARTY/t3code` + `docs/vendor/t3code`. Next: Q-02 coexistence overlays, Q-03 egress strip, frozen `pnpm install`, Q-04 Windows build. Free RAM ~3 GB — avoid concurrent heavy builds.
 
@@ -133,10 +135,10 @@ run configuration instead of the shared background service.
 
 ## 5. Repository evidence
 
-| Item | Value |
-|---|---|
-| Base | `23bea38c6dd0deefcae5d5188a18a7d061ab2588` (docs/r0a-opus-start-20261102) |
-| Branch | `docs/zain-master-plan-20261108`, pushed to the now-private TheHalfMoon/Zain (no PR) |
-| Commit | recorded in the commit message history of that branch; see `git log -1` |
-| Pull request | none |
+| Item           | Value                                                                                                                                                                                                                     |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base           | `23bea38c6dd0deefcae5d5188a18a7d061ab2588` (docs/r0a-opus-start-20261102)                                                                                                                                                 |
+| Branch         | `docs/zain-master-plan-20261108`, pushed to the now-private TheHalfMoon/Zain (no PR)                                                                                                                                      |
+| Commit         | recorded in the commit message history of that branch; see `git log -1`                                                                                                                                                   |
+| Pull request   | none                                                                                                                                                                                                                      |
 | Admission note | `.csv` and `.py` under `docs/` are not admitted by the current trusted-base policy (`wepld_integrity.py:621-624` allows only `docs/**.md` and `specs/**.md`), so DEC-11 decides how the registries and tools reach `main` |

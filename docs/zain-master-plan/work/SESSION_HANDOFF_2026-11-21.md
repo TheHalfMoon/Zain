@@ -17,7 +17,7 @@ Smoke: F-14 Electron `D:\zain-build\a11y\f14-electron-f14rebuild.log` — UI 12/
 
 1. Z-17: Icon Composer PNG/ICO; founder OFL Mono fetch; hex-exception burn-down → GATE-ID-01
 2. F-14: diff hunk keyboard + close GATE-A11Y-01 with Z-17 contrast
-3. Z-09 isolated test account
+3. Z-09 **BLOCKED_PENDING_FOUNDER_ADMIN** — founder elevates and runs `work/Z09_ISOLATED_ACCOUNT_2026-11-21.md` (§1–§3) to create `ZainSmoke`
 4. Founder: T3 download for Z-14 compare; review DONE_UNREVIEWED stack
 5. R1 eligible C-* when R0 deps met
 
