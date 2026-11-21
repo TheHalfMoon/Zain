@@ -1,10 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off
 /** Playwright-for-Electron launch helpers, screenshots, and result JSON (Z-30). */
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
+import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 
 import { patchFixtureDb } from "./fixture-db.ts";
 import { seedReplayProviderSettings, resolveRepoRoot } from "./replay-provider.ts";
@@ -97,6 +99,42 @@ export async function closeInstalledApp(app: ElectronApplication | undefined) {
   child.kill("SIGKILL");
 }
 
+/** Z-21 unclean kill: force Electron PID (no app.close). Then call killStrayInstalledZain. */
+export async function killInstalledAppUnclean(app: ElectronApplication | undefined) {
+  if (!app) return;
+  const child = app.process();
+  const pid = child.pid;
+  console.log(`JOURNEY_KILL electronPid=${pid ?? "none"} harnessPid=${process.pid}`);
+  // Do not taskkill /T while Playwright holds the app — that aborted the harness (exit 13).
+  if (HostProcess.Platform.defaultValue() === "win32" && pid !== undefined) {
+    NodeChildProcess.spawnSync("taskkill", ["/F", "/PID", String(pid)], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+  } else {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // already dead
+    }
+  }
+  await NodeTimersPromises.setTimeout(1_500, undefined, { ref: false });
+}
+
+/** Best-effort: stop leftover installed Zain.exe trees between journey steps. */
+export function killStrayInstalledZain(executable: string) {
+  const exeName = NodePath.basename(executable);
+  if (HostProcess.Platform.defaultValue() !== "win32") return;
+  NodeChildProcess.spawnSync("taskkill", ["/F", "/IM", exeName], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  NodeChildProcess.spawnSync("taskkill", ["/F", "/IM", "zain-resource-monitor.exe"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+}
+
 export async function screenshot(page: Page, artifactsDir: string, name: string) {
   NodeFS.mkdirSync(artifactsDir, { recursive: true });
   await page
@@ -119,5 +157,11 @@ export function writeJourneyResult(result: JourneyResult) {
 }
 
 export function cleanupLaunchHome(home: string) {
-  NodeFS.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  try {
+    NodeFS.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  } catch (error) {
+    console.warn(
+      `cleanupLaunchHome: ${error instanceof Error ? error.message : String(error)} (${home})`,
+    );
+  }
 }
