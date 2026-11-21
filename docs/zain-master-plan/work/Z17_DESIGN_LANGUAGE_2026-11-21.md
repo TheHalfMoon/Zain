@@ -1,7 +1,7 @@
 # Z-17 — Zain design language v1 (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (Increment 5 `font-t3-*` → `font-zain-*` done; JetBrains Mono OFL **BLOCKED**; **GATE-A11Y-01 / GATE-ID-01 still NOT_MET**)
+STATUS = **IN_PROGRESS** (Increment 6 donor splash/channel rasters → Z; JetBrains Mono OFL **BLOCKED**; **GATE-A11Y-01 / GATE-ID-01 still NOT_MET**)
 
 ## Contract (read)
 
@@ -176,28 +176,29 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | Production Windows/Linux/web packaged icon binaries                         | **Done Increment 4** — Jade + Z; donor T3 removed from those paths |
 | macOS Icon Composer `icons:export` / native shadow / tray polish            | **Gap** — provisional PNG only; full ictool pass still on macOS    |
-| Dev / nightly channel ICOs (`blueprint-windows.ico`, `nightly-windows.ico`) | **Gap** — may still carry donor marks until those channels redrawn |
-| Built-in optional themes ocean/ember/iris donor hues                        | Intentional optional; not product default                          |
+| Dev / nightly channel ICOs (`blueprint-windows.ico`, `nightly-windows.ico`) | **Done Increment 6** — provisional channel solid + Z (not ictool)  |
+| Android splash / foreground / monochrome mark                               | **Done Increment 6** — regenerated from Z `text.svg`               |
+| Built-in optional themes ocean/ember/iris donor hues                        | Intentional optional; iris still in picker (not product default)   |
 | JetBrains Mono OFL vendor                                                   | **BLOCKED** — founder download approval                            |
 | Full component hex sweep beyond exceptions                                  | Partial — lint enforces; exceptions budgeted                       |
 
 ## Verified this increment
 
-| Check                                              | Result                                                                                        |
-| -------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Inventory of web token sources                     | Done                                                                                          |
-| Proposed tokens + AA pairings authored             | Done (`zain-design-tokens.ts`)                                                                |
-| `contrast-check.ts` on declared pairings           | **PASS** — 28/28 pairings (light+dark)                                                        |
-| `--zain-*` mapped to `--primary` / theme roles     | Done (Increment 2)                                                                            |
-| `ZAIN_CHAT_THEME` / `ZAIN_CODE_*` Jade default     | Done                                                                                          |
-| Shell / sidebar / chat / diff / terminal recolored | Partial — semantic roles + chat preset; component hex sweep still open                        |
-| Donor blue / pink accents removed from packaged UI | Partial — default + zain-chat; iris/ocean/ember intentional built-ins remain                  |
-| Raw-hex lint outside token file                    | **Done Increment 3** — 0 unlisted / 311 excepted                                              |
-| App icon / tray redraw                             | **Partial** — Inc 4 Jade ICO/PNG in prod packaging paths; mac ictool + nightly/dev still open |
-| JetBrains Mono shipped + license notice            | **BLOCKED** (OFL free; download needs founder approval; SF Mono still default)                |
-| F-14 keyboard / focus walkthrough                  | **Gap** (depends on Z-17 tokens)                                                              |
-| GATE-A11Y-01 / GATE-ID-01                          | Still **NOT_MET** — not claimed                                                               |
-| `font-t3-*` → `font-zain-*` mobile utilities       | **Done Increment 5** — 311 renames / 123 files; apps/web had 0                                |
+| Check                                              | Result                                                                                                         |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Inventory of web token sources                     | Done                                                                                                           |
+| Proposed tokens + AA pairings authored             | Done (`zain-design-tokens.ts`)                                                                                 |
+| `contrast-check.ts` on declared pairings           | **PASS** — 28/28 pairings (light+dark)                                                                         |
+| `--zain-*` mapped to `--primary` / theme roles     | Done (Increment 2)                                                                                             |
+| `ZAIN_CHAT_THEME` / `ZAIN_CODE_*` Jade default     | Done                                                                                                           |
+| Shell / sidebar / chat / diff / terminal recolored | Partial — semantic roles + chat preset; component hex sweep still open                                         |
+| Donor blue / pink accents removed from packaged UI | Partial — default + zain-chat; iris/ocean/ember intentional built-ins remain                                   |
+| Raw-hex lint outside token file                    | **Done Increment 3** — 0 unlisted / 311 excepted                                                               |
+| App icon / tray redraw                             | **Partial** — Inc 4 prod Jade+Z; Inc 6 Android splash + blueprint/nightly provisional Z; mac ictool still open |
+| JetBrains Mono shipped + license notice            | **BLOCKED** (OFL free; download needs founder approval; SF Mono still default)                                 |
+| F-14 keyboard / focus walkthrough                  | **Gap** (depends on Z-17 tokens)                                                                               |
+| GATE-A11Y-01 / GATE-ID-01                          | Still **NOT_MET** — not claimed                                                                                |
+| `font-t3-*` → `font-zain-*` mobile utilities       | **Done Increment 5** — 311 renames / 123 files; apps/web had 0                                                 |
 
 ## Increment 5 deliverables (this slice)
 
@@ -221,15 +222,44 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 | NSIS                          | Not rebuilt (explicit)                      |
 | GATE-ID-01                    | **NOT_MET**                                 |
 
+## Increment 6 deliverables (this slice)
+
+1. Confirmed residual donor **T3** still present in Android splash/foreground/mark and in `assets/dev/blueprint-*` / `assets/nightly/nightly-*` rasters (SVG `text.svg` already Z; binaries stale).
+2. Regenerated Android launcher/splash from live layers: `pnpm icons:export:android` → `android-icon-foreground.png`, `android-splash-icon-{dev,nightly,prod}.png` now white **Z** (channel backgrounds preserved).
+3. Redrew monochrome `android-icon-mark.png` to white **Z** silhouette.
+4. Windows provisional channel redraw: blueprint + nightly 1024/ICO/favicon tiles → channel solid (`#347FF8` / `#151443`) + white **Z** (no T3). Loses Icon Composer shadow/grid/sky fidelity until mac `icons:export`.
+5. Re-ran identity gate + contrast-check + no-raw-theme-hex — all green under existing scopes; **GATE-ID-01 still NOT_MET**.
+
+### Donor splash / channel evidence (Increment 6)
+
+| Asset class                                             | Before                      | After Increment 6              |
+| ------------------------------------------------------- | --------------------------- | ------------------------------ |
+| `android-splash-icon-prod.png`                          | Donor **T3** on black       | White **Z** on black           |
+| `android-splash-icon-{dev,nightly}.png`                 | Donor **T3** on channel art | White **Z** on channel art     |
+| `android-icon-foreground.png` / `android-icon-mark.png` | Donor **T3**                | White **Z**                    |
+| `assets/dev/blueprint-*` ICO/PNG/favicon                | Donor **T3** blueprint tile | Blue + **Z** provisional       |
+| `assets/nightly/nightly-*` ICO/PNG/favicon              | Donor **T3** night tile     | Night navy + **Z** provisional |
+| Prod packaging `Zain-black-*` / desktop resources       | Already Jade + Z (Inc 4)    | Unchanged this slice           |
+
+### Gate re-run (Increment 6)
+
+| Check                                                              | Result                                                         |
+| ------------------------------------------------------------------ | -------------------------------------------------------------- |
+| `node scripts/check-zain-product-identity.mjs`                     | **PASS**                                                       |
+| `node --experimental-strip-types scripts/a11y/contrast-check.ts`   | **PASS** — 28/28                                               |
+| `node --experimental-strip-types scripts/a11y/no-raw-theme-hex.ts` | **PASS** — 0 unlisted / 311 excepted                           |
+| GATE-ID-01                                                         | **NOT_MET** (not claimed)                                      |
+| GATE-A11Y-01                                                       | **NOT_MET** (contrast half green; F-14 keyboard half separate) |
+
 ## Next increments
 
-1. macOS Icon Composer `icons:export` + `icons:check` for shadow-accurate mac/tray; redraw nightly/dev channel ICOs.
-2. Shrink exception budgets (Pierre/Icons catalogs → data files outside components or CSS vars).
+1. macOS Icon Composer `icons:export` + `icons:check` for shadow-accurate mac/tray and full channel artwork (replace Windows provisional solids).
+2. Shrink exception budgets (Pierre/Icons catalogs → data files outside components or CSS vars); optional remove `iris` from default picker (still optional built-in).
 3. **Unblock JetBrains Mono:** founder approves OFL download → vendor + `DEFAULT_CODE_FONT_STACK` (see BLOCKED section).
 4. Evidence: light/dark screenshots + contrast-check + no-raw-theme-hex report attached to `status_evidence`.
-5. Full GATE-ID-01 identity audit (installer/AUMID/CLI + remaining UI donor scrub) before claiming the gate.
+5. Full GATE-ID-01 identity audit (installer/AUMID/CLI + wire/protocol residue + packaged artifact string scan) before claiming the gate.
 
 ## Honest gate status
 
 - **GATE-A11Y-01**: NOT_MET — token contrast report green; raw-hex lint green under exceptions; keyboard-only walkthrough + visible focus across kept UI remain F-14.
-- **GATE-ID-01**: NOT_MET — identity scan still owns installer/AUMID/CLI; Z-17 replaced donor T3 in production packaging icon binaries (Inc 4), quarantined SVG marks (Inc 3), and renamed mobile `font-t3-*` → `font-zain-*` (Inc 5), but packaging + UI are not yet claimed clean of all donor brand (nightly/dev icons, mac ictool pass, remaining wire/protocol surfaces). Full audit not green.
+- **GATE-ID-01**: NOT_MET — product-identity string scan PASS on source tree, but gate also owns installer/AUMID/CLI/protocol surfaces and a complete “no donor brand asset in packaged UI” claim. Inc 6 removed residual T3 from Android splash + blueprint/nightly tracked rasters (provisional), yet mac ictool fidelity, wire/protocol `T3_CODE_*` / MCP aliases, env strip-list coexistence, and packaged-artifact audit remain open. Full audit not green.

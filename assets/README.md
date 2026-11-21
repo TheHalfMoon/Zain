@@ -49,7 +49,7 @@ Verify every result is 1024×1024 and has the classic macOS safe area: an 824×8
 
 Do not edit the generated PNG or ICO files directly when Icon Composer is available.
 
-**Windows provisional exception (Z-17 Increment 4):** macOS Icon Composer is unavailable on the Windows build host, while production `Zain-black-windows.ico` / web favicons / 1024 PNGs still contained the donor **T3** tile. Those production binaries were replaced from `assets/prod/logo.svg` (Jade `#0D6B5C` + white **Z**) and mirrored into `apps/desktop/resources/icon.{ico,png}`. Re-run `vp run icons:export` on macOS when possible so tracked assets match Icon Composer output again.
+**Windows provisional exception (Z-17 Increment 4–6):** macOS Icon Composer is unavailable on the Windows build host. Production packaging icons were redrawn to Jade `#0D6B5C` + white **Z** (Inc 4). Increment 6 replaced residual donor **T3** rasters in `assets/dev/blueprint-*` and `assets/nightly/nightly-*` with provisional channel solid (`#347FF8` / `#151443`) + white **Z** tiles, and regenerated Android splash/foreground/mark from live `text.svg` via `pnpm icons:export:android`. Re-run `vp run icons:export` (+ macOS pre-Tahoe PNG pass) when Icon Composer is available so tracked assets regain native shadow / channel artwork fidelity.
 
 ## Android launcher and splash artwork
 

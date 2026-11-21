@@ -5,7 +5,7 @@ HEAD = tip after hunk-a11y NSIS evidence (see `git log -1`)
 
 ## Verdict
 
-**R0a complete.** GATE-J13 + GATE-REC-01 MET. Core R0b/R0 product tasks DONE_UNREVIEWED. Current NSIS ships Jade + Z icons + DiffPanel hunk keyboard + identity residue fixes. GATE-A11Y-01 / GATE-ID-01 still open. Z-09 + Mono OFL + T3 compare founder-blocked.
+**R0a complete.** GATE-J13 + GATE-REC-01 MET. Core R0b/R0 product tasks DONE_UNREVIEWED. Current NSIS ships Jade + Z icons + DiffPanel hunk keyboard + identity residue fixes. Z-17 Inc 6 cleared residual T3 from Android splash + blueprint/nightly rasters (provisional). GATE-A11Y-01 / GATE-ID-01 still open. Z-09 + Mono OFL + T3 compare founder-blocked.
 
 ## Installer (current)
 
