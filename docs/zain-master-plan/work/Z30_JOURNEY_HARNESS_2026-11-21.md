@@ -1,7 +1,7 @@
 # Z-30 — Journey harness scaffold (2026-11-21)
 
 BRANCH = `build/first-working`
-STATUS = **IN_PROGRESS** (J01 wired; J06 partial; J21 partial beyond stub; J18 still stubbed)
+STATUS = **IN_PROGRESS** (J01 wired; J06/J18/J21 partial beyond stub)
 
 ## Delivered this increment
 
@@ -14,7 +14,7 @@ STATUS = **IN_PROGRESS** (J01 wired; J06 partial; J21 partial beyond stub; J18 s
 | J01 (FWB core steps)                                          | `scripts/journeys/j01-install-launch.ts`                                                         |
 | J06 review/diff (partial)                                     | `scripts/journeys/j06-review-diff.ts` + `lib/z31-fixture.ts` + `lib/checkpoint-restore-steps.ts` |
 | J21 terminal matrix (partial)                                 | `scripts/journeys/j21-terminal.ts` (+ shared terminal helpers in `lib/fwb-steps.ts`)             |
-| J18 stub                                                      | `scripts/journeys/j18-*.ts`                                                                      |
+| J18 quarantine restore (partial)                              | `scripts/journeys/j18-restore-checkpoint.ts` + `lib/checkpoint-quarantine-steps.ts`              |
 
 `scripts/smoke-fwb01.ts` remains the original FWB gate; J01 adapts its steps via `lib/fwb-steps.ts` instead of duplicating large blobs.
 
@@ -121,11 +121,20 @@ Expect `J21_PARTIAL` today: `launch/powershell/gitBash/wslShell=PASS`, `killHung
 Kill control in the terminal drawer; Close Terminal uses a native Electron confirm the harness cannot
 reliably drive). Full `J21_PASSED` needs a hung-process kill control in-panel.
 
-Remaining stub (exit 0, write stub JSON only):
+J18 (GATE-J18 partial):
 
 ```powershell
-node --experimental-strip-types scripts/journeys/j18-restore-checkpoint.ts
+node --experimental-strip-types scripts/journeys/j18-restore-checkpoint.ts `
+  --executable $exe --artifacts-dir D:\zain-build\journey-j18\run1
+# optional: --skip-ui for Node-only GitVcsDriver + CheckpointQuarantine round-trip
 ```
+
+Expect `J18_PARTIAL` today: `fixtureSeed/quarantineOnRestore/listQuarantine/restoreFromQuarantine=PASS`
+(untracked file quarantined on checkpoint restore, listed, restored via production
+`CheckpointQuarantine` + `GitVcsDriver`); `launch/settingsSourceControl=PASS`, `quarantineUi=SKIP`
+(Settings → Source control shows the Checkpoint quarantine section, but the installed-build list
+did not surface the stamp entry for a clickable restore — honest SKIP, not PASS). Full `J18_PASSED`
+needs the UI list+Restore selected file path green against a live quarantine stamp.
 
 ## Verification (this increment)
 
@@ -136,6 +145,7 @@ node --experimental-strip-types scripts/journeys/j18-restore-checkpoint.ts
 | run2         | `D:\zain-build\journey-j01\run2`         | `J01_CORE_PASSED`            |
 | run3         | `D:\zain-build\journey-j01\run3`         | `J01_CORE_PASSED`            |
 | j06 run1     | `D:\zain-build\journey-j06\run1`         | `J06_PARTIAL_RESTORE_PASSED` |
+| j18 run1     | `D:\zain-build\journey-j18\run1`         | `J18_PARTIAL`                |
 | j21 run1     | `D:\zain-build\journey-j21\run1`         | `J21_PARTIAL`                |
 
 Core steps: `launch/terminal/worktree/diff=PASS`, `provider=SKIP`, document title `Zain (Beta)`. Three consecutive runs: **PASS**.
@@ -144,15 +154,18 @@ J06 run1: Diff shows Z-31 multi-file fixture; hunk+file restore via `CheckpointS
 
 J21 run1: PowerShell / Git Bash / `wsl.exe` markers **PASS** (no shell-profile picker — nested via default PowerShell); `killHung` **SKIP** (control search documented in `j21-results.json` notes).
 
+J18 run1: GitVcsDriver restore quarantines untracked `j18-keep-me.txt`; list + restore round-trip **PASS**; Settings → Source control **PASS**; quarantine entry list/restore click **SKIP** (section visible, stamp not listed in UI).
+
 ## Still open for Z-30 DONE
 
 - [x] Three consecutive J01 core passes recorded under `D:\zain-build\journey-j01\`
 - [ ] Replay provider turn green on the **installed** build (ACP picker + showcase)
 - [x] J06 beyond stub (partial — restore green; UI Reject click still blocked on missing turn checkpoint seed)
 - [x] J21 beyond stub (partial — shell matrix green; killHung SKIP until dedicated kill control)
-- [ ] Implement J18 beyond stub
+- [x] J18 beyond stub (partial — GitVcsDriver+CheckpointQuarantine green; UI list/restore SKIP)
 - [ ] Real network capture hook
 - [ ] Electron fuses check documented against the packaged app
 - [ ] One live-provider smoke recorded separately (can cite Q-05 FWB provider pass meanwhile)
 - [ ] J06 full `J06_PASSED` (turn-scoped CheckpointDiffFileActions + UI Reject)
+- [ ] J18 full `J18_PASSED` (Settings Checkpoint quarantine list + Restore selected file)
 - [ ] J21 full `J21_PASSED` (dedicated hung-process kill control)
