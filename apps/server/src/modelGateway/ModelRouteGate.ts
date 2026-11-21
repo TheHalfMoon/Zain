@@ -10,6 +10,10 @@ import * as Schema from "effect/Schema";
 
 import { probeAndRecordLocalRoute, type CapabilityProbeOptions } from "./CapabilityProbeRunner.ts";
 import {
+  checkHostedProviderConfigBeforeNetwork,
+  type HostedProviderConfig,
+} from "./HostedEffectiveEndpoint.ts";
+import {
   authorizeRoute,
   ModelRouteRegistry,
   raiseDataClass,
@@ -220,6 +224,11 @@ export type AuthorizeBeforeNetworkInput = {
   /** Override project class for tests; production uses private-code floor. */
   readonly callerDataClass?: string;
   readonly requiredCapabilities?: ReadonlyArray<TaskCapabilityNeed>;
+  /**
+   * Optional hosted provider config (baseURL / provider id) for pre-session
+   * effective-endpoint checks. When omitted, only the route record is used.
+   */
+  readonly providerConfig?: Omit<HostedProviderConfig, "driverKind">;
 };
 
 export interface ModelRouteGateShape {
@@ -246,18 +255,46 @@ export const authorizeBeforeNetworkWithRegistry = Effect.fn(
     dataClass,
     requiredCapabilities: input.requiredCapabilities ?? [],
   });
-  if (result.ok) return;
-  yield* Effect.logWarning("model-gateway.route-refused", {
+  if (!result.ok) {
+    yield* Effect.logWarning("model-gateway.route-refused", {
+      routeId: route.id,
+      providerInstanceId: input.providerInstanceId,
+      driverKind: input.driverKind,
+      dataClass,
+      reason: result.reason,
+    });
+    return yield* new ModelRouteAuthorizationError({
+      routeId: route.id,
+      dataClass,
+      reason: result.reason,
+    });
+  }
+
+  // Z-11: refuse unauthorized hosted effective endpoints / OpenCode relays before network.
+  const hostedRoute = route.kind === "hosted_agent" ? route : null;
+  const endpoint = checkHostedProviderConfigBeforeNetwork(
+    {
+      driverKind: input.driverKind,
+      ...input.providerConfig,
+    },
+    {
+      route: hostedRoute,
+      registryRoutes: registry.list(),
+    },
+  );
+  if (endpoint.ok) return;
+
+  yield* Effect.logWarning("model-gateway.endpoint-refused", {
     routeId: route.id,
     providerInstanceId: input.providerInstanceId,
     driverKind: input.driverKind,
     dataClass,
-    reason: result.reason,
+    reason: endpoint.reason,
   });
   return yield* new ModelRouteAuthorizationError({
     routeId: route.id,
     dataClass,
-    reason: result.reason,
+    reason: endpoint.reason,
   });
 });
 

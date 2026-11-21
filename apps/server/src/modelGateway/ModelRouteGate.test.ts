@@ -59,6 +59,66 @@ effectIt.effect("allows a provisional hosted route for private-code when none is
   }),
 );
 
+effectIt.effect(
+  "refuses OpenCode third-party relay provider config before network (zero fetch)",
+  () =>
+    Effect.gen(function* () {
+      let fetchCalls = 0;
+      const fetch: typeof globalThis.fetch = async () => {
+        fetchCalls += 1;
+        return new Response("should-not-run");
+      };
+      void fetch;
+
+      const registry = new ModelRouteRegistry();
+      const error = yield* authorizeBeforeNetworkWithRegistry(registry, {
+        driverKind: "opencode",
+        providerInstanceId: "opencode-personal",
+        providerConfig: {
+          providerId: "nararouter",
+          openaiCompatibleBaseUrl: "https://nararouter.example/v1",
+        },
+      }).pipe(Effect.flip);
+
+      expect(isModelRouteAuthorizationError(error)).toBe(true);
+      expect(error.reason).toContain("third-party relay");
+      expect(fetchCalls).toBe(0);
+    }),
+);
+
+effectIt.effect("refuses unauthorized OpenCode remote baseURL before network", () =>
+  Effect.gen(function* () {
+    let fetchCalls = 0;
+    const registry = new ModelRouteRegistry();
+    const error = yield* authorizeBeforeNetworkWithRegistry(registry, {
+      driverKind: "opencode",
+      providerInstanceId: "opencode-personal",
+      providerConfig: {
+        providerId: "opencode",
+        openaiCompatibleBaseUrl: "https://opencode.ai/zen/v1",
+      },
+    }).pipe(Effect.flip);
+
+    expect(isModelRouteAuthorizationError(error)).toBe(true);
+    expect(error.reason).toContain("Unauthorized OpenCode route");
+    expect(fetchCalls).toBe(0);
+  }),
+);
+
+effectIt.effect("allows OpenCode when effective baseURL is localhost", () =>
+  Effect.gen(function* () {
+    const registry = new ModelRouteRegistry();
+    yield* authorizeBeforeNetworkWithRegistry(registry, {
+      driverKind: "opencode",
+      providerInstanceId: "opencode-local",
+      providerConfig: {
+        providerId: "ollama",
+        openaiCompatibleBaseUrl: "http://127.0.0.1:11434/v1",
+      },
+    });
+  }),
+);
+
 it("lists provisional routes for Settings when the registry is empty", () => {
   const listed = listRoutesForDisplay(new ModelRouteRegistry());
   expect(listed.source).toBe("provisional");
