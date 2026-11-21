@@ -1,31 +1,36 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = tip after Z-14 diff-probe harness commit (see `git log -1`)
+HEAD = `e9d552aa` (+ later agent-turn / worktree increments if tip advances)
 
 ## Verdict
 
-**R0a complete.** Z-30 / Z-11 / Z-21 (GATE-J13) / Z-22 / Z-31 DONE_UNREVIEWED. Z-17 IN_PROGRESS (Inc 3: raw-hex lint + T3 mark quarantine). F-14 IN_PROGRESS. Z-14 IN_PROGRESS (diff_render probe OK; T3 compare blocked). Continue R0 remaining + founder review of DONE_UNREVIEWED gates.
+**R0a complete.** Z-30 / Z-11 / Z-21 (GATE-J13) / Z-22 / Z-31 DONE_UNREVIEWED. Z-17 + F-14 IN_PROGRESS. Z-14 IN_PROGRESS (diff n=5 + terminal n=5 OK; agent-turn expanding; T3 compare blocked; 50k deferred). GATE-REC-01 still NOT_MET (supervised UI + worktrees UI + live mid-capture open; DB/unit proofs landed).
 
 ## Installer
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
 SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`  
-(Note: Jade / Z-11 Settings need NSIS rebuild to ship to testers.)
+Jade / Z-11 Settings need NSIS rebuild to ship to testers.
 
-## Session highlights (latest)
+## Latest evidence
 
-- Z-21: GATE-J13 MET; Inc-4 supervised DB+recovery PASS; Inc-5 checkpoint.capture outbox requeue unit PASS; GATE-REC-01 still open (UI supervised re-show / worktrees / live mid-capture kill+fsck)
-- Z-17 Inc 3: `no-raw-theme-hex.ts` 0 unlisted / 311 excepted; T3 SVG marks quarantined; public favicons → Zain prod; GATE-ID-01 / GATE-A11Y-01 still NOT_MET
-- F-14: keyboard/focus inventory + `scripts/a11y/keyboard-smoke.ts` 14/14 source asserts
-- Z-14: `--diff-probe` Uncommitted path **185 ms OK** (`…T12-59-06-907Z.csv`); expand n=5 next
+| Task                    | Status      | Key evidence                                                         |
+| ----------------------- | ----------- | -------------------------------------------------------------------- |
+| Z-14 diff_render        | n=5 OK      | median 424 / p95 433 ms (`…T13-29-56-396Z.csv`)                      |
+| Z-14 terminal_open      | n=5 OK      | median 168 / p95 206 ms (`…T15-12-36-608Z.csv`)                      |
+| Z-21 GATE-J13           | MET         | consec×3 unclean-kill reopen                                         |
+| Z-21 supervised         | Partial     | Increment 4 unit/integration; UI journey open                        |
+| Z-21 checkpoint.capture | Partial     | Increment 5 outbox requeue unit PASS                                 |
+| Z-17                    | IN_PROGRESS | Jade wired; hex lint clean under allowlist; GATE-ID/A11Y not claimed |
+| F-14                    | IN_PROGRESS | keyboard inventory + source smoke 14/14                              |
 
 ## Next eligible
 
-1. Z-14 expand diff/terminal/agent n=5; 50k fixture or founder accept SCALED; T3 compare needs founder download approval
-2. GATE-REC-01 residuals (optional j13 `--supervised` UI, worktrees UI; live mid-capture kill+fsck optional — outbox requeue unit-proven)
-3. Z-17 Icon Composer PNG/ICO redraw + shrink hex exceptions; F-14 Electron keyboard walkthrough; JetBrains Mono OFL vendor
-4. Rebuild NSIS when shipping Jade + gateway Settings
-5. Expand Z-11 fixtures to 20 OR founder accept SCALED
+1. Z-14 agent-turn n=5; then reconsider DONE_UNREVIEWED vs remaining T3/50k blockers
+2. GATE-REC-01: worktrees UI + supervised UI journey + optional live mid-capture
+3. Z-17 Icon Composer / JetBrains Mono OFL; F-14 Electron keyboard walkthrough
+4. Rebuild NSIS for Jade + gateway Settings
+5. Z-11 expand to 20 fixtures OR founder accept SCALED
 
 No publish without founder approval.
