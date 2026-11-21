@@ -1,36 +1,36 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = `4a4f26e5`
+HEAD = `8e61d4b3` (+ later)
 
 ## Verdict
 
-**R0a done.** **R0b Z-30 DONE_UNREVIEWED:** J01_PASSED, J06_PASSED, J18_PASSED, **J21_PASSED**.
+**R0a complete.** **Z-30 DONE_UNREVIEWED** (J01/J06/J18/J21 passed on installed build). R0b continues with remaining product polish.
 
 ## Installer (current)
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
 SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`  
-(includes terminal drawer **Kill Terminal** control)
+Includes Kill Terminal + Settings quarantine cwd fix.
 
-## Z-30
+## Major gates this session
 
-| Journey         | Status                              |
-| --------------- | ----------------------------------- |
-| J01             | **J01_PASSED** + ×3 core consec     |
-| J06             | **J06_PASSED**                      |
-| J18             | **J18_PASSED** (`journey-j18/run3`) |
-| J21             | **J21_PASSED** (`journey-j21/run3`) |
-| Network capture | done                                |
-| FlipFuses       | documented unflipped                |
+| Gate          | Result                            |
+| ------------- | --------------------------------- |
+| FWB-01 / Q-05 | **FIRST_WORKING_BUILD_PASSED**    |
+| Z-30 J01      | **J01_PASSED** (replay) + ×3 core |
+| Z-30 J06      | **J06_PASSED**                    |
+| Z-30 J18      | **J18_PASSED**                    |
+| Z-30 J21      | **J21_PASSED**                    |
+| Identity gate | PASS                              |
 
-## How kill works (J21)
+## Also landed
 
-Toolbar **Kill Terminal** (CircleStop, no native confirm) → `onCloseTerminal` → `terminal.close` RPC → `Manager.closeSession` → `stopProcess` / SIGTERM→SIGKILL. Closing the last session resets drawer UI (`terminalOpen=false`). Journey asserts drawer close + reopen shell marker `j21-killhung-out.txt`.
+Z-13, Z-22, Z-27, Z-31, Z-14 (partial), Connect/CLI/theme/`RelayZainChat` identity, network capture, FlipFuses documented-unflipped.
 
-## Next
+## Next eligible
 
-1. Z-30 review / merge gate (founder)
-2. R0 Z-11 model gateway and remaining R0b polish
-
-No publish without founder approval.
+1. Founder review of Z-30 DONE_UNREVIEWED evidence
+2. Remaining R0b: Z-14 finish, tester distribution notes, any open daily-driver polish
+3. R0: Z-11 model gateway, recovery, a11y
+4. Do not publish without founder approval
