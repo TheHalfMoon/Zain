@@ -2,7 +2,7 @@
 
 ```text
 TASK     = Y-00
-STATUS   = IN_PROGRESS (inventory only; not DONE)
+STATUS   = IN_PROGRESS (Increment 1 CdpRelay cookie deny done; BrowserImport / agent partition still open)
 BRANCH   = build/first-working
 DATE     = 2026-11-21
 BLOCKS   = F-16 A9 full PASS (surface open is PARTIAL without Y-00)
@@ -66,11 +66,11 @@ Import writes into the **Preview partition** for the target profile (`importBrow
 
 File: `apps/desktop/src/preview/CdpRelay.ts`
 
-| Layer                   | Behavior                                                                                                                                                       | Gap                                                                                                                                                                                                                                                                                                     |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Browser-scoped commands | Deny-by-default (`Not supported for a desktop preview tab`); allowlist via `switch` + `ACKNOWLEDGED`                                                           | `ACKNOWLEDGED` includes **`Browser.grantPermissions`** / `Browser.resetPermissions` as **no-op `{}`** (does not grant Chromium permissions — soft deny). Cookie browser methods (`Network.getAllCookies` etc.) are not explicitly named; they fall to default throw **if** sent without a page session. |
-| Page-scoped commands    | `pageCommand` forwards **any** method via `target.send(...)` after two special-cases (`Runtime.runIfWaitingForDebugger`, `Emulation.setFocusEmulationEnabled`) | **GAP**: `Storage.getCookies`, `Network.getAllCookies`, `Runtime.evaluate`, etc. are **not** denied on the page session path. BRW-AT-14 mutant (allowlist open → cookies returned) is the current shape for page CDP.                                                                                   |
-| Tests                   | `CdpRelay.test.ts` covers attach/download/screenshot size — **no** cookie-method deny cases                                                                    | BRW-AT-14 not seeded                                                                                                                                                                                                                                                                                    |
+| Layer                   | Behavior                                                                                                                                                                                                                                   | Gap                                                                                                                                                                                                                                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Browser-scoped commands | Deny-by-default (`Not supported for a desktop preview tab`); allowlist via `switch` + `ACKNOWLEDGED`                                                                                                                                       | `ACKNOWLEDGED` includes **`Browser.grantPermissions`** / `Browser.resetPermissions` as **no-op `{}`** (does not grant Chromium permissions — soft deny). Cookie browser methods (`Network.getAllCookies` etc.) are not explicitly named; they fall to default throw **if** sent without a page session. |
+| Page-scoped commands    | `pageCommand` denies cookie-read methods (`Storage.getCookies`, `Network.getAllCookies`, `Network.getCookies`) with `CDP method denied for preview relay: …` before `target.send`; other methods still forward after the two special-cases | **Increment 1 done** for cookie-read deny. Remaining: closed allowlist / eval gating (later).                                                                                                                                                                                                           |
+| Tests                   | `CdpRelay.test.ts` — cookie-method deny + non-cookie allow (`Network.enable`)                                                                                                                                                              | BRW-AT-14 seeded (unit); full AT not claimed                                                                                                                                                                                                                                                            |
 
 ---
 
@@ -97,33 +97,29 @@ Guest helper `GuestInput.ts` also uses CDP `Runtime.evaluate` for desktop input 
 
 ## Gap matrix vs acceptance tests
 
-| Test      | Intent                                 | Current evidence                                         |
-| --------- | -------------------------------------- | -------------------------------------------------------- |
-| BRW-G01   | No cookie-store readers in build       | **FAIL posture** — BrowserImport + native secret present |
-| BRW-AT-04 | Agent cannot read Preview-lane cookies | **FAIL posture** — no agent-only ephemeral partition     |
-| BRW-AT-14 | Relay denies `Storage.getCookies`      | **FAIL posture** — page session forwards methods         |
+| Test      | Intent                                 | Current evidence                                                   |
+| --------- | -------------------------------------- | ------------------------------------------------------------------ |
+| BRW-G01   | No cookie-store readers in build       | **FAIL posture** — BrowserImport + native secret present           |
+| BRW-AT-04 | Agent cannot read Preview-lane cookies | **FAIL posture** — no agent-only ephemeral partition               |
+| BRW-AT-14 | Relay denies `Storage.getCookies`      | **PARTIAL** — unit deny seeded (Increment 1); AT not green-claimed |
 
 ---
 
-## Increment 1 — smallest safe next code step (proposed; not executed this pass)
+## Increment 1 — CdpRelay cookie-method deny (executed 2026-11-21)
 
-Code is **not** mostly correct, so Increment 1 is **not** a verification-only pass.
+**Status:** **DONE** (code + unit test). Y-00 remains **IN_PROGRESS** (BrowserImport / BRW-G01 and agent partition / BRW-AT-04 still open).
 
-**Do next:** harden `CdpRelay` page-session path with an explicit **deny list** (or closed allowlist) that rejects at least:
+**Change**
 
-- `Storage.getCookies`
-- `Network.getAllCookies`
-- `Browser.grantPermissions` (keep no-op / hard error; do not forward)
+- `apps/desktop/src/preview/CdpRelay.ts`: `DENIED_COOKIE_READ` rejects `Storage.getCookies`, `Network.getAllCookies`, `Network.getCookies` on browser- and page-scoped paths with `CDP method denied for preview relay: <method>`; does not call `target.send`.
+- `Browser.grantPermissions` remains ACKNOWLEDGED no-op `{}` (soft deny; not forwarded).
+- `CdpRelay.test.ts`: positive deny for each cookie-read method; allow path for `Network.enable`.
 
-Add unit coverage in `CdpRelay.test.ts` that asserts cookie methods return an error and do not call `target.send` (seed toward **BRW-AT-14**).
+**Results**
 
-**Why this first**
-
-- Additive deny; no Settings/UI/native/installer churn.
-- Does not require Q-05.
-- Leaves BrowserImport strip (BRW-G01) and agent partition rename (BRW-AT-04) as Increment 2 / 3 where blast radius is higher.
-
-**Explicitly not Increment 1:** deleting `BrowserImport/**`, removing Integrations wizard, tearing out `native/browser-secret`, or claiming F-16 A9 PASS.
+- Unit: `vp test run src/preview/CdpRelay.test.ts` in `apps/desktop` — see commit message / this session log.
+- BRW-AT-14 full acceptance: **not claimed** (seeded only).
+- BrowserImport strip: **not started** (Increment 2).
 
 ---
 
@@ -141,6 +137,7 @@ Add unit coverage in `CdpRelay.test.ts` that asserts cookie methods return an er
 - [x] Inventory of partition / cookie import / relay / eval
 - [x] Increment 1 proposed (CdpRelay cookie-method deny + test)
 - [x] Backlog **Y-00 → IN_PROGRESS**
-- [ ] Increment 1 code — **not started**
-- [ ] BRW-* green — **not claimed**
-- [ ] DONE / DONE_UNREVIEWED — **not claimed**
+- [x] Increment 1 code — CdpRelay cookie-read deny + unit test
+- [ ] BRW-* green — **not claimed** (BRW-AT-14 unit seeded only)
+- [ ] DONE / DONE_UNREVIEWED — **not claimed** (BrowserImport still open)
+- [ ] Increment 2 — Strip BrowserImport (BRW-G01)

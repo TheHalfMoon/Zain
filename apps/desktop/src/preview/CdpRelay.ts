@@ -70,6 +70,16 @@ const ACKNOWLEDGED = new Set([
   "Browser.cancelDownload",
 ]);
 
+/** Cookie-read CDP methods — rejected on every session (BRW-AT-14 / Y-00). */
+const DENIED_COOKIE_READ = new Set([
+  "Storage.getCookies",
+  "Network.getAllCookies",
+  "Network.getCookies",
+]);
+
+const cookieReadDeniedMessage = (method: string) =>
+  `CDP method denied for preview relay: ${method}`;
+
 export function createCdpRelayConnection(
   target: CdpRelayTarget,
   write: (message: string) => void,
@@ -118,6 +128,8 @@ export function createCdpRelayConnection(
   });
 
   const browserCommand = async (command: CdpCommand): Promise<unknown> => {
+    if (DENIED_COOKIE_READ.has(command.method))
+      throw new Error(cookieReadDeniedMessage(command.method));
     if (ACKNOWLEDGED.has(command.method)) return {};
     switch (command.method) {
       case "Browser.setDownloadBehavior": {
@@ -189,6 +201,8 @@ export function createCdpRelayConnection(
   };
 
   const pageCommand = (command: CdpCommand): Promise<unknown> => {
+    if (DENIED_COOKIE_READ.has(command.method))
+      return Promise.reject(new Error(cookieReadDeniedMessage(command.method)));
     const child = sessions.get(command.sessionId!) === "page" ? undefined : command.sessionId;
     const owner =
       child === undefined && command.sessionId !== PAGE_SESSION_ID ? command.sessionId : undefined;

@@ -115,6 +115,42 @@ describe("CDP relay", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  // BRW-AT-14 / Y-00 Increment 1: cookie-read CDP must not reach the guest debugger.
+  it.each(["Storage.getCookies", "Network.getAllCookies", "Network.getCookies"] as const)(
+    "denies %s on the page session without calling target.send",
+    async (method) => {
+      const send = vi.fn(async () => ({ cookies: [{ name: "secret" }] }));
+      const written: Array<Record<string, unknown>> = [];
+      const relay = makeRelay(makeTarget(send), (raw) => written.push(JSON.parse(raw)));
+      relay.receive(JSON.stringify({ id: 1, method, sessionId: "t3-preview-page" }));
+      await settle();
+      expect(send).not.toHaveBeenCalled();
+      expect(written).toEqual([
+        {
+          id: 1,
+          error: {
+            code: -32000,
+            message: `CDP method denied for preview relay: ${method}`,
+          },
+          sessionId: "t3-preview-page",
+        },
+      ]);
+    },
+  );
+
+  it("still forwards non-cookie page methods after the cookie deny list", async () => {
+    const send = vi.fn(async () => ({ enabled: true }));
+    const written: Array<Record<string, unknown>> = [];
+    const relay = makeRelay(makeTarget(send), (raw) => written.push(JSON.parse(raw)));
+    relay.receive(
+      JSON.stringify({ id: 1, method: "Network.enable", sessionId: "t3-preview-page" }),
+    );
+    await settle();
+    expect(send).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith("Network.enable", {}, undefined, undefined);
+    expect(written).toEqual([{ id: 1, result: { enabled: true }, sessionId: "t3-preview-page" }]);
+  });
+
   it("routes tab events to the page session once the page is announced", async () => {
     const written: Array<Record<string, unknown>> = [];
     const relay = makeRelay(makeTarget(vi.fn()), (raw) => written.push(JSON.parse(raw)));
