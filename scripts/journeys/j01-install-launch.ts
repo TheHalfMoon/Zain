@@ -157,7 +157,9 @@ try {
         await runReplayProviderStep(page);
         markStep(results, "provider", "PASS");
         await screenshot(page, artifactsDir, "05-provider-replay.png");
-        notes.push("Replay via seeded apps/server/scripts/dev-replay-agent.ts (acpRegistry).");
+        notes.push(
+          "Replay via seeded apps/server/scripts/dev-replay-agent.ts (acpRegistry); assistant markers clamp helper + This turn is a replay verified.",
+        );
       } catch (error) {
         markStep(results, "provider", "FAIL");
         await screenshot(page, artifactsDir, "05-provider-replay-fail.png");

@@ -10,6 +10,12 @@ export const DEV_REPLAY_INSTANCE_ID = "devReplay";
 export const DEV_REPLAY_DISPLAY_NAME = "Replay (dev)";
 /** Default scenario model id from SCENARIOS in dev-replay-agent.ts */
 export const DEV_REPLAY_DEFAULT_MODEL = "showcase";
+/** Fixture project id from scripts/fixtures/desktop-launch/statev2.sqlite */
+export const JOURNEY_FIXTURE_PROJECT_ID = "launch-check-project";
+/** Distinctive assistant text from apps/server/scripts/dev-replay/showcase_transcript.ndjson */
+export const SHOWCASE_ASSISTANT_MARKER = "This turn is a replay";
+/** Earlier assistant chunk — proves the agent streamed before the edit permission. */
+export const SHOWCASE_ASSISTANT_EARLY_MARKER = "clamp helper";
 
 export function resolveRepoRoot(fromDir = import.meta.dirname): string {
   // scripts/journeys/lib → repo root
@@ -77,10 +83,26 @@ export function seedReplayProviderSettings(options: {
     },
   };
 
-  const next = { ...existing, providerInstances };
+  // Point the fixture project at Showcase so turns do not fall through to Codex.
+  const priorOverrides =
+    (existing.projectSettingsOverrides as Record<string, Record<string, unknown>> | undefined) ??
+    {};
+  const priorProject = priorOverrides[JOURNEY_FIXTURE_PROJECT_ID] ?? {};
+  const projectSettingsOverrides = {
+    ...priorOverrides,
+    [JOURNEY_FIXTURE_PROJECT_ID]: {
+      ...priorProject,
+      defaultModelSelection: {
+        instanceId: DEV_REPLAY_INSTANCE_ID,
+        model: DEV_REPLAY_DEFAULT_MODEL,
+      },
+    },
+  };
+
+  const next = { ...existing, providerInstances, projectSettingsOverrides };
   NodeFS.writeFileSync(settingsPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
   console.log(
-    `JOURNEY_REPLAY_PROVIDER seeded settings=${settingsPath} agent=${agentPath} instance=${DEV_REPLAY_INSTANCE_ID}`,
+    `JOURNEY_REPLAY_PROVIDER seeded settings=${settingsPath} agent=${agentPath} instance=${DEV_REPLAY_INSTANCE_ID} model=${DEV_REPLAY_DEFAULT_MODEL}`,
   );
   return { agentPath, settingsPath };
 }

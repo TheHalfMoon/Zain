@@ -144,21 +144,24 @@ needs the UI list+Restore selected file path green against a live quarantine sta
 
 ## Verification (this increment)
 
-| Run          | Dir                                      | Status                            |
-| ------------ | ---------------------------------------- | --------------------------------- |
-| smoke-verify | `D:\zain-build\journey-j01\smoke-verify` | `J01_CORE_PASSED`                 |
-| run1         | `D:\zain-build\journey-j01\run1`         | `J01_CORE_PASSED`                 |
-| run2         | `D:\zain-build\journey-j01\run2`         | `J01_CORE_PASSED`                 |
-| run3         | `D:\zain-build\journey-j01\run3`         | `J01_CORE_PASSED`                 |
-| j06 run1     | `D:\zain-build\journey-j06\run1`         | `J06_PARTIAL_RESTORE_PASSED`      |
-| j18 run1     | `D:\zain-build\journey-j18\run1`         | `J18_PARTIAL`                     |
-| j21 run1     | `D:\zain-build\journey-j21\run1`         | `J21_PARTIAL`                     |
-| consec1      | `D:\zain-build\journey-j01\consec1`      | `J01_CORE_PASSED`                 |
-| consec2      | `D:\zain-build\journey-j01\consec2`      | `J01_CORE_PASSED`                 |
-| consec3      | `D:\zain-build\journey-j01\consec3`      | `J01_CORE_PASSED`                 |
-| netcap1      | `D:\zain-build\journey-j01\netcap1`      | `J01_CORE_PASSED` + network JSONL |
+| Run          | Dir                                      | Status                                         |
+| ------------ | ---------------------------------------- | ---------------------------------------------- |
+| smoke-verify | `D:\zain-build\journey-j01\smoke-verify` | `J01_CORE_PASSED`                              |
+| run1         | `D:\zain-build\journey-j01\run1`         | `J01_CORE_PASSED`                              |
+| run2         | `D:\zain-build\journey-j01\run2`         | `J01_CORE_PASSED`                              |
+| run3         | `D:\zain-build\journey-j01\run3`         | `J01_CORE_PASSED`                              |
+| j06 run1     | `D:\zain-build\journey-j06\run1`         | `J06_PARTIAL_RESTORE_PASSED`                   |
+| j18 run1     | `D:\zain-build\journey-j18\run1`         | `J18_PARTIAL`                                  |
+| j21 run1     | `D:\zain-build\journey-j21\run1`         | `J21_PARTIAL`                                  |
+| consec1      | `D:\zain-build\journey-j01\consec1`      | `J01_CORE_PASSED`                              |
+| consec2      | `D:\zain-build\journey-j01\consec2`      | `J01_CORE_PASSED`                              |
+| consec3      | `D:\zain-build\journey-j01\consec3`      | `J01_CORE_PASSED`                              |
+| netcap1      | `D:\zain-build\journey-j01\netcap1`      | `J01_CORE_PASSED` + network JSONL              |
+| replay2      | `D:\zain-build\journey-j01\replay2`      | `J01_PASSED` (provider=PASS, showcase markers) |
 
 Core steps: `launch/terminal/worktree/diff=PASS`, `provider=SKIP`, document title `Zain (Beta)`. Three consecutive runs: **PASS** (also reconfirmed `consec1`–`consec3` on rebuilt installer).
+
+Replay (`--replay`, `replay2`): ACP picker selects sidebar `devReplay` → Showcase; assistant turn verified with transcript markers `clamp helper` and `This turn is a replay` (not the fixture bubble). Picker label `Showcase`. Earlier `replay1` matched the seeded fixture assistant while still on Codex — not counted.
 
 J06 run1: Diff shows Z-31 multi-file fixture; hunk+file restore via `CheckpointSelectionRestore` **PASS**; turn-scoped Accept/Reject UI **SKIP** (documented limit).
 
@@ -169,7 +172,7 @@ J18 run1: GitVcsDriver restore quarantines untracked `j18-keep-me.txt`; list + r
 ## Still open for Z-30 DONE
 
 - [x] Three consecutive J01 core passes recorded under `D:\zain-build\journey-j01\`
-- [ ] Replay provider turn green on the **installed** build (ACP picker + showcase)
+- [x] Replay provider turn green on the **installed** build (ACP picker + showcase) — `replay2` `J01_PASSED`; markers `clamp helper` + `This turn is a replay`
 - [x] J06 beyond stub (partial — restore green; UI Reject click still blocked on missing turn checkpoint seed)
 - [x] J21 beyond stub (partial — shell matrix green; killHung SKIP until dedicated kill control)
 - [x] J18 beyond stub (partial — GitVcsDriver+CheckpointQuarantine green; UI list/restore SKIP)

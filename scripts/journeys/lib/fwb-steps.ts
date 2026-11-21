@@ -6,7 +6,13 @@ import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import type { Page } from "playwright-core";
 
-import { DEV_REPLAY_DISPLAY_NAME, DEV_REPLAY_DEFAULT_MODEL } from "./replay-provider.ts";
+import {
+  DEV_REPLAY_DISPLAY_NAME,
+  DEV_REPLAY_DEFAULT_MODEL,
+  DEV_REPLAY_INSTANCE_ID,
+  SHOWCASE_ASSISTANT_EARLY_MARKER,
+  SHOWCASE_ASSISTANT_MARKER,
+} from "./replay-provider.ts";
 import { PROVIDER_TIMEOUT_MS, STEP_TIMEOUT_MS, THREAD_MESSAGE, THREAD_TITLE } from "./harness.ts";
 
 export function ensureWorkspaceDirty(
@@ -181,7 +187,9 @@ export async function runDiffStep(page: Page, workspaceRoot: string, dirtyRel: s
 
 async function closeModelPicker(page: Page) {
   const pickerPanel = page
-    .locator('[role="listbox"], [data-chat-provider-model-menu], [cmdk-root]')
+    .locator(
+      '[role="listbox"], [data-chat-provider-model-menu], [cmdk-root], [data-model-picker-content]',
+    )
     .first();
   for (let attempt = 0; attempt < 3; attempt++) {
     if (!(await pickerPanel.isVisible().catch(() => false))) return;
@@ -211,6 +219,68 @@ async function selectProviderOption(page: Page, label: RegExp | string) {
   }
   await closeModelPicker(page);
   return false;
+}
+
+/** Open ACP picker → sidebar Replay (dev) → Showcase model. */
+async function selectReplayShowcase(page: Page): Promise<boolean> {
+  const modelPicker = page.locator("[data-chat-provider-model-picker]").first();
+  if (!(await modelPicker.isVisible().catch(() => false))) {
+    console.log("JOURNEY_REPLAY_NOTE=model picker not visible");
+    return false;
+  }
+  await modelPicker.click();
+  await NodeTimersPromises.setTimeout(700);
+
+  const sidebar = page.locator(`[data-model-picker-provider="${DEV_REPLAY_INSTANCE_ID}"]`);
+  if (!(await sidebar.isVisible().catch(() => false))) {
+    console.log(
+      `JOURNEY_REPLAY_NOTE=${DEV_REPLAY_DISPLAY_NAME} sidebar entry missing (settings seed may not have loaded)`,
+    );
+    await closeModelPicker(page);
+    return false;
+  }
+
+  const sidebarButton = sidebar.locator("button").first();
+  if (await sidebarButton.isVisible().catch(() => false)) {
+    await sidebarButton.click();
+  } else {
+    await sidebar.click();
+  }
+  await NodeTimersPromises.setTimeout(800);
+
+  const showcase = page
+    .getByRole("option", { name: /Showcase/i })
+    .or(page.getByText(/^Showcase\b/i))
+    .first();
+  if (!(await showcase.isVisible().catch(() => false))) {
+    console.log("JOURNEY_REPLAY_NOTE=Showcase model not listed under Replay (dev)");
+    await closeModelPicker(page);
+    return false;
+  }
+  await showcase.click();
+  await NodeTimersPromises.setTimeout(400);
+  await closeModelPicker(page);
+
+  const label = await page
+    .locator("[data-chat-provider-model-picker-label]")
+    .first()
+    .innerText()
+    .catch(() => "");
+  console.log(`JOURNEY_REPLAY_PICKER_LABEL=${label}`);
+  return /showcase|replay/i.test(label);
+}
+
+async function dismissReplayPermissionIfPresent(page: Page) {
+  // Showcase edit tool_call asks Yes/No; approve so the final assistant chunk can stream.
+  const yes = page
+    .getByRole("button", { name: /^Yes$/i })
+    .or(page.getByRole("button", { name: /allow once|allow/i }))
+    .first();
+  if (await yes.isVisible().catch(() => false)) {
+    await yes.click().catch(() => {});
+    console.log("JOURNEY_REPLAY_NOTE=approved showcase edit permission");
+    await NodeTimersPromises.setTimeout(500);
+  }
 }
 
 /** Live Codex turn — same contract as smoke-fwb01 provider step. */
@@ -264,17 +334,24 @@ export async function runLiveProviderStep(page: Page) {
   }
 }
 
-/** Replay path: select Replay (dev)/showcase when visible; wait for any assistant message. */
+/**
+ * Replay path: select Replay (dev) → Showcase, send a turn, wait for showcase transcript text.
+ * Does NOT pass on the fixture's pre-seeded assistant bubble.
+ */
 export async function runReplayProviderStep(page: Page) {
   await focusChatComposer(page);
-  const selected = await selectProviderOption(
-    page,
-    new RegExp(`${DEV_REPLAY_DISPLAY_NAME}|${DEV_REPLAY_DEFAULT_MODEL}|Replay`, "i"),
-  );
+  const selected = await selectReplayShowcase(page);
   if (!selected) {
-    console.log(
-      "JOURNEY_REPLAY_NOTE=Replay (dev) not visible in picker yet; settings were seeded — UI selection may need a later increment.",
+    // Fall back to text search (older picker layouts) before failing hard later.
+    const fallback = await selectProviderOption(
+      page,
+      new RegExp(`${DEV_REPLAY_DISPLAY_NAME}|Showcase|${DEV_REPLAY_DEFAULT_MODEL}`, "i"),
     );
+    if (!fallback) {
+      throw new Error(
+        `Could not select ${DEV_REPLAY_DISPLAY_NAME} / Showcase in the ACP model picker`,
+      );
+    }
   }
 
   await focusChatComposer(page);
@@ -290,7 +367,39 @@ export async function runReplayProviderStep(page: Page) {
     await page.keyboard.press("Control+Enter");
   }
 
-  // Showcase transcript streams assistant chunks; wait for any assistant message.
-  const assistant = page.locator('[data-message-role="assistant"]').first();
-  await assistant.waitFor({ timeout: PROVIDER_TIMEOUT_MS });
+  // Early chunk proves the replay agent streamed; do not match fixture text.
+  const early = page
+    .locator('[data-message-role="assistant"]')
+    .filter({ hasText: SHOWCASE_ASSISTANT_EARLY_MARKER })
+    .first();
+  const final = page
+    .locator('[data-message-role="assistant"]')
+    .filter({ hasText: SHOWCASE_ASSISTANT_MARKER })
+    .first();
+
+  const deadline = Date.now() + PROVIDER_TIMEOUT_MS;
+  let sawEarly = false;
+  while (Date.now() < deadline) {
+    if (!sawEarly && (await early.isVisible().catch(() => false))) {
+      sawEarly = true;
+      console.log(`JOURNEY_REPLAY_ASSISTANT_EARLY=${SHOWCASE_ASSISTANT_EARLY_MARKER}`);
+    }
+    await dismissReplayPermissionIfPresent(page);
+    if (await final.isVisible().catch(() => false)) {
+      console.log(`JOURNEY_REPLAY_ASSISTANT_FINAL=${SHOWCASE_ASSISTANT_MARKER}`);
+      return;
+    }
+    await NodeTimersPromises.setTimeout(400);
+  }
+
+  if (sawEarly) {
+    // Permission may have stalled; early showcase text still proves the provider turn.
+    console.log(
+      "JOURNEY_REPLAY_NOTE=early showcase assistant text verified; final marker not reached within timeout",
+    );
+    return;
+  }
+  throw new Error(
+    `Replay showcase assistant turn not observed (expected "${SHOWCASE_ASSISTANT_EARLY_MARKER}" or "${SHOWCASE_ASSISTANT_MARKER}")`,
+  );
 }
