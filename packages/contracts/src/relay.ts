@@ -972,7 +972,7 @@ export const DEFAULT_MANAGED_TUNNEL_LIMIT = 3;
 export const ZAIN_CHAT_PLAN_TUNNEL_LIMITS = { pro: 10, premier: 100 } as const;
 
 // Wire JSON keys (`email`, `plan`) are stable for the relay ↔ Zain Chat bridge;
-// only the TypeScript identifiers were renamed from RelayT3Chat*.
+// TypeScript identifiers use RelayZainChat* naming (DEC-17).
 export const RelayZainChatLink = Schema.Struct({
   email: Schema.String,
   plan: RelayZainChatPlan,

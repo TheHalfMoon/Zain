@@ -20,11 +20,14 @@ Evidence: `work/ICON_NSIS_REBUILD_2026-11-21.md`
 3. Approve upstream T3 pin download for Z-14 compare
 4. Review DONE_UNREVIEWED stack
 
+## DEC-17 residue (this slice)
+
+Focused product-surface sweep landed — evidence `work/DEC17_IDENTITY_RESIDUE_SWEEP_2026-11-21.md`. Identity gate **PASS**. Remaining: orchestration/`T3_CODE_*`/`t3_code_*` wire+fixtures, `font-t3-*` classnames (GATE-ID-01). No NSIS rebuild.
+
 ## Next agent-eligible (no founder)
 
 1. Z-17 hex-exception burn-down / identity gate CI tighten
-2. F-14 diff hunk keyboard path
-3. Identity audit residual product surfaces
-4. R1 C-* inventory once R0 deps allow
+2. Orchestration `T3_CODE_*` / `t3_code_*` wire rename tranche
+3. R1 C-* inventory once R0 deps allow
 
 No publish without founder approval.
