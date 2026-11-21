@@ -1,29 +1,29 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = tip after hunk-a11y NSIS evidence (see `git log -1`)
+HEAD = tip after publisher rebuild evidence (see `git log -1`)
 
 ## Verdict
 
-**R0a complete.** GATE-J13 + GATE-REC-01 MET. Core R0b/R0 product tasks DONE_UNREVIEWED. Current NSIS ships Jade + Z icons + DiffPanel hunk keyboard + identity residue fixes. Z-17 Inc 6 cleared residual T3 from Android splash + blueprint/nightly rasters (provisional). GATE-A11Y-01 / GATE-ID-01 still open. Z-09 + Mono OFL + T3 compare founder-blocked.
+**R0a complete.** GATE-J13 + GATE-REC-01 MET. Packaged identity metadata (Publisher/Company/Copyright) now **The Half Moon** — GATE-ID-01 packaged surfaces PASS; gate overall still NOT_MET (wire exceptions + Mono OFL). F-14 Electron keyboard 12/12 earlier; hunk keyboard shipped. Z-09 admin + T3 compare founder-blocked.
 
 ## Installer (current)
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
-SHA256 `3C8EDDE2DE88A084CE2B0B6C0D870F6AB80896858BE6C30F62F1956B5E0758D2`  
-`work/HUNK_A11Y_NSIS_REBUILD_2026-11-21.md`
+SHA256 `7A479DF96CAD46C51FC1F78944150EB52BDCFBDB081952D749BA8EA8D9A40C5B`  
+`work/PUBLISHER_NSIS_REBUILD_2026-11-21.md` · `work/GATE_ID01_PACKAGED_AUDIT_2026-11-21.md`
 
 ## Founder blockers
 
-1. Z-09 admin account creation
+1. Z-09 elevate → `ZainSmoke` account
 2. JetBrains Mono OFL fetch
-3. Upstream T3 pin for Z-14
-4. DONE_UNREVIEWED review
+3. Upstream T3 pin for Z-14 compare
+4. Review DONE_UNREVIEWED + disposition wire/MCP identity exceptions for GATE-ID-01
 
 ## Next agent-eligible
 
-1. F-14 + Z-17 close GATE-A11Y-01 / GATE-ID-01
-2. R0 exit prerequisite inventory (F-16 / Z-15 deps)
-3. R1 C-* spikes only after R0 exit path clear
+1. Close GATE-A11Y-01 with Z-17 contrast pairing to F-14 KF checklist
+2. Formal allowlist for remaining wire/MCP donor tags under DEC-17
+3. R0 exit path (F-16 / Z-15) inventory
 
 No publish without founder approval.
