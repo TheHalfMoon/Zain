@@ -73,7 +73,7 @@ Typed route registry, pre-session authorization gate, local OpenAI-compatible ca
 | Auth operate scope + instrumentation                                                                     | `RpcAuthorization.ts`, `RpcInstrumentation.ts`                                |
 | Tests: mock fetch handler + RPC registration + `canProbeModelRoute`                                      | `ModelRouteGate.test.ts`, `rpc.test.ts`, `ModelGatewaySettings.logic.test.ts` |
 
-### Increment 6 (this commit)
+### Increment 6 (0d7f253c)
 
 | Item                                                                                        | Path                                                         |
 | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
