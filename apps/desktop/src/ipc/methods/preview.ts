@@ -32,6 +32,10 @@ import * as NodeURL from "node:url";
 
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as BrowserImport from "../../preview/BrowserImport/BrowserImport.ts";
+import {
+  BrowserImportQuarantinedError,
+  isBrowserImportEnabled,
+} from "../../preview/BrowserImport/BrowserImportGate.ts";
 import * as PreviewManager from "../../preview/Manager.ts";
 import { normalizeCaptureFailure } from "../../preview/captureErrors.ts";
 import * as DesktopClientSettings from "../../settings/DesktopClientSettings.ts";
@@ -314,6 +318,8 @@ export const listBrowserImportSources = DesktopIpc.makeIpcMethod({
   payload: Schema.Void,
   result: Schema.Array(BrowserImportSource),
   handler: Effect.fn("desktop.ipc.preview.listBrowserImportSources")(function* () {
+    // Y-00: quarantine cookie-store readers on Preview product IPC unless explicitly enabled.
+    if (!isBrowserImportEnabled()) return [];
     const browserImport = yield* BrowserImport.BrowserImport;
     return yield* browserImport.listSources;
   }),
@@ -327,6 +333,9 @@ export const importBrowserCookies = DesktopIpc.makeIpcMethod({
     environmentId,
     ...importInput
   }) {
+    if (!isBrowserImportEnabled()) {
+      return yield* new BrowserImportQuarantinedError();
+    }
     const browserImport = yield* BrowserImport.BrowserImport;
     const { scope, persistent, namespace } = resolvePartitionScope(
       environmentId,

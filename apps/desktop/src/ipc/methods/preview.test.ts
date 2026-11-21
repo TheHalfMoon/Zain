@@ -136,4 +136,35 @@ describe("preview IPC methods", () => {
       namespace: "profile",
     });
   });
+
+  effectIt.effect(
+    "quarantines BrowserImport IPC when ZAIN_ENABLE_BROWSER_IMPORT is unset (Y-00)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const previous = process.env.ZAIN_ENABLE_BROWSER_IMPORT;
+          delete process.env.ZAIN_ENABLE_BROWSER_IMPORT;
+          try {
+            let listener: DesktopIpc.DesktopIpcHandleListener | undefined;
+            const ipc = DesktopIpc.make({
+              removeHandler: vi.fn(),
+              handle: (_channel, registered) => {
+                listener = registered;
+              },
+              removeAllListeners: vi.fn(),
+              on: vi.fn(),
+            });
+            yield* ipc.handle(PreviewIpc.listBrowserImportSources);
+            const sources = yield* Effect.promise(async () =>
+              structuredClone(await listener!({ sender: { id: 7 } }, undefined)),
+            );
+            // Must not touch BrowserImport / native secret readers when the flag is off.
+            expect(sources).toEqual([]);
+          } finally {
+            if (previous === undefined) delete process.env.ZAIN_ENABLE_BROWSER_IMPORT;
+            else process.env.ZAIN_ENABLE_BROWSER_IMPORT = previous;
+          }
+        }),
+      ),
+  );
 });
