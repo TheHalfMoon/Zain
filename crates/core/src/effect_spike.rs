@@ -7,13 +7,17 @@
 //! Increment 2: same lifecycle for `codex.approval.exec_command` (S2 / Codex
 //! `execCommandApproval` / `item/commandExecution/requestApproval` donor shape).
 //!
+//! Increment 3: process-loss / kill -9 *shape* harness — drop in-memory Core
+//! after durable dispatch, reopen from receipts, reconcile open dispatches to
+//! `EFFECT_OUTCOME_UNKNOWN` (library-level; OS `kill -9` of `zain-core` deferred).
+//!
 //! Explicit non-goals (later increments / other tasks):
 //! - Protocol v2 wire kinds (C-02)
 //! - Product rusqlite ledger (C-03)
 //! - Full effect API surface (C-04)
 //! - CoreBridge / Server spawn (C-06)
 //! - Live ACP / Codex adapter wiring (C-08 / C-09)
-//! - Kill -9 process harness + go/no-go (remaining C-01)
+//! - OS `kill -9` of the packaged `zain-core` binary (optional hardening)
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -569,8 +573,8 @@ impl EffectSpikeCore {
     /// Marks an open dispatch as [`OutcomeClass::EffectOutcomeUnknown`].
     ///
     /// Models the post-crash recovery conclusion after a gap between dispatch
-    /// and report (kill -9 harness lands in a later increment). RECONCILABLE
-    /// / NEVER open dispatches become UNKNOWN; they are never auto-continued.
+    /// and report (Inc3 process-loss harness). RECONCILABLE / NEVER open
+    /// dispatches become UNKNOWN; they are never auto-continued.
     pub fn mark_open_unknown(
         &mut self,
         dispatch_id: &str,
@@ -588,6 +592,26 @@ impl EffectSpikeCore {
             outcome: OutcomeClass::EffectOutcomeUnknown,
             postcondition_digest: None,
         })
+    }
+
+    /// Library-level kill -9 / process-loss reconcile (C-01 Increment 3).
+    ///
+    /// After a durable `effect.dispatch` and before `effect.report`, loss of
+    /// the in-memory Core (process death) leaves open dispatches on disk.
+    /// Reopening and calling this marks **every** open dispatch
+    /// [`OutcomeClass::EffectOutcomeUnknown`] — never auto-continue, never
+    /// invent CONFIRMED_*. Returns one report result per previously-open
+    /// dispatch (stable order by `dispatch_id`).
+    ///
+    /// This is the G3 acceptance *shape* without OS `kill -9` of `zain-core`.
+    pub fn reconcile_after_process_loss(&mut self) -> Result<Vec<ReportResult>, SpikeError> {
+        let mut open = self.open_dispatches();
+        open.sort_by(|left, right| left.dispatch_id.cmp(&right.dispatch_id));
+        let mut results = Vec::with_capacity(open.len());
+        for entry in open {
+            results.push(self.mark_open_unknown(&entry.dispatch_id)?);
+        }
+        Ok(results)
     }
 
     fn append_receipt(
