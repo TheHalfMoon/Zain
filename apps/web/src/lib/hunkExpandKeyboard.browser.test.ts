@@ -35,3 +35,17 @@ it("adds tabindex, aria-label, and Enter activation to Pierre expand buttons", (
   up.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
   expect(clicked).toBe(2);
 });
+
+it("pierces open shadow roots where Pierre paints expand controls", () => {
+  const host = document.createElement("div");
+  const shadow = host.attachShadow({ mode: "open" });
+  const up = makeExpandButton({ "data-expand-up": "" });
+  shadow.append(up);
+  const root = document.createElement("div");
+  root.append(host);
+
+  expect(enhanceHunkExpandKeyboard(root)).toBe(1);
+  expect(up.tabIndex).toBe(0);
+  expect(up.hasAttribute("data-zain-hunk-expand-kb")).toBe(true);
+  expect(up.getAttribute("aria-label")).toBe("Expand unchanged lines above");
+});

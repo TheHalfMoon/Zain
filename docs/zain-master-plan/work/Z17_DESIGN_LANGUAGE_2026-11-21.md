@@ -280,5 +280,5 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 
 ## Honest gate status
 
-- **GATE-A11Y-01**: NOT_MET — token contrast report green; raw-hex lint green under exceptions; keyboard-only walkthrough + visible focus across kept UI remain F-14.
+- **GATE-A11Y-01**: NOT_MET — token contrast report green (**28/28**, A11Y-KF-13 dispositioned PASS); raw-hex lint green under exceptions; F-14 KF-15 packaged Electron still FAIL until NSIS ships shadow-pierce enhance (see `work/GATE_A11Y01_STATUS_2026-11-21.md`).
 - **GATE-ID-01**: NOT_MET — product-identity string scan PASS on source tree (including reviewed wire/MCP/`DONOR_ENV_PREFIXES` allowlist in `scripts/check-zain-product-identity.mjs` with interop reasons + negative test). Allowlist is **intentional**, not accidental — gate stays NOT_MET until founder **accepts** it or further burn-down. Packaged metadata checks 1–6 PASS after Half Moon publisher rebuild; remaining blockers: founder allowlist disposition, JetBrains Mono OFL, macOS Icon Composer fidelity. Inc 6/7 cleared Android splash + blueprint/nightly rasters and demoted iris from the default picker.

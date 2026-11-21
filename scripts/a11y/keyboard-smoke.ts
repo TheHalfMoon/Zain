@@ -382,6 +382,77 @@ async function closeSettings(page: Page) {
   await NodeTimersPromises.setTimeout(300);
 }
 
+/**
+ * Seed a large tracked file and dirty a middle slice so Pierre paints
+ * `[data-expand-button]` context expanders (absent on tiny untracked adds).
+ */
+function ensureExpandableDiffFixture(workspaceRoot: string): string {
+  const fileName = "a11y-expand-fixture.txt";
+  const abs = NodePath.join(workspaceRoot, fileName);
+  const baseline =
+    Array.from({ length: 80 }, (_, i) => `line ${String(i + 1).padStart(3, "0")}`).join("\n") +
+    "\n";
+
+  const tracked = NodeChildProcess.execFileSync("git", ["ls-files", "--", fileName], {
+    cwd: workspaceRoot,
+    encoding: "utf8",
+  }).trim();
+
+  if (!tracked) {
+    NodeFS.writeFileSync(abs, baseline, "utf8");
+    NodeChildProcess.execFileSync("git", ["add", "--", fileName], {
+      cwd: workspaceRoot,
+      stdio: "pipe",
+    });
+    NodeChildProcess.execFileSync(
+      "git",
+      [
+        "-c",
+        "user.email=a11y@zain.local",
+        "-c",
+        "user.name=A11y Smoke",
+        "commit",
+        "-m",
+        "a11y expand fixture",
+      ],
+      { cwd: workspaceRoot, stdio: "pipe" },
+    );
+  } else {
+    // Reset to known baseline so the middle edit always yields collapsed context.
+    NodeFS.writeFileSync(abs, baseline, "utf8");
+    const porcelain = NodeChildProcess.execFileSync(
+      "git",
+      ["status", "--porcelain", "--", fileName],
+      { cwd: workspaceRoot, encoding: "utf8" },
+    ).trim();
+    if (porcelain) {
+      NodeChildProcess.execFileSync("git", ["add", "--", fileName], {
+        cwd: workspaceRoot,
+        stdio: "pipe",
+      });
+      NodeChildProcess.execFileSync(
+        "git",
+        [
+          "-c",
+          "user.email=a11y@zain.local",
+          "-c",
+          "user.name=A11y Smoke",
+          "commit",
+          "-m",
+          "a11y expand fixture reset",
+        ],
+        { cwd: workspaceRoot, stdio: "pipe" },
+      );
+    }
+  }
+
+  const lines = baseline.trimEnd().split("\n");
+  lines[39] = `line 040 CHANGED ${new Date().toISOString()}`;
+  lines[40] = "line 041 CHANGED";
+  NodeFS.writeFileSync(abs, `${lines.join("\n")}\n`, "utf8");
+  return abs;
+}
+
 export async function runElectronKeyboardWalkthrough(options: {
   readonly executable: string;
   readonly workspace: string;
@@ -403,7 +474,9 @@ export async function runElectronKeyboardWalkthrough(options: {
   killStrayInstalledZain(options.executable);
   await NodeTimersPromises.setTimeout(800);
 
-  const dirtyRel = ensureWorkspaceDirty(options.workspace, "a11y-keyboard-smoke.txt");
+  // Tiny untracked dirty keeps prior KF-05/06 path; expandable fixture owns KF-15.
+  ensureWorkspaceDirty(options.workspace, "a11y-keyboard-smoke.txt");
+  const dirtyRel = ensureExpandableDiffFixture(options.workspace);
   const ctx = createLaunchContext({
     executable: options.executable,
     workspace: options.workspace,
@@ -653,33 +726,85 @@ export async function runElectronKeyboardWalkthrough(options: {
         ),
       );
 
+      // Ensure the expandable fixture file row is expanded so Pierre can paint separators.
+      const expandFixtureName = NodePath.basename(dirtyRel);
+      const fileRow = page
+        .getByRole("button", { name: new RegExp(expandFixtureName, "i") })
+        .first();
+      if (await fileRow.isVisible().catch(() => false)) {
+        const expanded = await fileRow.getAttribute("aria-expanded");
+        if (expanded === "false") {
+          await fileRow.click();
+          await NodeTimersPromises.setTimeout(500);
+        }
+      }
+      // Refresh once so DiffPanel re-renders after fixture settle.
+      await refresh.click().catch(() => {});
+      await NodeTimersPromises.setTimeout(800);
+
       // A11Y-KF-15 — Pierre hunk expand buttons keyboard-reachable (Inc-5 enhance).
       // Packaged builds that predate enhanceHunkExpandKeyboard FAIL honestly when expand
       // controls are present without tabindex / data-zain-hunk-expand-kb.
-      const hunkExpand = await page.evaluate(() => {
-        const buttons = Array.from(document.querySelectorAll<HTMLElement>("[data-expand-button]"));
-        if (buttons.length === 0) {
-          return { status: "SKIP" as const, detail: "no [data-expand-button] in open diff" };
-        }
-        const focusable = buttons.filter(
-          (el) => el.tabIndex >= 0 || el.hasAttribute("data-zain-hunk-expand-kb"),
-        );
-        if (focusable.length === 0) {
-          return {
-            status: "FAIL" as const,
-            detail: `${buttons.length} Pierre expand control(s) lack tabindex / Inc-5 enhance marker`,
+      let hunkExpand: { status: "PASS" | "FAIL" | "SKIP"; detail: string } = {
+        status: "SKIP",
+        detail: "no [data-expand-button] in open diff",
+      };
+      for (let attempt = 0; attempt < 8; attempt++) {
+        hunkExpand = await page.evaluate(() => {
+          // Pierre CodeView paints expand controls inside shadow roots; pierce them.
+          const collect = (root: ParentNode | ShadowRoot): HTMLElement[] => {
+            const found = Array.from(root.querySelectorAll<HTMLElement>("[data-expand-button]"));
+            for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+              if (el.shadowRoot) found.push(...collect(el.shadowRoot));
+            }
+            return found;
           };
-        }
-        const target = focusable[0]!;
-        target.focus();
-        const active = document.activeElement === target;
-        return {
-          status: active ? ("PASS" as const) : ("FAIL" as const),
-          detail: active
-            ? `focused ${focusable.length}/${buttons.length} enhanced expand control(s)`
-            : "expand control present with tabindex but focus() did not stick",
-        };
-      });
+          const buttons = collect(document);
+          const separators = (() => {
+            const count = (sel: string) => {
+              let n = document.querySelectorAll(sel).length;
+              for (const el of Array.from(document.querySelectorAll<HTMLElement>("*"))) {
+                if (el.shadowRoot) n += el.shadowRoot.querySelectorAll(sel).length;
+              }
+              return n;
+            };
+            return {
+              separators: count("[data-separator]"),
+              unmodified: count("[data-unmodified-lines]"),
+            };
+          })();
+          if (buttons.length === 0) {
+            return {
+              status: "SKIP" as const,
+              detail: `no [data-expand-button] in open diff (shadow-pierced; separators=${separators.separators} unmodified=${separators.unmodified})`,
+            };
+          }
+          const focusable = buttons.filter(
+            (el) => el.tabIndex >= 0 || el.hasAttribute("data-zain-hunk-expand-kb"),
+          );
+          if (focusable.length === 0) {
+            return {
+              status: "FAIL" as const,
+              detail: `${buttons.length} Pierre expand control(s) lack tabindex / Inc-5 enhance marker`,
+            };
+          }
+          const target = focusable[0]!;
+          target.focus();
+          let deepActive: Element | null = document.activeElement;
+          while (deepActive?.shadowRoot?.activeElement) {
+            deepActive = deepActive.shadowRoot.activeElement;
+          }
+          const active = deepActive === target;
+          return {
+            status: active ? ("PASS" as const) : ("FAIL" as const),
+            detail: active
+              ? `focused ${focusable.length}/${buttons.length} enhanced expand control(s)`
+              : "expand control present with tabindex but focus() did not stick",
+          };
+        });
+        if (hunkExpand.status !== "SKIP") break;
+        await NodeTimersPromises.setTimeout(400);
+      }
       results.push(
         ui(
           "diff-hunk-expand-keyboard",

@@ -1,8 +1,6 @@
 /**
- * Pierre `@pierre/diffs` paints hunk context expand controls as
- * `div[role=button][data-expand-button]` without tabindex or a key handler.
- * InteractionManager only listens for pointer click. This helper makes those
- * controls keyboard-reachable after each post-render without patching Pierre.
+ * Pierre expand controls lack tabindex/keydown; enhance after post-render.
+ * Walk open shadow roots — Pierre CodeView nests `[data-expand-button]` there.
  */
 
 const ENHANCED_ATTR = "data-zain-hunk-expand-kb";
@@ -20,10 +18,18 @@ function onExpandKeyDown(event: KeyboardEvent): void {
   (event.currentTarget as HTMLElement).click();
 }
 
+function collectExpandButtons(root: ParentNode | ShadowRoot): HTMLElement[] {
+  const found = Array.from(root.querySelectorAll<HTMLElement>("[data-expand-button]"));
+  for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+    if (el.shadowRoot) found.push(...collectExpandButtons(el.shadowRoot));
+  }
+  return found;
+}
+
 /** Mark Pierre hunk expand controls focusable and activatable via Enter/Space. */
 export function enhanceHunkExpandKeyboard(root: ParentNode): number {
   let enhanced = 0;
-  for (const el of root.querySelectorAll<HTMLElement>("[data-expand-button]")) {
+  for (const el of collectExpandButtons(root)) {
     if (el.hasAttribute(ENHANCED_ATTR)) continue;
     el.setAttribute(ENHANCED_ATTR, "");
     if (!el.hasAttribute("tabindex")) el.tabIndex = 0;

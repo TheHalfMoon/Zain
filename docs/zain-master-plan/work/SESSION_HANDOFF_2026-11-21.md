@@ -26,6 +26,6 @@ SHA256 `609C7683942629DAECEBAA4D257224CEBC8FA7AE2183AF834DFADCA9703A6D13`
 2. F-13 seam walkthrough and/or F-10 `zain-core` packaging (unblock full C-01 productization)
 3. C-00 Windows feasibility GO/NO-GO (or documented weaker claim)
 4. Y-00 remaining (closes A9 residual toward PASS)
-5. GATE-A11Y-01 / F-14 closeout
+5. GATE-A11Y-01: NSIS rebuild + Electron KF-15 re-run (shadow-pierce fix in-tree; still NOT_MET)
 
 No publish without founder approval.
