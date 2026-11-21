@@ -70,6 +70,7 @@ const { values } = NodeUtil.parseArgs({
     "core-only": { type: "boolean", default: false },
     "diff-probe": { type: "boolean", default: false },
     "terminal-probe": { type: "boolean", default: false },
+    "agent-probe": { type: "boolean", default: false },
   },
 });
 
@@ -77,10 +78,11 @@ const executable = values.executable ?? DEFAULT_INSTALLED_EXE;
 const outDir = NodePath.resolve(values["out-dir"] ?? DEFAULT_OUT_DIR);
 const diffProbe = values["diff-probe"] === true;
 const terminalProbe = values["terminal-probe"] === true;
-// --diff-probe / --terminal-probe use --iterations for n (probe-only launches); defaults stay 5.
+const agentProbe = values["agent-probe"] === true;
+// --diff-probe / --terminal-probe / --agent-probe use --iterations for n (probe-only launches); defaults stay 5.
 const iterations = Math.max(1, Number.parseInt(values.iterations ?? "5", 10) || 5);
 const idleSettleMs =
-  diffProbe || terminalProbe
+  diffProbe || terminalProbe || agentProbe
     ? 2_000
     : Math.max(5_000, Number.parseInt(values["idle-settle-ms"] ?? "60000", 10) || 60_000);
 const targetFileCount = Math.max(
@@ -90,7 +92,7 @@ const targetFileCount = Math.max(
 const diffLines = Math.max(100, Number.parseInt(values["diff-lines"] ?? "5000", 10) || 5_000);
 const coreOnly = values["core-only"] === true;
 const skipUiExtras =
-  diffProbe || terminalProbe ? false : values["skip-ui-extras"] === true || coreOnly;
+  diffProbe || terminalProbe || agentProbe ? false : values["skip-ui-extras"] === true || coreOnly;
 
 if (!NodeFS.existsSync(executable)) {
   throw new Error(`Executable missing: ${executable}`);
@@ -730,6 +732,56 @@ async function main() {
       }
       flushCsv();
     }
+  } else if (agentProbe) {
+    // Lean path: only agent_turn_overhead_ms via replay provider; n from --iterations; kill Zain between runs.
+    for (let i = 1; i <= iterations; i++) {
+      console.log(`\nZ14_ITER ${i}/${iterations} agent-probe`);
+      killZainProcesses();
+      await NodeTimersPromises.setTimeout(1_500);
+
+      let app: ElectronApplication | undefined;
+      let home: string | undefined;
+      const freeBefore = freeRamMb();
+      try {
+        const launched = await launchTimed({
+          workspace: fixture.workspace,
+          artifactsDir: NodePath.join(artifactsRoot, `agent-probe-${i}`),
+          providerMode: "replay",
+        });
+        app = launched.app;
+        home = launched.home;
+        console.log(`Z14_AGENT_PROBE_SETTLE_MS=${idleSettleMs}`);
+        await NodeTimersPromises.setTimeout(idleSettleMs);
+        const overhead = await measureAgentTurnOverhead(launched.page);
+        const value = Math.round(overhead);
+        pushRow({
+          product: PRODUCT,
+          metric: "agent_turn_overhead_ms",
+          run_index: i,
+          value,
+          unit: "ms",
+          free_ram_before_mb: freeBefore,
+          status: "OK_REPLAY",
+          notes: `replay_provider; excludes remote model time by construction (local showcase stream); mode=agent-probe; files=${fixture.fileCount}; ${fixture.note}`,
+        });
+        console.log(`Z14_AGENT_TURN_OVERHEAD_MS iter=${i} value=${value}`);
+      } catch (error) {
+        pushRow({
+          product: PRODUCT,
+          metric: "agent_turn_overhead_ms",
+          run_index: i,
+          value: "",
+          unit: "ms",
+          free_ram_before_mb: freeBefore,
+          status: "FAIL",
+          notes: String(error instanceof Error ? error.message : error),
+        });
+        console.error(error);
+      } finally {
+        await safeClose(app, home);
+      }
+      flushCsv();
+    }
   } else {
     for (let i = 1; i <= iterations; i++) {
       console.log(`\nZ14_ITER ${i}/${iterations} core`);
@@ -923,7 +975,8 @@ async function main() {
   }
 
   // Optional agent-turn overhead (replay) — one run, separate launch to avoid compounding RSS.
-  if (!skipUiExtras && !diffProbe && !terminalProbe) {
+  // Skipped when --agent-probe already measured n from --iterations.
+  if (!skipUiExtras && !diffProbe && !terminalProbe && !agentProbe) {
     console.log("\nZ14_AGENT_TURN_OVERHEAD");
     killZainProcesses();
     let app: ElectronApplication | undefined;

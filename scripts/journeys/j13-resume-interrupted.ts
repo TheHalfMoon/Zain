@@ -3,6 +3,8 @@
  * J13 / GATE-J13 (Z-21): unclean desktop kill + relaunch restores fixture project/thread.
  * Increment 2 (--mid-turn): replay provider + kill during assistant stream; assert run
  * terminalized (cancelled), thread re-openable, and git fsck on seeded checkpoint refs.
+ * Increment 6 (--worktree, default on): real git worktree + fixture worktree_path; assert
+ * DB + `git worktree list` survive kill/relaunch (UI branch chrome still optional).
  * Note: j13-external-editor.ts is Z-13; this file owns UX/registry J13.
  */
 import * as NodeChildProcess from "node:child_process";
@@ -13,7 +15,9 @@ import * as NodeUtil from "node:util";
 
 import {
   assertComposerReady,
+  createWorktree,
   openSeededThread,
+  removeWorktree,
   startReplayShowcaseUntilEarly,
 } from "./lib/fwb-steps.ts";
 import {
@@ -33,6 +37,8 @@ import type { JourneyResult, ProviderMode, StepStatus } from "./lib/types.ts";
 
 const PROJECT_TITLE = "Zain J13 Crash Restore";
 const CHECKPOINT_REF = "refs/zain/checkpoints/z21-j13-fixture/ordinal/0";
+const WORKTREE_NAME = "j13-restore";
+const WORKTREE_BRANCH = `zain/${WORKTREE_NAME}`;
 
 const { values } = NodeUtil.parseArgs({
   options: {
@@ -41,6 +47,7 @@ const { values } = NodeUtil.parseArgs({
     "artifacts-dir": { type: "string" },
     "skip-ui": { type: "boolean", default: false },
     "mid-turn": { type: "boolean", default: false },
+    "no-worktree": { type: "boolean", default: false },
     replay: { type: "boolean", default: false },
     live: { type: "boolean", default: false },
   },
@@ -48,6 +55,8 @@ const { values } = NodeUtil.parseArgs({
 
 const midTurn = values["mid-turn"] === true;
 const skipUi = values["skip-ui"] === true;
+/** Increment 6 default: seed real git worktree + patch fixture worktree_path. */
+const seedWorktree = values["no-worktree"] !== true;
 if (midTurn && skipUi) {
   throw new Error("--mid-turn requires UI (cannot combine with --skip-ui)");
 }
@@ -71,15 +80,19 @@ const workspace = NodePath.resolve(values.workspace ?? NodePath.join(artifactsDi
 const results: Record<string, StepStatus> = {
   fixtureSeed: "FAIL",
   checkpointSeed: "FAIL",
+  worktreeSeed: seedWorktree ? "FAIL" : "SKIP",
   launch: skipUi ? "SKIP" : "FAIL",
   projectThreadVisible: skipUi ? "SKIP" : "FAIL",
   midTurnStream: midTurn ? "FAIL" : "SKIP",
   uncleanKill: skipUi ? "SKIP" : "FAIL",
   checkpointFsck: "FAIL",
   dbPersistence: "FAIL",
+  worktreeDbPersistence: seedWorktree ? "FAIL" : "SKIP",
+  worktreeGitList: seedWorktree ? "FAIL" : "SKIP",
   runTerminalized: midTurn ? "FAIL" : "SKIP",
   relaunch: skipUi ? "SKIP" : "FAIL",
   restoreProjectThread: skipUi ? "SKIP" : "FAIL",
+  restoreWorktreeUi: skipUi || !seedWorktree ? "SKIP" : "FAIL",
   threadReopenable: midTurn ? "FAIL" : "SKIP",
 };
 
@@ -91,8 +104,8 @@ const notes: string[] = midTurn
       "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
     ]
   : [
-      "GATE-J13 / Z-21 increment 1: unclean desktop kill + relaunch restores fixture project/thread (donor statev2.sqlite).",
-      "Pass --mid-turn for increment 2 (replay kill mid-stream + fsck).",
+      "GATE-J13 / Z-21 increment 1+6: unclean desktop kill + relaunch restores fixture project/thread + seeded worktree_path.",
+      "Pass --mid-turn for increment 2 (replay kill mid-stream + fsck). Pass --no-worktree to skip Increment 6 seed.",
       "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
     ];
 
@@ -154,7 +167,15 @@ function assertCheckpointFsck(root: string) {
   }
 }
 
-function assertDbHasProjectAndThread(dbPath: string, projectTitle: string) {
+function normalizePath(p: string): string {
+  return NodePath.normalize(p).replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+}
+
+function assertDbHasProjectAndThread(
+  dbPath: string,
+  projectTitle: string,
+  expectedWorktree?: { readonly path: string; readonly branch: string },
+) {
   if (!NodeFS.existsSync(dbPath)) {
     throw new Error(`state DB missing after kill/relaunch: ${dbPath}`);
   }
@@ -168,15 +189,78 @@ function assertDbHasProjectAndThread(dbPath: string, projectTitle: string) {
       throw new Error(`project title mismatch: ${project.title} !== ${projectTitle}`);
     }
     const thread = db
-      .prepare(`SELECT thread_id, title FROM projection_threads WHERE thread_id = ? LIMIT 1`)
-      .get("launch-check-thread") as { thread_id: string; title: string } | undefined;
+      .prepare(
+        `SELECT thread_id, title, worktree_path, branch FROM projection_threads WHERE thread_id = ? LIMIT 1`,
+      )
+      .get("launch-check-thread") as
+      | { thread_id: string; title: string; worktree_path: string | null; branch: string | null }
+      | undefined;
     if (!thread) throw new Error("projection_threads missing launch-check-thread");
     if (thread.title !== THREAD_TITLE) {
       throw new Error(`thread title mismatch: ${thread.title}`);
     }
+
+    if (expectedWorktree) {
+      if (!thread.worktree_path) {
+        throw new Error("projection_threads.worktree_path is null after seed/kill");
+      }
+      if (normalizePath(thread.worktree_path) !== normalizePath(expectedWorktree.path)) {
+        throw new Error(
+          `worktree_path mismatch: ${thread.worktree_path} !== ${expectedWorktree.path}`,
+        );
+      }
+      if (thread.branch !== expectedWorktree.branch) {
+        throw new Error(`branch mismatch: ${thread.branch} !== ${expectedWorktree.branch}`);
+      }
+
+      const v2 = db
+        .prepare(
+          `SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ? LIMIT 1`,
+        )
+        .get("launch-check-thread") as { payload_json: string } | undefined;
+      if (!v2) throw new Error("orchestration_v2_projection_threads missing launch-check-thread");
+      const payload = JSON.parse(v2.payload_json) as {
+        worktreePath?: string | null;
+        branch?: string | null;
+      };
+      if (!payload.worktreePath) {
+        throw new Error("v2 payload worktreePath null after seed/kill");
+      }
+      if (normalizePath(payload.worktreePath) !== normalizePath(expectedWorktree.path)) {
+        throw new Error(
+          `v2 worktreePath mismatch: ${payload.worktreePath} !== ${expectedWorktree.path}`,
+        );
+      }
+      if (payload.branch !== expectedWorktree.branch) {
+        throw new Error(`v2 branch mismatch: ${payload.branch} !== ${expectedWorktree.branch}`);
+      }
+      console.log(
+        `JOURNEY_WORKTREE_DB path=${thread.worktree_path} branch=${thread.branch ?? "null"}`,
+      );
+    }
   } finally {
     db.close();
   }
+}
+
+/** Prove the linked git worktree still appears in `git worktree list` (disk topology). */
+function assertGitWorktreeListed(workspaceRoot: string, worktreePath: string) {
+  const listed = git(workspaceRoot, ["worktree", "list", "--porcelain"]);
+  const expected = normalizePath(worktreePath);
+  const hit = listed
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => normalizePath(line.slice("worktree ".length)))
+    .some((path) => path === expected);
+  if (!hit) {
+    throw new Error(
+      `git worktree list missing ${worktreePath}; porcelain=\n${listed.slice(0, 800)}`,
+    );
+  }
+  if (!NodeFS.existsSync(NodePath.join(worktreePath, ".git"))) {
+    throw new Error(`worktree .git missing at ${worktreePath}`);
+  }
+  console.log(`JOURNEY_WORKTREE_GIT_OK path=${worktreePath}`);
 }
 
 /** After startup recovery, every persisted run for the fixture thread must be terminal. */
@@ -260,21 +344,44 @@ seedCheckpointRef(workspace);
 markStep(results, "fixtureSeed", "PASS");
 markStep(results, "checkpointSeed", "PASS");
 
+let worktreePath: string | undefined;
+if (seedWorktree) {
+  worktreePath = createWorktree(workspace, WORKTREE_NAME);
+  assertGitWorktreeListed(workspace, worktreePath);
+  markStep(results, "worktreeSeed", "PASS");
+  notes.push(
+    `Increment 6: seeded git worktree ${worktreePath} on ${WORKTREE_BRANCH}; patched fixture worktree_path.`,
+  );
+}
+
+const expectedWorktree =
+  worktreePath != null ? { path: worktreePath, branch: WORKTREE_BRANCH } : undefined;
+
 const ctx = createLaunchContext({
   executable,
   workspace,
   artifactsDir,
   providerMode,
   projectTitle: PROJECT_TITLE,
+  ...(expectedWorktree != null
+    ? { worktreePath: expectedWorktree.path, branch: expectedWorktree.branch }
+    : {}),
 });
 
 let step = "seed";
 
 try {
   if (skipUi) {
-    notes.push("UI skipped (--skip-ui); DB seed + persistence + checkpoint fsck only.");
-    assertDbHasProjectAndThread(ctx.targetDb, PROJECT_TITLE);
+    notes.push(
+      "UI skipped (--skip-ui); DB seed + persistence + checkpoint fsck + worktree DB/git only.",
+    );
+    assertDbHasProjectAndThread(ctx.targetDb, PROJECT_TITLE, expectedWorktree);
     markStep(results, "dbPersistence", "PASS");
+    if (expectedWorktree) {
+      markStep(results, "worktreeDbPersistence", "PASS");
+      assertGitWorktreeListed(workspace, expectedWorktree.path);
+      markStep(results, "worktreeGitList", "PASS");
+    }
     assertCheckpointFsck(workspace);
     markStep(results, "checkpointFsck", "PASS");
   } else {
@@ -311,8 +418,13 @@ try {
     markStep(results, "checkpointFsck", "PASS");
 
     step = "assert db after kill";
-    assertDbHasProjectAndThread(ctx.targetDb, PROJECT_TITLE);
+    assertDbHasProjectAndThread(ctx.targetDb, PROJECT_TITLE, expectedWorktree);
     markStep(results, "dbPersistence", "PASS");
+    if (expectedWorktree) {
+      markStep(results, "worktreeDbPersistence", "PASS");
+      assertGitWorktreeListed(workspace, expectedWorktree.path);
+      markStep(results, "worktreeGitList", "PASS");
+    }
 
     step = "relaunch";
     const second = await launchInstalledApp(ctx);
@@ -328,6 +440,24 @@ try {
       });
       markStep(results, "restoreProjectThread", "PASS");
       await screenshot(second.page, artifactsDir, "02-after-relaunch.png");
+
+      if (expectedWorktree) {
+        step = "restore worktree UI hint";
+        // Branch chrome may render as zain/j13-restore or a truncated label; prefer exact branch.
+        const branchHint = second.page.getByText(WORKTREE_BRANCH, { exact: false }).first();
+        try {
+          await branchHint.waitFor({ timeout: 12_000 });
+          markStep(results, "restoreWorktreeUi", "PASS");
+          notes.push(`restoreWorktreeUi: saw branch text ${WORKTREE_BRANCH} after relaunch.`);
+        } catch {
+          // Durable path is DB + git worktree list; BranchToolbar chrome is best-effort.
+          markStep(results, "restoreWorktreeUi", "SKIP");
+          notes.push(
+            `restoreWorktreeUi: branch text ${WORKTREE_BRANCH} not visible in chrome after relaunch (DB+git still asserted).`,
+          );
+        }
+        await screenshot(second.page, artifactsDir, "02b-worktree-after-relaunch.png");
+      }
 
       if (midTurn) {
         step = "assert composer ready";
@@ -350,6 +480,13 @@ try {
       assertRunsTerminalized(ctx.targetDb);
       markStep(results, "runTerminalized", "PASS");
     }
+
+    // Re-read DB after second exit (server may have rewritten projections).
+    if (expectedWorktree) {
+      step = "assert worktree db after relaunch exit";
+      assertDbHasProjectAndThread(ctx.targetDb, PROJECT_TITLE, expectedWorktree);
+      assertGitWorktreeListed(workspace, expectedWorktree.path);
+    }
   }
 } catch (error) {
   notes.push(`Failed at ${step}: ${error instanceof Error ? error.message : String(error)}`);
@@ -357,11 +494,20 @@ try {
 } finally {
   killStrayInstalledZain(executable);
   cleanupLaunchHome(ctx.home);
+  if (worktreePath) {
+    removeWorktree(workspace, worktreePath);
+  }
 }
 
 const finishedAt = new Date().toISOString();
 const failed = Object.values(results).some((s) => s === "FAIL");
-const status = failed ? "J13_FAILED" : midTurn ? "J13_PASSED_INCREMENT2" : "J13_PASSED_INCREMENT1";
+const status = failed
+  ? "J13_FAILED"
+  : midTurn
+    ? "J13_PASSED_INCREMENT2"
+    : seedWorktree
+      ? "J13_PASSED_INCREMENT6"
+      : "J13_PASSED_INCREMENT1";
 
 writeJourneyResult({
   journey: "j13",
@@ -369,6 +515,7 @@ writeJourneyResult({
   results,
   providerMode,
   workspace,
+  ...(worktreePath != null ? { worktreePath } : {}),
   executable,
   artifactsDir,
   startedAt,

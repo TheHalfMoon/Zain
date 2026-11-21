@@ -1,7 +1,7 @@
 # Z-21 — Session / workspace restore + crash-recovery (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **DONE_UNREVIEWED** (GATE-J13 Increment-1 reopen met: 3 consecutive installed unclean-kill passes; GATE-REC-01 still **NOT_MET** — Increment 4 supervised DB+recovery PASS; Increment 5 EffectOutbox `checkpoint.capture` requeue PASS; UI supervised re-show + worktrees UI + live mid-capture kill/fsck remain)
+STATUS = **DONE_UNREVIEWED** (GATE-J13 Increment-1 reopen met: 3 consecutive installed unclean-kill passes; GATE-REC-01 still **NOT_MET** — Increment 4 supervised DB+recovery PASS; Increment 5 EffectOutbox `checkpoint.capture` requeue PASS; Increment 6 worktree seed + DB/`git worktree list` PASS; UI supervised re-show + BranchToolbar worktree chrome + live mid-capture kill/fsck remain)
 
 ## Contract (read)
 
@@ -13,16 +13,17 @@ Acceptance (R0): after relaunch, projects / threads / worktrees / pending superv
 
 Prefer proving this over rewriting.
 
-| Area                     | Path                                                                                                                                                                                                                                       | Role                                                                                                                                                 |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Startup recovery         | `apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts`                                                                                                                                                                       | `recover` → `reconcile("startup")` on server boot; terminalizes nonterminal runs; drains process-bound outbox                                        |
-| Process-loss outbox      | `apps/server/src/orchestration-v2/EffectOutbox.ts`                                                                                                                                                                                         | `reconcileAfterProcessLoss`: cancel `PROCESS_BOUND_EFFECT_TYPES`; requeue `REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS` (incl. `checkpoint.capture`) |
-| Restart continuation     | `apps/server/src/orchestration-v2/RestartContinuation.ts` + `RestartBackgroundNote.ts`                                                                                                                                                     | Optional continue-after-update path (`continueThreadsAfterServerUpdate`)                                                                             |
-| Startup wiring           | `apps/server/src/serverRuntimeStartup.ts`                                                                                                                                                                                                  | Imports recovery service; shutdown finalizer calls `prepareForShutdown` + `reconcile("shutdown")`                                                    |
-| Durable shell state      | `~/.zain-ide/userdata/statev2.sqlite` (`ZAIN_HOME`)                                                                                                                                                                                        | `projection_projects`, `projection_threads`, orchestration_v2 projections / events / outbox                                                          |
-| Desktop home             | `apps/desktop/src/app/DesktopStatePaths.ts`, `DesktopConfig.ts`                                                                                                                                                                            | `ZAIN_HOME` → `userdata/` (or `dev/`)                                                                                                                |
-| Journey fixture          | `scripts/fixtures/desktop-launch/statev2.sqlite` + `scripts/journeys/lib/fixture-db.ts`                                                                                                                                                    | Seeds project `launch-check-project` + threads `Release launch check` / `Second thread`                                                              |
-| Unit / integration tests | `ProviderRuntimeRecoveryService.test.ts`, `.regression.test.ts`, `RestartContinuation.test.ts`, `ProjectionRecovery.test.ts`, `testkit/OrchestratorReplayRecovery.integration.test.ts`, `FoundationPersistence.test.ts` (outbox reconcile) | Donor process-loss + restart behavior                                                                                                                |
+| Area                     | Path                                                                                                                                                                                                                                                                                   | Role                                                                                                                                                 |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Startup recovery         | `apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts`                                                                                                                                                                                                                   | `recover` → `reconcile("startup")` on server boot; terminalizes nonterminal runs; drains process-bound outbox                                        |
+| Process-loss outbox      | `apps/server/src/orchestration-v2/EffectOutbox.ts`                                                                                                                                                                                                                                     | `reconcileAfterProcessLoss`: cancel `PROCESS_BOUND_EFFECT_TYPES`; requeue `REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS` (incl. `checkpoint.capture`) |
+| Restart continuation     | `apps/server/src/orchestration-v2/RestartContinuation.ts` + `RestartBackgroundNote.ts`                                                                                                                                                                                                 | Optional continue-after-update path (`continueThreadsAfterServerUpdate`)                                                                             |
+| Startup wiring           | `apps/server/src/serverRuntimeStartup.ts`                                                                                                                                                                                                                                              | Imports recovery service; shutdown finalizer calls `prepareForShutdown` + `reconcile("shutdown")`                                                    |
+| Durable shell state      | `~/.zain-ide/userdata/statev2.sqlite` (`ZAIN_HOME`)                                                                                                                                                                                                                                    | `projection_projects`, `projection_threads`, orchestration_v2 projections / events / outbox                                                          |
+| Desktop home             | `apps/desktop/src/app/DesktopStatePaths.ts`, `DesktopConfig.ts`                                                                                                                                                                                                                        | `ZAIN_HOME` → `userdata/` (or `dev/`)                                                                                                                |
+| Journey fixture          | `scripts/fixtures/desktop-launch/statev2.sqlite` + `scripts/journeys/lib/fixture-db.ts`                                                                                                                                                                                                | Seeds project `launch-check-project` + threads `Release launch check` / `Second thread`; optional `worktree_path`/`branch` patch (Inc-6)             |
+| Thread worktree bind     | `projection_threads.worktree_path` + v2 `payload_json.worktreePath` + thread events; disk via `git worktree list` (`.zain/worktrees/`)                                                                                                                                                 | Durable restore of thread↔worktree; BranchToolbar also lists live VCS worktrees                                                                      |
+| Unit / integration tests | `ProviderRuntimeRecoveryService.test.ts`, `.regression.test.ts`, `RestartContinuation.test.ts`, `ProjectionRecovery.test.ts`, `ProjectionStore.test.ts` (worktree paths), `testkit/OrchestratorReplayRecovery.integration.test.ts`, `FoundationPersistence.test.ts` (outbox reconcile) | Donor process-loss + restart + worktree projection behavior                                                                                          |
 
 ### Status vocabulary note (honest)
 
@@ -64,8 +65,12 @@ node --experimental-strip-types --experimental-sqlite scripts/journeys/j13-resum
   --executable D:\zain-build\smoke-install\Zain.exe `
   --artifacts-dir D:\zain-build\journey-j13\mid-turn1
 
-# DB-only smoke (no Electron):
+# DB-only smoke (no Electron) — includes Increment 6 worktree seed by default:
 node --experimental-strip-types --experimental-sqlite scripts/journeys/j13-resume-interrupted.ts --skip-ui `
+  --artifacts-dir D:\zain-build\journey-j13\worktree-db1
+
+# Skip worktree seed (Increment 1-only shape):
+node --experimental-strip-types --experimental-sqlite scripts/journeys/j13-resume-interrupted.ts --skip-ui --no-worktree `
   --artifacts-dir D:\zain-build\journey-j13\db-only
 ```
 
@@ -88,10 +93,10 @@ vp test run src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts -t "canc
 | Checkpoint `git fsck` after unclean kill (seeded hidden ref)     | **PASS** (same mid-turn1 run; seeded ref, not mid-capture kill)                                                                                                                    |
 | Three consecutive installed unclean-kill reopen runs (GATE-J13)  | **PASS** — `consec-1` / `consec-2` / `consec-3` all `J13_PASSED_INCREMENT1`                                                                                                        |
 | Supervised pending prompts re-shown                              | **Partial** — Increment 4: recovery unit + runtimeLayer prove cards stay pending/answerable after reconcile; **Electron UI re-show after unclean kill still open**                 |
-| Worktrees re-shown in UI                                         | **Gap** (fixture `worktree_path` null)                                                                                                                                             |
+| Worktrees re-shown in UI                                         | **Partial** — Increment 6: real git worktree + fixture `worktree_path` + DB/v2/`git worktree list` PASS (`--skip-ui`); BranchToolbar chrome after unclean kill still open          |
 | Kill during live `checkpoint.capture` + outbox requeue           | **Partial** — Increment 5: unit proves `reconcileAfterProcessLoss` requeues running `checkpoint.capture`; **no** installed mid-capture kill + `git fsck` on refs created in-flight |
 | GATE-J13                                                         | **MET** (Increment-1 reopen path; 3 consecutive installed runs)                                                                                                                    |
-| GATE-REC-01                                                      | Still **NOT_MET** (UI supervised re-show / worktrees / live mid-capture kill+fsck)                                                                                                 |
+| GATE-REC-01                                                      | Still **NOT_MET** (UI supervised re-show / worktree BranchToolbar chrome / live mid-capture kill+fsck)                                                                             |
 
 ### run5 results (Increment 1 — installed `Zain.exe`)
 
@@ -207,17 +212,65 @@ pnpm exec vp test run src/orchestration-v2/FoundationPersistence.test.ts `
 
 Not claimed: a real capture-in-flight killed mid-write leaves only consistent checkpoint refs (fsck). Outbox requeue after process loss for `checkpoint.capture` **is** claimed.
 
+## Increment 6 deliverables (worktrees — seed + durable restore proof)
+
+### Inventory — how worktrees persist
+
+| Layer            | Path / field                                                                              | Role                                                                                   |
+| ---------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Shell projection | `projection_threads.worktree_path` + `branch`                                             | Durable thread→worktree bind (legacy shell table)                                      |
+| V2 projection    | `orchestration_v2_projection_threads.payload_json.worktreePath` (+ `branch`)              | Canonical v2 payload; `ProjectionStore.getThreadWorktreePaths()` reads this            |
+| Events           | `orchestration_events` thread.created / thread.updated payloads                           | Source of truth if projections are rebuilt; fixture patch must update these too        |
+| Disk topology    | `git worktree list` under project `workspace_root` (app default `.zain/worktrees/<name>`) | Live BranchToolbar / `listRefs` worktree map; survives process loss if dirs remain     |
+| UI               | `BranchToolbar` / `BranchToolbarBranchSelector`                                           | Shows branch + switches via `thread.worktreePath`; list also comes from VCS `listRefs` |
+
+Fixture before this increment: both launch-check threads had `worktree_path = null` / `worktreePath: null`.
+
+### What we did
+
+1. Extended `scripts/journeys/lib/fixture-db.ts` to optionally patch `worktreePath`+`branch` on launch-check-thread (shell + v2 payload + matching events).
+2. Extended `createLaunchContext` / `j13-resume-interrupted.ts` (default on; `--no-worktree` to skip): `createWorktree(workspace, "j13-restore")` → seed DB → assert DB + `git worktree list` (and best-effort BranchToolbar text on UI relaunch).
+3. Donor unit: `ProjectionStore` “worktree path lookup defaults to active threads…” proves v2 `worktreePath` survives store reads.
+
+### Proof runs (2026-11-21)
+
+```powershell
+cd D:\Zain-Dev
+
+# Increment 6 DB + git worktree (no Electron):
+node --experimental-strip-types --experimental-sqlite scripts/journeys/j13-resume-interrupted.ts --skip-ui `
+  --artifacts-dir D:\zain-build\journey-j13\worktree-db1
+# → J13_PASSED_INCREMENT6
+
+cd D:\Zain-Dev\apps\server
+pnpm exec vp test run src/orchestration-v2/ProjectionStore.test.ts `
+  -t "worktree path lookup defaults"
+# → 1 passed
+```
+
+| Check                                                                                   | Result                                                                     |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Real git worktree under journey workspace (`.zain/worktrees/j13-restore`)               | **PASS**                                                                   |
+| Fixture/DB `projection_threads.worktree_path` + v2 `payload_json.worktreePath` + events | **PASS** (`worktree-db1`)                                                  |
+| `git worktree list --porcelain` still lists seeded path                                 | **PASS**                                                                   |
+| Unit: `getThreadWorktreePaths` returns active worktree paths from v2 projection         | **PASS**                                                                   |
+| Installed unclean kill + BranchToolbar chrome shows `zain/j13-restore` after relaunch   | **Not run** this increment (`--skip-ui`; UI step best-effort / still open) |
+
+Artifacts: `D:\zain-build\journey-j13\worktree-db1\j13-results.json` → `JOURNEY_STATUS=J13_PASSED_INCREMENT6`.
+
+Not claimed: supervised BranchToolbar / worktree picker chrome re-show after installed unclean kill (DB+disk topology proven; UI chrome deferred).
+
 ## Remaining GATE-REC-01 gaps (honest)
 
 1. Supervised / pending user-input prompts **re-shown in installed UI** after unclean kill (DB+recovery path proven in Increment 4; Electron journey still open — optional `j13 --supervised`).
-2. Worktrees re-shown in UI (fixture has null `worktree_path`).
+2. Worktree **BranchToolbar / picker chrome** after unclean kill + relaunch (Increment 6 proved durable DB bind + disk `git worktree list`; installed UI chrome still open).
 3. Kill **during** live `checkpoint.capture` + `git fsck` on refs created mid-capture — **outbox requeue unit-proven in Increment 5**; installed mid-capture path still open.
 4. Wire status remains `cancelled` (not literal `interrupted`).
 
-GATE-J13 (3 consecutive installed unclean-kill reopen) is **MET**. GATE-REC-01 remains **NOT_MET** while gaps 1–2 (and live mid-capture fsck in gap 3) stay open.
+GATE-J13 (3 consecutive installed unclean-kill reopen) is **MET**. GATE-REC-01 remains **NOT_MET** while gaps 1–2 (UI) and live mid-capture fsck in gap 3 stay open.
 
 ## Next increments (small)
 
 1. Optional / expensive: seed mid-capture state, unclean-kill installed app, assert `git fsck` on refs created in-flight (outbox requeue already unit-proven).
 2. Optional: `j13-resume-interrupted.ts --supervised` seeds pending `user_input_request` in statev2, unclean-kills, relaunches, asserts prompt visible/answerable in UI.
-3. Worktree fixture + UI restore assert.
+3. Optional: installed j13 (no `--skip-ui`) assert BranchToolbar shows `zain/j13-restore` after unclean kill (DB+git already proven).

@@ -39,7 +39,7 @@ during the audit; Z-14 must check for and record such contention.
 installed `D:\zain-build\smoke-install\Zain.exe` SHA-256 `8EABE34907BFA65FAA391BB99F9C6E79807305254617BD88D07D08455C589EDD`.
 Upstream T3 comparison: **BLOCKED_PENDING_FOUNDER_APPROVAL** (no download). Contention during run included T3 Code (Beta), Cursor, browsers, Defender (~4.1 GB free at start).
 
-**Tracked without gate (Z-14).** Agent-turn overhead (replay, excludes remote model): **12737 ms** (n=1). Diff render 5k-line dirty file (Uncommitted scope → filename visible): median **424 ms**, p95 **433 ms** (n=5, `--diff-probe` on 10k fixture; not full patch paint). Terminal open (`--terminal-probe`): median **168 ms**, p95 **206 ms** (n=5; CSV `…T15-12-36-608Z`). See `work/Z14_PERF_BASELINE_2026-11-21.md`.
+**Tracked without gate (Z-14).** Agent-turn overhead (replay, excludes remote model): median **9150 ms**, p95 **9530 ms** (n=5, `--agent-probe`; CSV `…T15-24-55-545Z`). Diff render 5k-line dirty file (Uncommitted scope → filename visible): median **424 ms**, p95 **433 ms** (n=5, `--diff-probe` on 10k fixture; not full patch paint). Terminal open (`--terminal-probe`): median **168 ms**, p95 **206 ms** (n=5; CSV `…T15-12-36-608Z`). See `work/Z14_PERF_BASELINE_2026-11-21.md`. GATE-PERF-BASE **not fully met** (T3 blocked; 50k deferred).
 
 **Why thresholds stay provisional until T3 lands.** The ratios against the upstream release build (1.10× and 1.15×) bound Zain's
 added cost, since a fork should not be much slower than its donor. Absolute ceilings stay loose for a 16 GB laptop with an

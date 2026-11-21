@@ -33,6 +33,8 @@ export function createLaunchContext(options: {
   readonly artifactsDir: string;
   readonly providerMode: ProviderMode;
   readonly projectTitle?: string;
+  readonly worktreePath?: string;
+  readonly branch?: string;
 }): LaunchContext {
   if (!NodeFS.existsSync(options.executable)) {
     throw new Error(`Executable missing: ${options.executable}`);
@@ -45,7 +47,12 @@ export function createLaunchContext(options: {
   const zainHome = NodePath.join(home, "zain");
   NodeFS.mkdirSync(NodePath.join(zainHome, "userdata"), { recursive: true });
   const targetDb = NodePath.join(zainHome, "userdata/statev2.sqlite");
-  patchFixtureDb(targetDb, options.workspace, { projectTitle: options.projectTitle });
+  patchFixtureDb(targetDb, options.workspace, {
+    projectTitle: options.projectTitle,
+    ...(options.worktreePath != null && options.branch != null
+      ? { worktreePath: options.worktreePath, branch: options.branch }
+      : {}),
+  });
 
   if (options.providerMode === "replay") {
     seedReplayProviderSettings({ zainHome });
