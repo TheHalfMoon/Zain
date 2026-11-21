@@ -47,7 +47,7 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
   for (const name of Object.keys(env)) {
     if (name.startsWith("NODE_") || name.startsWith("ZAIN_")) delete env[name];
   }
-  const state = fs.mkdtempSync(path.join(os.tmpdir(), "t3-release-cache-"));
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "zain-release-cache-"));
   env.ZAIN_HOME = state;
   let result;
   try {
@@ -64,5 +64,30 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
   }
   if (result.status !== 0)
     throw new Error(`Server compile cache generation failed: ${result.error || result.stderr}`);
+  // Windows Defender (and similar) often briefly locks the just-executed packaged binary
+  // before electron-builder's resource edit/signing step. Wait until the exe is writable.
+  if (electronPlatformName === "win32") {
+    const deadline = Date.now() + 60_000;
+    let lastError;
+    while (Date.now() < deadline) {
+      try {
+        const handle = fs.openSync(executable, "r+");
+        fs.closeSync(handle);
+        lastError = undefined;
+        break;
+      } catch (error) {
+        lastError = error;
+        const code = error && typeof error === "object" ? error.code : undefined;
+        if (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES") throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+      }
+    }
+    if (lastError) {
+      throw new Error(
+        `Packaged Windows executable stayed locked after compile-cache generation: ${executable}`,
+        { cause: lastError },
+      );
+    }
+  }
   console.log("[server-compile-cache] Prepared server bytecode with packaged Electron");
 };
