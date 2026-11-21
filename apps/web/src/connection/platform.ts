@@ -21,7 +21,10 @@ import {
 } from "@thehalfmoon/client-runtime/connection";
 import { bootstrapRemoteBearerSession } from "@thehalfmoon/client-runtime/authorization";
 import { fetchRemoteEnvironmentDescriptor } from "@thehalfmoon/client-runtime/environment";
-import { managedRelayAccountChanges, managedRelaySessionAtom } from "@thehalfmoon/client-runtime/relay";
+import {
+  managedRelayAccountChanges,
+  managedRelaySessionAtom,
+} from "@thehalfmoon/client-runtime/relay";
 import { EnvironmentRpcRequestObserver } from "@thehalfmoon/client-runtime/rpc";
 import {
   AuthStandardClientScopes,
@@ -336,7 +339,7 @@ const layerCapabilities = Layer.effectContext(
         if (session === null) {
           return yield* new ConnectionBlockedError({
             reason: "authentication",
-            detail: "Sign in to T3 Connect to connect this environment.",
+            detail: "Sign in to Zain Connect to connect this environment.",
           });
         }
         const token = yield* session.readClerkToken().pipe(
@@ -351,7 +354,7 @@ const layerCapabilities = Layer.effectContext(
         if (token === null) {
           return yield* new ConnectionBlockedError({
             reason: "authentication",
-            detail: "The T3 Connect session is unavailable.",
+            detail: "The Zain Connect session is unavailable.",
           });
         }
         return token;

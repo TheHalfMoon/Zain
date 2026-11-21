@@ -14,7 +14,7 @@ import { useZainChatLink } from "./useZainChatLink";
 
 const upgradeLink = (
   <a className="underline" href={T3CHAT_SUBSCRIPTION_URL} target="_blank" rel="noopener noreferrer">
-    Upgrade on T3 Chat
+    Upgrade on Zain Chat
   </a>
 );
 
@@ -34,7 +34,7 @@ function planLabel(link: RelayT3ChatLink): ReactNode {
   }
 }
 
-/** Links a T3 Chat account so paid subscribers get more tunnels. */
+/** Links a Zain Chat account so paid subscribers get more tunnels. */
 export function ZainChatUserProfilePage() {
   const { linkState, pending, linkUrl, link: handleLink, unlink: handleUnlink } = useZainChatLink();
   const usage = useManagedTunnelUsage();
@@ -44,8 +44,8 @@ export function ZainChatUserProfilePage() {
 
   return (
     <ClerkUserProfilePage
-      title="T3 Chat"
-      description={`Link a paid T3 Chat account for more T3 Connect tunnels: up to ${T3CHAT_PLAN_TUNNEL_LIMITS.pro} with Pro, ${T3CHAT_PLAN_TUNNEL_LIMITS.premier} with Premier.`}
+      title="Zain Chat"
+      description={`Link a paid Zain Chat account for more Zain Connect tunnels: up to ${T3CHAT_PLAN_TUNNEL_LIMITS.pro} with Pro, ${T3CHAT_PLAN_TUNNEL_LIMITS.premier} with Premier.`}
       action={
         <ClerkUserProfileRefreshButton
           disabled={pending !== null}
@@ -56,12 +56,12 @@ export function ZainChatUserProfilePage() {
     >
       {linkState.error ? (
         <div className="border-t py-3 text-xs" role="alert">
-          <p className="font-medium text-destructive-foreground">Could not load T3 Chat link</p>
+          <p className="font-medium text-destructive-foreground">Could not load Zain Chat link</p>
           <p className="mt-0.5 text-muted-foreground">{linkState.error}</p>
         </div>
       ) : data === null ? null : !data.available ? (
         <p className="border-t py-4 text-xs text-muted-foreground">
-          This T3 Connect server does not support T3 Chat linking.
+          This Zain Connect server does not support Zain Chat linking.
         </p>
       ) : (
         <ul className="border-t">
@@ -103,7 +103,7 @@ export function ZainChatUserProfilePage() {
                 </Button>
               ) : (
                 <Button size="sm" disabled={pending !== null} onClick={() => void handleLink()}>
-                  {pending === "link" ? "Opening…" : "Link T3 Chat"}
+                  {pending === "link" ? "Opening…" : "Link Zain Chat"}
                 </Button>
               )}
             </div>

@@ -58,7 +58,7 @@ function ConfiguredZainConnectSidebarSignIn() {
       <SidebarMenuItem>
         <SidebarMenuButton onClick={openAuthPrompt}>
           <LogInIcon />
-          <span>Sign in to T3 Connect</span>
+          <span>Sign in to Zain Connect</span>
         </SidebarMenuButton>
       </SidebarMenuItem>
     </SidebarMenu>

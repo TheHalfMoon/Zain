@@ -69,8 +69,8 @@ export function RelayClientInstallDialog() {
           </DialogTitle>
           <DialogDescription>
             {isInstalling
-              ? "Zain is preparing this environment for secure access through T3 Connect."
-              : "Zain needs the relay client to make this environment available through T3 Connect."}
+              ? "Zain is preparing this environment for secure access through Zain Connect."
+              : "Zain needs the relay client to make this environment available through Zain Connect."}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel scrollFade={false}>

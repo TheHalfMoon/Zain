@@ -1,6 +1,6 @@
 import type { DesktopBridge, DesktopUpdateState } from "@thehalfmoon/contracts";
 
-const FALLBACK_TRIAGE_COMMAND = "npx t3 triage";
+const FALLBACK_TRIAGE_COMMAND = "npx zain triage";
 const DOWNLOAD_URL = "https://zain.local/download";
 const ISSUE_URL = "https://github.com/pingdotgg/zain/issues/new";
 const LAST_FAILURE_KEY = "zain:boot-failed-at";

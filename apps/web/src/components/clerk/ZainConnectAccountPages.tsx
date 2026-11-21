@@ -15,33 +15,33 @@ export const ZAIN_CONNECT_ACCOUNT_PAGES = [
     content: <MobileClientsUserProfilePage />,
   },
   {
-    label: "T3 Connect",
-    url: "t3-connect",
+    label: "Zain Connect",
+    url: "zain-connect",
     icon: <ServerIcon className="size-4" />,
     content: <ZainConnectUserProfilePage />,
   },
   {
-    label: "T3 Chat",
-    url: "t3-chat",
+    label: "Zain Chat",
+    url: "zain-chat",
     icon: <MessageSquareIcon className="size-4" />,
     content: <ZainChatUserProfilePage />,
   },
 ] as const;
 
-export type T3ConnectAccountPageUrl = (typeof ZAIN_CONNECT_ACCOUNT_PAGES)[number]["url"];
+export type ZainConnectAccountPageUrl = (typeof ZAIN_CONNECT_ACCOUNT_PAGES)[number]["url"];
 
 type PortalTargets = Readonly<Record<string, HTMLDivElement | undefined>>;
 
 /** Keep portals rendered while the modal can open; Clerk owns the custom-page DOM nodes. */
 export function useZainConnectAccountPage(): {
-  readonly open: ((page?: T3ConnectAccountPageUrl) => void) | null;
+  readonly open: ((page?: ZainConnectAccountPageUrl) => void) | null;
   readonly portals: ReactNode;
 } {
   const clerk = useClerk();
   const { isSignedIn } = useAuth();
   const [targets, setTargets] = useState<PortalTargets>({});
 
-  const open = (page: T3ConnectAccountPageUrl = "t3-connect") => {
+  const open = (page: ZainConnectAccountPageUrl = "zain-connect") => {
     const setTarget = (key: string, element: HTMLDivElement | undefined) =>
       setTargets((current) => ({ ...current, [key]: element }));
     clerk.openUserProfile({
