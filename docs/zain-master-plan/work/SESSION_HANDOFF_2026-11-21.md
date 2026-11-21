@@ -1,11 +1,11 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = `5d1a86d0` / `eee61427` (+ later Z-22 re-prove)
+HEAD = tip (see `git log -1`; expect `f9546d92` / `de092f43`+)
 
 ## Verdict
 
-**R0a complete.** Recovery gates MET. Packaged identity Publisher = The Half Moon. F-16 P2 exit **IN_PROGRESS** (inventory; V1-01/V1-06/preview gaps). DEC-17 wire allowlist formalized; GATE-ID-01 / GATE-A11Y-01 still NOT_MET pending founder disposition. Current NSIS `7A479DF9…`.
+**R0a complete.** GATE-J13 + GATE-REC-01 + GATE-PKG-02 (current NSIS) MET. F-16 IN_PROGRESS: V1-01 PARTIAL, V1-06 PARTIAL, TERM-01 PASS. Packaged Publisher = The Half Moon. GATE-ID-01 / GATE-A11Y-01 NOT_MET (founder allowlist / Mono / contrast pairing).
 
 ## Installer
 
@@ -16,15 +16,15 @@ SHA256 `7A479DF96CAD46C51FC1F78944150EB52BDCFBDB081952D749BA8EA8D9A40C5B`
 
 1. Z-09 admin account
 2. JetBrains Mono OFL
-3. T3 pin for Z-14 compare
-4. Accept DEC-17 wire allowlist for GATE-ID-01 or demand more burn-down
-5. Review DONE_UNREVIEWED stack
+3. T3 pin for Z-14
+4. Accept DEC-17 wire allowlist → GATE-ID-01
+5. DONE_UNREVIEWED review
 
 ## Next agent-eligible
 
-1. Z-22 uninstall re-prove on current NSIS
-2. V1-01 / V1-06 journey proofs for F-16
-3. TERM-01 resize assert
-4. Close GATE-A11Y-01 pairing F-14 + Z-17 contrast
+1. Preview (A9) / Y-00 for F-16
+2. Close GATE-A11Y-01 (F-14 KF + Z-17 contrast)
+3. 3× consecutive J06/J18/J21 if required for F-16
+4. R1 prep only after clearer R0 exit path
 
 No publish without founder approval.
