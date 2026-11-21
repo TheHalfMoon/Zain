@@ -139,7 +139,7 @@ it.effect.each(["snapshot", "mutation"] as const)(
   (slowRequest) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-live-project-cli-" });
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "zain-live-project-cli-" });
       const baseDir = NodePath.join(root, "state");
       const workspaceRoot = NodePath.join(root, "workspace");
       yield* fs.makeDirectory(workspaceRoot);
@@ -196,7 +196,7 @@ it.effect.each(["snapshot", "mutation"] as const)(
 
 const makeProjectLookupFixture = Effect.fn("ProjectCliTest.makeProjectLookupFixture")(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-project-lookup-" });
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "zain-v2-project-lookup-" });
   const baseDir = NodePath.join(root, "state");
   const workspaceRoot = NodePath.join(root, "workspace");
   yield* fs.makeDirectory(workspaceRoot);
@@ -414,7 +414,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
         yield* fs.rename(workspaceRoot, `${workspaceRoot}-removed`);
         const replacementDir = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-v2-project-empty-",
+          prefix: "zain-v2-project-empty-",
         });
         const error = yield* runCli([
           "project",

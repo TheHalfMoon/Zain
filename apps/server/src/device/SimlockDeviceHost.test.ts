@@ -144,7 +144,7 @@ const fakePool = (
   });
 
 const layer = Layer.mergeAll(
-  ServerConfig.layerTest(process.cwd(), { prefix: "t3-simlock-host-" }),
+  ServerConfig.layerTest(process.cwd(), { prefix: "zain-simlock-host-" }),
 ).pipe(Layer.provideMerge(NodeServices.layer));
 
 const makeHost = (

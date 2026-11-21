@@ -132,7 +132,7 @@ describe("Azure DevOps repository keys", () => {
       "https://T3Tools@dev.azure.com/T3Tools/Platform/_git/Zain",
     ]) {
       expect(registry.repositoryKeyFromRemote(remote), remote).toBe(
-        "dev.azure.com/t3tools/platform/_git/zain",
+        "dev.azure.com/zaintools/platform/_git/zain",
       );
     }
   });

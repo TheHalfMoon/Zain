@@ -38,7 +38,7 @@ import { AgentScope, AgentScopeThreadId } from "@thehalfmoon/shared/AgentScope";
 import { HTML_RENDER_TOOL_NAME } from "@thehalfmoon/shared/htmlRender";
 import { modelSelectionsEqual } from "@thehalfmoon/shared/model";
 import { type SelfInvocation, selfInvocationArgs } from "@thehalfmoon/shared/nodeRuntime";
-import { resolveT3McpToolId } from "@thehalfmoon/shared/t3McpToolPresentation";
+import { resolveT3McpToolId } from "@thehalfmoon/shared/zainMcpToolPresentation";
 import { compactDynamicToolOutput, htmlRenderFromToolItem } from "@thehalfmoon/shared/toolOutput";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import * as Cause from "effect/Cause";

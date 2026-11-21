@@ -28,8 +28,8 @@ it.each([1])("blocks legacy launcher protocol %i with exact recovery steps", (la
   expect(reason).toMatch(new RegExp(`\\b${launcherProtocol}\\b`));
   expect(reason).toMatch(new RegExp(`\\b${SERVICE_LAUNCHER_PROTOCOL}\\b`));
   expect(reason).toContain("curl -fsSL https://zain.local/install.sh | ZAIN_VERSION=9.8.7 sh");
-  expect(reason).toContain("~/.local/bin/t3 service install");
-  expect(reason).toContain("t3 --version");
+  expect(reason).toContain("~/.local/bin/zain service install");
+  expect(reason).toContain("zain --version");
   expect(reason).toContain("which -a t3");
 });
 
@@ -39,7 +39,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const databasePath = path.join(
-        yield* fs.makeTempDirectoryScoped({ prefix: "t3-preflight-" }),
+        yield* fs.makeTempDirectoryScoped({ prefix: "zain-preflight-" }),
         "state.sqlite",
       );
       const db = new NodeSqlite.DatabaseSync(databasePath);

@@ -317,8 +317,8 @@ describe("terminatePosixOwnedProcessTree", () => {
     const lease: AcpSessionRuntime.AcpLinuxCgroupLease = {
       contains: () => true,
       exists: () => true,
-      path: "/test/t3-acp-root",
-      relativePath: "/test/t3-acp-root",
+      path: "/test/zain-acp-root",
+      relativePath: "/test/zain-acp-root",
       kill: () => undefined,
       populated: () => true,
       remove: () => undefined,

@@ -28,9 +28,23 @@ const commaSeparatedStrings = (name: string) =>
     ),
   );
 
+const DONOR_ENV_PREFIXES = ["T3CODE_", "T3_", "ORCA_"] as const;
+
+/** Q-02 coexistence: never inherit donor ambient env into Zain config resolution. */
+export const stripDonorAmbientEnv = (
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, string | undefined> =>
+  Object.fromEntries(
+    Object.entries(env).filter(
+      ([key]) => !DONOR_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)),
+    ),
+  );
+
 const compactEnv = (env: Readonly<Record<string, string | undefined>>): Record<string, string> =>
   Object.fromEntries(
-    Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+    Object.entries(stripDonorAmbientEnv(env)).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    ),
   );
 
 export const DesktopConfig = Config.all({

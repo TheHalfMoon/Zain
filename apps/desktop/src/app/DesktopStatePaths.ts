@@ -16,7 +16,7 @@ export function resolveDesktopBaseDir(input: {
   readonly zainHome: Option.Option<string>;
 }): string {
   return Option.getOrElse(normalizeConfiguredBaseDir(input.zainHome), () =>
-    input.joinPath(input.homeDirectory, ".t3"),
+    input.joinPath(input.homeDirectory, ".zain-ide"),
   );
 }
 

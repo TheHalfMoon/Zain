@@ -20,7 +20,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-managed-policy-" });
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "zain-managed-policy-" });
       const file = path.join(dir, "policy.json");
       if (contents !== undefined) yield* fs.writeFileString(file, contents);
       return yield* ManagedPolicy.load(file);
@@ -39,7 +39,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
         JSON.stringify({
           schemaVersion: 1,
           organization: "Example Corp",
-          supportUrl: "https://it.example/t3",
+          supportUrl: "https://it.example/zain",
           settings: {
             "storageCleanup.logsAfterDays": { value: 30, locked: true },
             defaultRuntimeMode: { value: "approval-required", locked: false },
@@ -48,7 +48,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
       );
       assert.deepEqual(policy.summary, {
         organization: "Example Corp",
-        supportUrl: "https://it.example/t3",
+        supportUrl: "https://it.example/zain",
         lockedSettings: ["storageCleanup.logsAfterDays"],
       });
     }),
@@ -440,14 +440,14 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
         const base = { schemaVersion: 1, organization: "Example Corp" };
         const updates = {
           mode: "auto" as const,
-          feedUrl: "https://updates.example/t3",
+          feedUrl: "https://updates.example/zain",
           allowNightly: false,
         };
         const policy = yield* loadFrom(JSON.stringify({ ...base, limits: { updates } }));
         const { feedUrl: _feedUrl, ...clientUpdates } = updates;
         assert.deepEqual(policy.summary?.limits, { updates: clientUpdates });
         for (const invalid of [
-          { mode: "auto", feedUrl: "http://updates.example/t3" },
+          { mode: "auto", feedUrl: "http://updates.example/zain" },
           { mode: "manual" },
           { mode: "sometimes" },
           { mode: "auto", pinVersion: "1.2.3" },

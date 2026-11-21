@@ -33,11 +33,11 @@ describe("mergeLegacyLocalStorage", () => {
     mergeLegacyLocalStorage(storage, {
       "zain:theme": "dark",
       "zain:prompt-stash:v2": stash("a"),
-      "t3.backgroundActivity.clientId": "v1-client",
+      "zain.backgroundActivity.clientId": "v1-client",
     });
     assert.equal(storage.getItem("zain:theme"), "dark");
     assert.equal(storage.getItem("zain:prompt-stash:v2"), stash("a"));
-    assert.equal(storage.getItem("t3.backgroundActivity.clientId"), null);
+    assert.equal(storage.getItem("zain.backgroundActivity.clientId"), null);
   });
 
   it("keeps V2 values for plain keys", () => {

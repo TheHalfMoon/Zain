@@ -56,7 +56,7 @@ const invocation = (
 
 function makeProject(
   repositoryIdentity: OrchestrationProjectShell["repositoryIdentity"] = {
-    canonicalKey: "github.com/t3tools/zain",
+    canonicalKey: "github.com/zaintools/zain",
     locator: {
       source: "git-remote",
       remoteName: "origin",
@@ -112,7 +112,7 @@ function makeLink(
     host: "github.com",
     repository: "t3tools/zain",
     number,
-    url: `https://github.com/t3tools/zain/pull/${number}`,
+    url: `https://github.com/zaintools/zain/pull/${number}`,
     source: "manual",
     linkedAt: "2026-08-10T00:00:00.000Z",
     snapshot:
@@ -267,7 +267,7 @@ describe("pull request toolkit handlers", () => {
     Effect.gen(function* () {
       const harness = yield* makeHarness();
       const result = yield* harness.call("watch_pull_request", {
-        url: "https://github.com/t3tools/zain/pull/9",
+        url: "https://github.com/zaintools/zain/pull/9",
       });
       expect(result).toMatchObject({ number: 9, watching: false, wasWatching: false });
       expect(yield* Ref.get(harness.commands)).toMatchObject([
@@ -275,7 +275,7 @@ describe("pull request toolkit handlers", () => {
           type: "thread.pull-request.watch",
           number: 9,
           watching: true,
-          link: { url: "https://github.com/t3tools/zain/pull/9", source: "agent" },
+          link: { url: "https://github.com/zaintools/zain/pull/9", source: "agent" },
         },
       ]);
     }),
@@ -363,7 +363,7 @@ describe("pull request toolkit handlers", () => {
         },
       });
       const result = yield* harness.call("link_pull_request", {
-        url: "https://github.com/t3tools/zain/pull/124",
+        url: "https://github.com/zaintools/zain/pull/124",
       });
       expect(result).toMatchObject({ number: 124, next: CHILD_PULL_REQUEST_REPORT_NEXT });
     }),
@@ -479,7 +479,7 @@ describe("pull request toolkit handlers", () => {
           command.type === "thread.pull-request.link" ? "already linked" : null,
       });
       const result = yield* harness.call("link_pull_request", {
-        url: "https://github.com/t3tools/zain/pull/123",
+        url: "https://github.com/zaintools/zain/pull/123",
       });
       expect(result.alreadyLinked).toBe(true);
     }),
@@ -505,7 +505,7 @@ describe("pull request toolkit handlers", () => {
         wasLinked: true,
       });
       const missing = yield* harness.call("unlink_pull_request", {
-        url: "https://github.com/t3tools/zain/pull/9",
+        url: "https://github.com/zaintools/zain/pull/9",
       });
       expect(missing.wasLinked).toBe(false);
       expect(yield* Ref.get(harness.commands)).toMatchObject([
@@ -533,7 +533,7 @@ describe("pull request toolkit handlers", () => {
       const harness = yield* makeHarness({
         thread: makeThread([makeLink(1), { ...makeLink(2), source: "stack-dismissed" }]),
       });
-      const url = (number: number) => `https://github.com/t3tools/zain/pull/${number}`;
+      const url = (number: number) => `https://github.com/zaintools/zain/pull/${number}`;
       const result = yield* harness.call("link_pull_requests", {
         urls: [url(1), url(2), url(3), url(3), "https://example.com/not-a-pr"],
       });
@@ -588,7 +588,7 @@ describe("pull request toolkit handlers", () => {
       makeThread([
         makeLink(42, {
           host: "forge.example",
-          url: "http://forge.example:3000/t3tools/zain/pulls/42",
+          url: "http://forge.example:3000/zaintools/zain/pulls/42",
         }),
       ]),
     );
@@ -612,7 +612,7 @@ describe("pull request toolkit handlers", () => {
         host: "github.com",
         repository: "t3tools/zain",
         number: 3,
-        url: "https://github.com/t3tools/zain/pull/3",
+        url: "https://github.com/zaintools/zain/pull/3",
         source: "agent",
         watching: false,
         state: "open",
@@ -643,7 +643,7 @@ describe("listThreadPullRequests", () => {
       kind: "native" as const,
       id: "stack-1",
       number: 1,
-      url: "https://github.com/t3tools/zain/stack/1",
+      url: "https://github.com/zaintools/zain/stack/1",
       base: "main",
       layers: [
         { number: 1, headBranch: "a", state: "open" as const },

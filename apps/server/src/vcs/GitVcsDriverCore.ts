@@ -38,7 +38,7 @@ import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { compactTraceAttributes } from "@thehalfmoon/shared/observability";
 import { decodeJsonResult } from "@thehalfmoon/shared/schemaJson";
 import { resolveSpawnCommand } from "@thehalfmoon/shared/shell";
-import { parseT3ProjectFile } from "@thehalfmoon/shared/t3ProjectFile";
+import { parseT3ProjectFile } from "@thehalfmoon/shared/zainProjectFile";
 import { resolveProjectFileBackedSetting } from "@thehalfmoon/shared/projectSettings";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";

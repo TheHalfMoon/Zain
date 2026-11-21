@@ -20,7 +20,7 @@ const tracesTo = (policy?: ManagedPolicyDocument) =>
       ).pipe(
         Layer.provide(ManagedPolicy.layerTest(policy)),
         Layer.provide(
-          ServerConfig.layerTest(process.cwd(), { prefix: "t3-relay-tracing-" }).pipe(
+          ServerConfig.layerTest(process.cwd(), { prefix: "zain-relay-tracing-" }).pipe(
             Layer.provide(NodeServices.layer),
           ),
         ),

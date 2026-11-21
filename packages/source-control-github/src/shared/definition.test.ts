@@ -23,12 +23,12 @@ describe("GitHub change request URLs", () => {
 
   it("claims only the two-segment pull route", () => {
     for (const url of [
-      "https://github.com/t3tools/zain/issues/123",
-      "https://github.com/t3tools/zain/pulls/123",
-      "https://github.com/t3tools/zain/pull/abc",
-      "https://github.com/t3tools/zain/pull/0",
+      "https://github.com/zaintools/zain/issues/123",
+      "https://github.com/zaintools/zain/pulls/123",
+      "https://github.com/zaintools/zain/pull/abc",
+      "https://github.com/zaintools/zain/pull/0",
       "https://github.com/group/sub/repo/pull/1",
-      "ftp://github.com/t3tools/zain/pull/1",
+      "ftp://github.com/zaintools/zain/pull/1",
     ]) {
       expect(parse(url), url).toBeNull();
     }

@@ -144,7 +144,7 @@ describe("linkCreatedPullRequest", () => {
         result: prResult({
           status: "created",
           number: 42,
-          url: "https://github.com/t3tools/zain/pull/42",
+          url: "https://github.com/zaintools/zain/pull/42",
         }),
         commandId,
       }).pipe(Effect.provide(layerDependenciesFor(dispatch)));
@@ -157,7 +157,7 @@ describe("linkCreatedPullRequest", () => {
           host: "github.com",
           repository: "t3tools/zain",
           number: 42,
-          url: "https://github.com/t3tools/zain/pull/42",
+          url: "https://github.com/zaintools/zain/pull/42",
           source: "created",
         },
       ]);

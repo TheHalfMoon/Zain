@@ -21,7 +21,7 @@ describe("findProjectForChangeRequest", () => {
   it("matches a nested GitLab group by the whole path below the host", () => {
     const projects = [
       project({
-        canonicalKey: "gitlab.com/t3tools/platform/zain",
+        canonicalKey: "gitlab.com/zaintools/platform/zain",
         provider: SourceControlProviderKind.make("gitlab"),
         displayName: "t3tools/platform/zain",
         owner: "t3tools",

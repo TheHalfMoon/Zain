@@ -7,7 +7,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { T3_PROJECT_FILE_NAME, type T3ProjectFile } from "@thehalfmoon/contracts";
-import { T3ProjectFileFromJson } from "@thehalfmoon/shared/t3ProjectFile";
+import { T3ProjectFileFromJson } from "@thehalfmoon/shared/zainProjectFile";
 
 const decodeT3ProjectFileJson = Schema.decodeEffect(T3ProjectFileFromJson);
 

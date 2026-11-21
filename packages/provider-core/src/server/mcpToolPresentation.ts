@@ -1,5 +1,5 @@
 import type { ToolActivityIcon, ToolActivitySource } from "@thehalfmoon/contracts";
-import { resolveT3McpToolDefinition } from "@thehalfmoon/shared/t3McpToolPresentation";
+import { resolveT3McpToolDefinition } from "@thehalfmoon/shared/zainMcpToolPresentation";
 
 export function normalizeMcpText(value: unknown, maxLength = 160): string | undefined {
   if (typeof value !== "string") return undefined;

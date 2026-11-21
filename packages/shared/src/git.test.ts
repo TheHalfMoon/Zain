@@ -19,22 +19,22 @@ import {
 describe("normalizeGitRemoteUrl", () => {
   it("canonicalizes equivalent GitHub remotes across protocol variants", () => {
     expect(normalizeGitRemoteUrl("git@github.com:T3Tools/Zain.git")).toBe(
-      "github.com/t3tools/zain",
+      "github.com/zaintools/zain",
     );
     expect(normalizeGitRemoteUrl("https://github.com/T3Tools/Zain.git")).toBe(
-      "github.com/t3tools/zain",
+      "github.com/zaintools/zain",
     );
     expect(normalizeGitRemoteUrl("ssh://git@github.com/T3Tools/Zain")).toBe(
-      "github.com/t3tools/zain",
+      "github.com/zaintools/zain",
     );
   });
 
   it("preserves nested group paths for providers like GitLab", () => {
     expect(normalizeGitRemoteUrl("git@gitlab.com:T3Tools/platform/Zain.git")).toBe(
-      "gitlab.com/t3tools/platform/zain",
+      "gitlab.com/zaintools/platform/zain",
     );
     expect(normalizeGitRemoteUrl("https://gitlab.com/T3Tools/platform/Zain.git")).toBe(
-      "gitlab.com/t3tools/platform/zain",
+      "gitlab.com/zaintools/platform/zain",
     );
   });
 

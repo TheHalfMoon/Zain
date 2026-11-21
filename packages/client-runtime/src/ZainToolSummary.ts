@@ -1,4 +1,4 @@
-import type { T3McpToolSummaryAction } from "@thehalfmoon/shared/t3McpToolPresentation";
+import type { T3McpToolSummaryAction } from "@thehalfmoon/shared/zainMcpToolPresentation";
 
 export interface T3ToolSummaryCall {
   readonly input: unknown;

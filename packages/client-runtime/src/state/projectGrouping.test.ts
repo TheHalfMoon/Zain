@@ -79,11 +79,11 @@ describe("load balancing shared project machines", () => {
   });
 });
 const repositoryIdentity = {
-  canonicalKey: "github.com/t3tools/zain",
+  canonicalKey: "github.com/zaintools/zain",
   locator: {
     source: "git-remote" as const,
     remoteName: "upstream",
-    remoteUrl: "https://github.com/t3tools/zain.git",
+    remoteUrl: "https://github.com/zaintools/zain.git",
   },
   provider: SourceControlProviderKind.make("github"),
   owner: "t3tools",
@@ -282,7 +282,7 @@ describe("buildProjectGroups", () => {
 
     const groups = buildProjectGroups({ projects, settings: settings("repository") });
     expect(groups.map((group) => group.key)).toEqual([
-      "github.com/t3tools/zain",
+      "github.com/zaintools/zain",
       "github.com/julius/zain-fork",
     ]);
     expect(groups[1]?.members.map((member) => member.project.id)).toEqual(["fork", "fork-2"]);
@@ -330,7 +330,7 @@ describe("buildProjectGroups", () => {
   it("uses the freshest winner's repository identity when stale duplicates disagree", () => {
     const staleIdentity = {
       ...repositoryIdentity,
-      canonicalKey: "github.com/t3tools/old-repository",
+      canonicalKey: "github.com/zaintools/old-repository",
       name: "old-repository",
       displayName: "Old Repository",
     };
@@ -354,7 +354,7 @@ describe("buildProjectGroups", () => {
   it("uses the freshest identity-bearing duplicate when the winner lacks identity", () => {
     const staleIdentity = {
       ...repositoryIdentity,
-      canonicalKey: "github.com/t3tools/old-repository",
+      canonicalKey: "github.com/zaintools/old-repository",
       name: "old-repository",
       displayName: "Old Repository",
     };

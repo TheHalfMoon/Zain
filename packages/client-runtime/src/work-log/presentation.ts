@@ -14,7 +14,7 @@ import {
   resolveT3McpToolDefinition,
   type T3McpToolDefinition,
   type T3McpToolSummaryAction,
-} from "@thehalfmoon/shared/t3McpToolPresentation";
+} from "@thehalfmoon/shared/zainMcpToolPresentation";
 import { classifyMarkdownImageSource } from "@thehalfmoon/client-runtime/markdown-images";
 import { resolveMediaSource } from "@thehalfmoon/client-runtime/media-source";
 import { sourceControlClients } from "@thehalfmoon/client-runtime/source-control-clients";
@@ -27,7 +27,7 @@ import {
   summarizeT3ToolCalls,
   t3ToolResultIndicatesFailure,
   type T3ToolSummaryCall,
-} from "@thehalfmoon/client-runtime/t3ToolSummary";
+} from "@thehalfmoon/client-runtime/zainToolSummary";
 
 export type WorkLogToolLifecycleStatus = RuntimeItemStatus | "stopped" | "idle";
 

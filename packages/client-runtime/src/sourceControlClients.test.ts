@@ -62,7 +62,7 @@ describe("sourceControlClients.parseChangeRequestUrl", () => {
   });
 
   it("reads a GitLab merge request on any host, nested groups and all", () => {
-    expect(parse("https://gitlab.com/t3tools/platform/zain/-/merge_requests/42")).toEqual({
+    expect(parse("https://gitlab.com/zaintools/platform/zain/-/merge_requests/42")).toEqual({
       host: "gitlab.com",
       repository: "t3tools/platform/zain",
       number: 42,
@@ -126,12 +126,12 @@ describe("sourceControlClients.parseChangeRequestUrl", () => {
   });
 
   it("survives trailing segments, a trailing slash and a query string", () => {
-    expect(parse("https://github.com/t3tools/zain/pull/123/files?w=1")).toEqual({
+    expect(parse("https://github.com/zaintools/zain/pull/123/files?w=1")).toEqual({
       host: "github.com",
       repository: "t3tools/zain",
       number: 123,
     });
-    expect(parse("https://github.com/t3tools/zain/pull/123/")).toEqual({
+    expect(parse("https://github.com/zaintools/zain/pull/123/")).toEqual({
       host: "github.com",
       repository: "t3tools/zain",
       number: 123,
@@ -140,14 +140,14 @@ describe("sourceControlClients.parseChangeRequestUrl", () => {
 
   it("claims nothing it cannot be sure of", () => {
     for (const link of [
-      "https://github.com/t3tools/zain/issues/123",
+      "https://github.com/zaintools/zain/issues/123",
       "https://git.cafe/pingdotgg/zain/issues/23897",
       "https://git.cafe/pingdotgg/zain/pull/abc",
       "https://git.cafe/pingdotgg/zain",
-      "https://github.com/t3tools/zain/commit/0a1b2c3",
-      "https://github.com/t3tools/zain",
-      "https://github.com/t3tools/zain/pull/abc",
-      "https://gitlab.com/t3tools/zain/-/issues/12",
+      "https://github.com/zaintools/zain/commit/0a1b2c3",
+      "https://github.com/zaintools/zain",
+      "https://github.com/zaintools/zain/pull/abc",
+      "https://gitlab.com/zaintools/zain/-/issues/12",
       "https://blog.example.test/2026/updates/archive/pull/3",
       "https://scm.example.test/tfs/Collection/Project/_git/Repo",
       "https://scm.example.test/tfs/Collection/Project/pullrequest/123",
@@ -155,7 +155,7 @@ describe("sourceControlClients.parseChangeRequestUrl", () => {
       "https://scm.example.test/tfs/Collection/Project/_git/Repo/pullrequest/0",
       "https://scm.example.test/tfs/Collection/Project/_git/Repo/pullrequest/9007199254740992",
       "ftp://scm.example.test/tfs/Collection/Project/_git/Repo/pullrequest/123",
-      "javascript:alert(1)//github.com/t3tools/zain/pull/1",
+      "javascript:alert(1)//github.com/zaintools/zain/pull/1",
       "not a url",
     ]) {
       expect(parse(link), link).toBeNull();
@@ -273,11 +273,11 @@ describe("sourceControlClients.recognizeRemote", () => {
 describe("sourceControlClients repository keys", () => {
   // Persisted as `repositoryIdentity.canonicalKey` and in thread pull request keys.
   it.each([
-    ["git@github.com:T3Tools/Zain.git", "github.com/t3tools/zain"],
+    ["git@github.com:T3Tools/Zain.git", "github.com/zaintools/zain"],
     ["ssh://git@gitlab.company.com:2222/team/project.git", "gitlab.company.com/team/project"],
     [
       "git@ssh.dev.azure.com:v3/T3Tools/Platform/Zain",
-      "dev.azure.com/t3tools/platform/_git/zain",
+      "dev.azure.com/zaintools/platform/_git/zain",
     ],
     [
       "T3Tools@vs-ssh.visualstudio.com:v3/T3Tools/Platform/Zain",

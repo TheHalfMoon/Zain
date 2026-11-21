@@ -10,7 +10,7 @@ import {
   deriveToolActivityPresentation,
   mergeToolActivityData,
 } from "@thehalfmoon/shared/toolActivity";
-import { T3_MCP_TOOL_NAMES } from "@thehalfmoon/shared/t3McpToolPresentation";
+import { T3_MCP_TOOL_NAMES } from "@thehalfmoon/shared/zainMcpToolPresentation";
 import type {
   OrchestrationV2ProviderThreadNativeMetadata,
   ThreadTokenUsageSnapshot,

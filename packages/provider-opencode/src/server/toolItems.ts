@@ -1,5 +1,5 @@
 import type { OrchestrationV2TurnItem } from "@thehalfmoon/contracts";
-import { resolveT3McpToolId } from "@thehalfmoon/shared/t3McpToolPresentation";
+import { resolveT3McpToolId } from "@thehalfmoon/shared/zainMcpToolPresentation";
 import { formatReadToolLabel, formatSearchToolLabel } from "@thehalfmoon/shared/toolActivity";
 
 // Search results stay on the timeline wire, so keep their text a preview.
