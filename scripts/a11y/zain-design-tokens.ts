@@ -1,7 +1,7 @@
 /**
  * Z-17 design language v1 — proposed token source (Increment 1).
  * Declared light/dark foreground↔background pairings are what
- * `contrast-check.ts` validates. Not yet wired into apps/web theme roles.
+ * `contrast-check.ts` validates. Increment 2 wires these into apps/web theme roles.
  */
 
 export type ThemeMode = "light" | "dark";

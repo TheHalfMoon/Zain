@@ -1,9 +1,10 @@
 /*
- * Z-17 design language v1 — thin proposal layer (Increment 1).
+ * Z-17 design language v1 — Jade token layer.
  *
  * These --zain-* variables mirror scripts/a11y/zain-design-tokens.ts.
- * They are NOT yet wired to --primary / theme roles / Tailwind color
- * utilities. Increment 2 replaces donor blues / pink accents with these.
+ * Increment 2 maps them onto :root / .dark semantic roles (--primary,
+ * --background, --ring, status unknown, etc.). Grove/ocean/ember built-ins
+ * stay optional; iris remains available but is not the product default.
  *
  * Do not treat presence of this file as GATE-A11Y-01 or GATE-ID-01.
  */

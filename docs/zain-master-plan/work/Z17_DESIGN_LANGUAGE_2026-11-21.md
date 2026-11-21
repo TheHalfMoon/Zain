@@ -1,7 +1,7 @@
 # Z-17 — Zain design language v1 (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (Increment 1: inventory + proposed tokens + contrast checker; **GATE-A11Y-01 / GATE-ID-01 not claimed**)
+STATUS = **IN_PROGRESS** (Increment 2: Jade wired into live default theme roles; **GATE-A11Y-01 / GATE-ID-01 not claimed**)
 
 ## Contract (read)
 
@@ -16,7 +16,7 @@ F-14 (downstream): keyboard-complete kept flows, visible focus, screen-reader na
 1. Inventory of Tailwind / CSS token sources in `apps/web` (this file).
 2. Proposed Zain tokens with WCAG AA pairings (`scripts/a11y/zain-design-tokens.ts`).
 3. Contrast checker (`scripts/a11y/contrast-check.ts`).
-4. Thin `--zain-*` CSS layer (`apps/web/src/zain-design-language.css`, imported from `index.css`) — **not** wired to `--primary` / theme roles yet.
+4. Thin `--zain-*` CSS layer (`apps/web/src/zain-design-language.css`, imported from `index.css`).
 5. Contract / backlog status → `IN_PROGRESS`.
 
 ### How to run contrast check
@@ -33,23 +33,23 @@ node --experimental-strip-types scripts/a11y/contrast-check.ts --json
 | ------------------------------ | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | Tailwind 4 entry               | `apps/web/src/index.css` (`@import "tailwindcss"`, `@theme` / `@theme inline`) | Font stacks, dense text sizes (`2xs`…`5xs`), motion/shadow utilities, maps semantic `--color-*` → CSS vars |
 | Vite Tailwind plugin           | `apps/web/vite/tailwind.ts`                                                    | `@tailwindcss/vite` only — no custom theme file                                                            |
-| Semantic light/dark CSS        | `apps/web/src/index.css` `:root` (~L1113+)                                     | `--background`, `--foreground`, `--primary` (blue `oklch(… 264)`), status, sidebar, terminal, radius       |
-| Runtime theme roles            | `packages/shared/src/themePalettes.ts`                                         | `THEME_COLOR_ROLES`, `ZAIN_CODE_*`, built-ins (`zain-chat`, grove, ocean, ember, iris)                     |
+| Semantic light/dark CSS        | `apps/web/src/index.css` `:root` (~L1115+)                                     | `--background` / `--foreground` / `--primary` / `--ring` / status / unknown → `--zain-*` (Increment 2)     |
+| Runtime theme roles            | `packages/shared/src/themePalettes.ts`                                         | `THEME_COLOR_ROLES`, Jade `ZAIN_CODE_*` + `ZAIN_CHAT_THEME`; built-ins grove/ocean/ember/iris kept         |
 | Theme apply / contrast solvers | `apps/web/src/themePalette.ts`                                                 | Maps roles → `--app-theme-*`; applies custom themes; luminance helpers                                     |
-| Font preferences               | `apps/web/src/appearanceFonts.ts`                                              | `--font-sans` / `--font-mono` defaults (Inter Variable + SF Mono stack; **not** JetBrains Mono yet)        |
+| Font preferences               | `apps/web/src/appearanceFonts.ts`                                              | `--font-sans` / `--font-mono` defaults (Inter Variable + SF Mono; JetBrains Mono OFL next)                 |
 | Context chips                  | `apps/web/src/lib/contextChipAccents.ts`                                       | Extra CSS vars for chip accents                                                                            |
-| Tests with contrast asserts    | `apps/web/src/themePalette.test.ts`                                            | Built-in / standard palette pairings (donor-era blues / pinks still present)                               |
+| Tests with contrast asserts    | `apps/web/src/themePalette.test.ts`                                            | Built-in / standard palette pairings                                                                       |
 
 ### Identity gap (why Z-17)
 
-| Observation                                            | Impact                                                          |
-| ------------------------------------------------------ | --------------------------------------------------------------- |
-| Default CSS `--primary` is blue (`oklch` hue ~264)     | Reads as generic IDE blue, not Zain Jade                        |
-| `ZAIN_CHAT_THEME` is pink/magenta (hue ~325 / 0)       | Donor chat aesthetic; clashes with 08 §3 teal-green brand       |
-| `iris` built-in is purple                              | Explicitly avoided for Zain brand (AI cliché)                   |
-| Grove is nearest to Jade                               | Useful reference; not the product default                       |
-| No first-class **unknown** status token in CSS `:root` | 08 §3 requires violet-gray unknown distinct from success/danger |
-| Font mono default ≠ JetBrains Mono                     | License OFL — swap planned; fallbacks already system            |
+| Observation                                            | Impact                                                                |
+| ------------------------------------------------------ | --------------------------------------------------------------------- |
+| Default CSS `--primary` was blue (`oklch` hue ~264)    | **Fixed Increment 2** → `--zain-brand` Jade                           |
+| `ZAIN_CHAT_THEME` was pink/magenta                     | **Fixed Increment 2** → Jade hex from token file                      |
+| `iris` built-in is purple                              | Kept optional; **not** product default                                |
+| Grove is nearest to Jade                               | Still available as built-in                                           |
+| No first-class **unknown** status token in CSS `:root` | **Fixed Increment 2** → `--unknown*` + guest mapped away from fuchsia |
+| Font mono default ≠ JetBrains Mono                     | Still gap — Inter kept; OFL JetBrains Mono not vendored yet           |
 
 ## Proposed Zain tokens (Increment 1)
 
@@ -58,7 +58,7 @@ Direction from 08 §3: calm high-density developer tool; **Zain Jade** brand + *
 **Avoided clichés:** purple-on-white / indigo gradients; warm cream `#F4F1EA` + terracotta; broadsheet hairline newspaper layouts.
 
 Canonical source: `scripts/a11y/zain-design-tokens.ts`  
-CSS mirror (unwired): `apps/web/src/zain-design-language.css`
+CSS mirror: `apps/web/src/zain-design-language.css` (wired to semantic roles in Increment 2)
 
 | Group               | Light                           | Dark                            | Rule                                                 |
 | ------------------- | ------------------------------- | ------------------------------- | ---------------------------------------------------- |
@@ -72,35 +72,41 @@ CSS mirror (unwired): `apps/web/src/zain-design-language.css`
 
 Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asserts — not a full cartesian product of every token.
 
+## Increment 2 deliverables (this slice)
+
+1. `apps/web/src/index.css` `:root` / `.dark` — `--primary`, `--background`, `--foreground`, `--ring`, status, `--guest` → Jade / unknown; `--unknown*` added.
+2. `packages/shared/src/themePalettes.ts` — `ZAIN_CHAT_THEME` + `ZAIN_CODE_*` Jade; grove/ocean/ember/iris preserved; iris not default.
+3. `apps/web/src/themePalette.ts` — standard painted overrides use Jade canvases.
+4. Composer zain-chat dark hardcodes + stage art — pink → green-jade.
+5. Fonts — JetBrains Mono **not** vendored; Inter kept; OFL next step documented in `appearanceFonts.ts` + this evidence.
+6. Contrast-check re-run (declared pairings unchanged) — must stay green.
+
 ## Verified this increment
 
-| Check                                              | Result                                 |
-| -------------------------------------------------- | -------------------------------------- |
-| Inventory of web token sources                     | Done (table above)                     |
-| Proposed tokens + AA pairings authored             | Done (`zain-design-tokens.ts`)         |
-| `contrast-check.ts` on declared pairings           | **PASS** — 28/28 pairings (light+dark) |
-| `--zain-*` CSS layer imported                      | Yes; **not** mapped to `--primary`     |
-| Shell / sidebar / chat / diff / terminal recolored | **Gap** (Increment 2+)                 |
-| Donor blue / pink accents removed from packaged UI | **Gap**                                |
-| Raw-hex lint outside token file                    | **Gap**                                |
-| App icon / tray redraw                             | **Gap**                                |
-| JetBrains Mono shipped + license notice            | **Gap** (OFL-1.1 recorded as intent)   |
-| F-14 keyboard / focus walkthrough                  | **Gap** (depends on Z-17 tokens)       |
-| GATE-A11Y-01 / GATE-ID-01                          | Still **NOT_MET** — not claimed        |
+| Check                                              | Result                                                                       |
+| -------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Inventory of web token sources                     | Done                                                                         |
+| Proposed tokens + AA pairings authored             | Done (`zain-design-tokens.ts`)                                               |
+| `contrast-check.ts` on declared pairings           | **PASS** — 28/28 pairings (light+dark)                                       |
+| `--zain-*` mapped to `--primary` / theme roles     | Done (Increment 2)                                                           |
+| `ZAIN_CHAT_THEME` / `ZAIN_CODE_*` Jade default     | Done                                                                         |
+| Shell / sidebar / chat / diff / terminal recolored | Partial — semantic roles + chat preset; component hex sweep still open       |
+| Donor blue / pink accents removed from packaged UI | Partial — default + zain-chat; iris/ocean/ember intentional built-ins remain |
+| Raw-hex lint outside token file                    | **Gap**                                                                      |
+| App icon / tray redraw                             | **Gap**                                                                      |
+| JetBrains Mono shipped + license notice            | **Gap** (OFL-1.1 next; Inter still default)                                  |
+| F-14 keyboard / focus walkthrough                  | **Gap** (depends on Z-17 tokens)                                             |
+| GATE-A11Y-01 / GATE-ID-01                          | Still **NOT_MET** — not claimed                                              |
 
-## Increment 2 files (apply tokens to UI)
+## Next increments
 
-Do not expand Increment 1 into a full retheme. Next slice should touch:
-
-1. `packages/shared/src/themePalettes.ts` — new default / replace `ZAIN_CODE_*` accents with Jade; deprecate pink `zain-chat` as product default (keep as optional built-in or retire).
-2. `apps/web/src/index.css` `:root` / `.dark` — map `--primary`, `--ring`, status, `--guest` away from blue/fuchsia toward Jade / status scale; add `--unknown*`.
-3. `apps/web/src/themePalette.ts` — ensure `getStandardThemeColors` / painted overrides use Zain tokens; focus ring uses brand.
-4. `apps/web/src/appearanceFonts.ts` + `@theme --font-mono` — add JetBrains Mono with system fallbacks; record OFL in notices.
-5. Component sweep (priority from 08 §3): shell chrome, sidebar, thread/timeline, diff panel, terminal frame, approval prompt, model setup, empty/loading/error states — replace raw hex / donor accent classes.
-6. Lint rule: ban raw `#` / `oklch(` in `apps/web/src/components/**` outside the token source (acceptance: single source).
-7. Evidence: light/dark screenshots + contrast-check report attached to `status_evidence`.
+1. Component sweep (08 §3 priority): replace remaining raw hex / donor accent classes in components.
+2. Lint rule: ban raw `#` / `oklch(` in `apps/web/src/components/**` outside the token source.
+3. Vendor JetBrains Mono (OFL-1.1) + notices; set `DEFAULT_CODE_FONT_STACK`.
+4. Evidence: light/dark screenshots + contrast-check report attached to `status_evidence`.
+5. App icon / tray redraw.
 
 ## Honest gate status
 
-- **GATE-A11Y-01**: NOT_MET — token contrast report started; keyboard-only walkthrough + visible focus across kept UI remain F-14.
+- **GATE-A11Y-01**: NOT_MET — token contrast report green; keyboard-only walkthrough + visible focus across kept UI remain F-14; donor assets/hex not fully gone.
 - **GATE-ID-01**: NOT_MET — identity scan still owns installer/AUMID/CLI; Z-17 has not removed all donor color tokens from packaged UI.

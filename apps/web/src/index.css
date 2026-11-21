@@ -1,7 +1,7 @@
 /* Clerk injects its component styles into the clerk layer (clerkAppearance.cssLayerName). */
 @layer theme, base, clerk, components, utilities;
 @import "tailwindcss";
-/* Z-17 proposal tokens (--zain-*); not yet mapped to --primary / theme roles. */
+/* Z-17 Jade tokens (--zain-*); Increment 2 maps them onto semantic theme roles. */
 @import "./zain-design-language.css";
 
 @custom-variant dark (&:is(.dark, .dark *));
@@ -249,6 +249,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-diff-deletion-foreground: var(--diff-deletion-foreground);
   --color-info-foreground: var(--info-foreground);
   --color-info: var(--info);
+  --color-unknown-foreground: var(--unknown-foreground);
+  --color-unknown: var(--unknown);
+  --color-unknown-surface: var(--unknown-surface);
   --color-guest: var(--guest);
   --color-guest-foreground: var(--guest-foreground);
   --color-guest-surface: var(--guest-surface);
@@ -756,23 +759,38 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
      vellum, forest drafting paper, marine cyanotype, copper, and violet ink.
      These colors stay deliberately deep at the top edge so the white stage
      wordmark and controls retain contrast in both appearance modes. */
+  /* Zain Chat stage art follows Jade/Grove greens (was donor pink/magenta). */
   html[data-theme-id="zain-chat"] {
-    --stage-art-top: oklch(0.760675 0.141361 348.019);
-    --stage-art-mid: oklch(0.588093 0.188832 353.138);
-    --stage-art-bottom: oklch(0.383959 0.135096 348.656);
-    --stage-art-highlight: oklch(0.949689 0.034241 339.171);
-    --stage-art-secondary: oklch(0.763402 0.163836 352.525);
-    --stage-art-tertiary: oklch(0.70819 0.180285 311.949);
-    --stage-art-line: oklch(0.952158 0.034194 336.179);
+    --stage-art-top: oklch(0.751465 0.112731 157.313);
+    --stage-art-mid: oklch(0.567105 0.11099 158.859);
+    --stage-art-bottom: oklch(0.367918 0.067635 160.558);
+    --stage-art-highlight: oklch(0.976387 0.034353 161.456);
+    --stage-art-secondary: oklch(0.80968 0.117071 158.817);
+    --stage-art-tertiary: oklch(0.784102 0.108047 88.516);
+    --stage-art-line: oklch(0.981098 0.027812 158.718);
+    --stage-night-top: oklch(0.45805 0.079616 160.092);
+    --stage-night-mid: oklch(0.368483 0.065631 162.719);
+    --stage-night-bottom: oklch(0.264797 0.044397 168.088);
+    --stage-night-highlight: oklch(0.912563 0.055173 158.974);
+    --stage-night-secondary: oklch(0.665652 0.109731 156.599);
+    --stage-night-tertiary: oklch(0.698651 0.103024 89.828);
+    --stage-night-line: oklch(0.945336 0.041923 157.222);
 
     @variant dark {
-      --stage-art-top: oklch(0.540689 0.143665 347.587);
-      --stage-art-mid: oklch(0.396586 0.126592 347.6);
-      --stage-art-bottom: oklch(0.249959 0.079694 340.523);
-      --stage-art-highlight: oklch(0.921297 0.051708 343.229);
-      --stage-art-secondary: oklch(0.667398 0.165674 352.549);
-      --stage-art-tertiary: oklch(0.609315 0.163722 306.315);
-      --stage-art-line: oklch(0.945349 0.036045 341.433);
+      --stage-art-top: oklch(0.58719 0.09869 157.426);
+      --stage-art-mid: oklch(0.454979 0.079031 159.756);
+      --stage-art-bottom: oklch(0.297856 0.050355 161.167);
+      --stage-art-highlight: oklch(0.952407 0.053872 158.44);
+      --stage-art-secondary: oklch(0.732591 0.120606 155.853);
+      --stage-art-tertiary: oklch(0.716282 0.116547 80.563);
+      --stage-art-line: oklch(0.961577 0.035285 157.03);
+      --stage-night-top: oklch(0.398632 0.065534 158.601);
+      --stage-night-mid: oklch(0.290561 0.049694 160.456);
+      --stage-night-bottom: oklch(0.210147 0.03173 169.818);
+      --stage-night-highlight: oklch(0.866303 0.057526 156.796);
+      --stage-night-secondary: oklch(0.586553 0.093722 157.365);
+      --stage-night-tertiary: oklch(0.6364 0.101769 82.985);
+      --stage-night-line: oklch(0.913292 0.035718 156.976);
     }
   }
 
@@ -1115,7 +1133,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 :root {
   color-scheme: light;
   --radius: 0.5rem;
-  --background: var(--color-zinc-25);
+  /* Z-17 Increment 2: wire Jade tokens into live semantic roles (not a full retheme). */
+  --background: var(--zain-canvas);
   --app-chrome-background: var(--background);
   --toolbar-background: var(--app-chrome-background);
   --toolbar-foreground: var(--foreground);
@@ -1124,109 +1143,110 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --toolbar-control-foreground: var(--foreground);
   --toolbar-control-hover: var(--accent);
   --surface-raised: color-mix(in srgb, var(--card) 20%, transparent);
-  --foreground: var(--color-zinc-900);
-  --card: var(--color-white);
-  --card-foreground: var(--color-zinc-900);
-  --popover: var(--color-white);
-  --popover-foreground: var(--color-zinc-900);
-  --primary: oklch(0.488 0.217 264);
-  --primary-foreground: var(--color-white);
-  --secondary: var(--color-zinc-50);
-  --secondary-foreground: var(--color-zinc-800);
-  --muted: var(--color-zinc-50);
-  --muted-foreground: var(--color-zinc-500);
+  --foreground: var(--zain-text);
+  --card: var(--zain-surface);
+  --card-foreground: var(--zain-text);
+  --popover: var(--zain-surface);
+  --popover-foreground: var(--zain-text);
+  --primary: var(--zain-brand);
+  --primary-foreground: var(--zain-brand-foreground);
+  --secondary: var(--zain-surface-raised);
+  --secondary-foreground: var(--zain-text);
+  --muted: var(--zain-surface-raised);
+  --muted-foreground: var(--zain-text-muted);
   --placeholder: var(--muted-foreground);
   --secondary-label: var(--muted-foreground);
   --icon-muted: var(--muted-foreground);
   /* One step past the accent, so a user turn stands off the near-white canvas. */
-  --message-surface: color-mix(in srgb, var(--color-zinc-200) 55%, var(--color-zinc-100));
+  --message-surface: color-mix(in srgb, var(--zain-border) 18%, var(--zain-surface-raised));
   --message-foreground: var(--foreground);
   --message-action: var(--primary);
   --message-action-foreground: var(--primary-foreground);
   --message-action-hover: color-mix(in srgb, var(--primary) 90%, var(--background));
-  --accent: var(--color-zinc-100);
-  --accent-foreground: var(--color-zinc-900);
-  --error: var(--color-red-500);
-  --error-foreground: var(--color-red-700);
+  --accent: var(--zain-surface-raised);
+  --accent-foreground: var(--zain-text);
+  --error: var(--zain-danger);
+  --error-foreground: var(--zain-danger-foreground);
   --tool-error-icon: var(--error);
-  --error-surface: color-mix(in srgb, var(--error) 8%, transparent);
+  --error-surface: var(--zain-danger-surface);
   --destructive: var(--error);
-  --border: var(--color-zinc-200);
-  --input: var(--color-zinc-300);
-  --ring: var(--primary);
+  --border: color-mix(in srgb, var(--zain-border) 35%, var(--zain-surface));
+  --input: color-mix(in srgb, var(--zain-border) 55%, var(--zain-surface));
+  --ring: var(--zain-focus);
   --destructive-foreground: var(--error-foreground);
-  --info: var(--color-blue-500);
-  --info-foreground: var(--color-blue-700);
-  /* Messages from a guest link, and the sidebar Request status. */
-  --guest: var(--color-fuchsia-500);
-  --guest-foreground: var(--color-fuchsia-600);
-  --guest-surface: color-mix(in srgb, var(--guest) 14%, var(--message-surface));
-  --success: var(--color-emerald-500);
-  --success-foreground: var(--color-emerald-700);
-  --warning: var(--color-amber-500);
-  --warning-foreground: var(--color-amber-700);
-  --warning-surface: color-mix(in srgb, var(--warning) 8%, transparent);
+  --info: var(--zain-info);
+  --info-foreground: var(--zain-info-foreground);
+  /* Violet-gray unknown (08 §3); guest/request status maps here (was fuchsia). */
+  --unknown: var(--zain-unknown);
+  --unknown-foreground: var(--zain-unknown-foreground);
+  --unknown-surface: var(--zain-unknown-surface);
+  --guest: var(--zain-unknown);
+  --guest-foreground: var(--zain-unknown-foreground);
+  --guest-surface: var(--zain-unknown-surface);
+  --success: var(--zain-success);
+  --success-foreground: var(--zain-success-foreground);
+  --warning: var(--zain-warning);
+  --warning-foreground: var(--zain-warning-foreground);
+  --warning-surface: var(--zain-warning-surface);
   --update: var(--primary);
   --update-foreground: var(--primary);
   /* Keep every sidebar primitive on the same light surface hierarchy, including
      portaled mobile sheets and settings navigation outside the app sidebar. */
-  --sidebar: var(--color-zinc-50);
+  --sidebar: var(--zain-surface-raised);
   --sidebar-foreground: var(--foreground);
   --sidebar-muted-foreground: var(--muted-foreground);
-  --sidebar-control-surface: var(--color-zinc-100);
-  --sidebar-row-hover: var(--color-zinc-25);
-  --sidebar-row-active: var(--color-white);
-  --sidebar-row-selected: var(--color-white);
+  --sidebar-control-surface: color-mix(in srgb, var(--zain-border) 12%, var(--zain-surface));
+  --sidebar-row-hover: var(--zain-canvas);
+  --sidebar-row-active: var(--zain-surface);
+  --sidebar-row-selected: var(--zain-surface);
   --sidebar-border: var(--border);
   --sidebar-stage-fade: var(--sidebar);
   --code-background: color-mix(in srgb, var(--card) 90%, var(--background));
   --code-foreground: var(--foreground);
   --terminal-background: var(--background);
   --terminal-foreground: var(--foreground);
-  --terminal-cursor: rgb(38 56 78);
-  --terminal-selection-background: rgb(37 63 99 / 20%);
+  --terminal-cursor: var(--zain-brand);
+  --terminal-selection-background: color-mix(in srgb, var(--zain-brand) 20%, transparent);
 
   @variant dark {
     color-scheme: dark;
-    /* The canvas is true black, matching the sidebar. Raised surfaces keep the tone they had
-       over neutral-950, so cards, popovers, and the composer still lift. Borders and hover
-       states provide separation without milky gray fills. */
-    --background: #000;
-    --surface-raised: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
-    --foreground: var(--color-neutral-100);
-    --card: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
-    --card-foreground: var(--color-neutral-100);
-    --popover: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
-    --popover-foreground: var(--color-neutral-100);
-    --primary: oklch(0.571 0.21 264);
-    --secondary: --alpha(var(--color-white) / 3%);
-    --secondary-foreground: var(--color-neutral-100);
-    --muted: --alpha(var(--color-white) / 3%);
-    --muted-foreground: var(--color-neutral-400);
-    --accent: --alpha(var(--color-white) / 4%);
-    --accent-foreground: var(--color-neutral-100);
-    /* A user turn sits above the composer tone, level with the selected sidebar row. */
-    --message-surface: color-mix(in srgb, var(--color-neutral-950) 92%, var(--color-white));
-    --error: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
-    --error-foreground: var(--color-red-400);
-    --tool-error-icon: #fca5a5;
-    --error-surface: color-mix(in srgb, var(--error) 16%, transparent);
-    --border: --alpha(var(--color-white) / 8%);
-    --input: --alpha(var(--color-white) / 11%);
-    --info-foreground: var(--color-blue-400);
-    --guest-foreground: var(--color-fuchsia-300);
-    --success-foreground: var(--color-emerald-400);
-    --warning-foreground: var(--color-amber-400);
-    --warning-surface: color-mix(in srgb, var(--warning) 16%, transparent);
-    --update-foreground: var(--color-blue-400);
+    /* Dark --zain-* live on .dark; semantic roles keep referencing them.
+       Canvas stays near-black with a green bias (not donor blue/pink). */
+    --background: var(--zain-canvas);
+    --surface-raised: var(--zain-surface-raised);
+    --foreground: var(--zain-text);
+    --card: var(--zain-surface);
+    --card-foreground: var(--zain-text);
+    --popover: var(--zain-surface);
+    --popover-foreground: var(--zain-text);
+    /* --primary / --ring inherit via --zain-brand / --zain-focus on .dark */
+    --secondary: color-mix(in srgb, var(--zain-surface-raised) 80%, transparent);
+    --secondary-foreground: var(--zain-text);
+    --muted: color-mix(in srgb, var(--zain-surface-raised) 80%, transparent);
+    --muted-foreground: var(--zain-text-muted);
+    --accent: color-mix(in srgb, var(--zain-surface-raised) 70%, transparent);
+    --accent-foreground: var(--zain-text);
+    --message-surface: var(--zain-surface-raised);
+    --error: var(--zain-danger);
+    --error-foreground: var(--zain-danger-foreground);
+    --tool-error-icon: var(--zain-danger-foreground);
+    --error-surface: var(--zain-danger-surface);
+    --border: color-mix(in srgb, var(--zain-border) 55%, transparent);
+    --input: color-mix(in srgb, var(--zain-border) 70%, transparent);
+    --info-foreground: var(--zain-info-foreground);
+    --guest-foreground: var(--zain-unknown-foreground);
+    --success-foreground: var(--zain-success-foreground);
+    --warning-foreground: var(--zain-warning-foreground);
+    --warning-surface: var(--zain-warning-surface);
+    --update-foreground: var(--zain-brand);
     --sidebar: var(--card);
     --sidebar-control-surface: var(--muted);
     --sidebar-row-hover: var(--accent);
     --sidebar-row-active: var(--accent);
     --sidebar-row-selected: var(--muted);
     --sidebar-stage-fade: var(--card);
-    --terminal-cursor: rgb(180 203 255);
-    --terminal-selection-background: rgb(180 203 255 / 25%);
+    --terminal-cursor: var(--zain-brand);
+    --terminal-selection-background: color-mix(in srgb, var(--zain-brand) 25%, transparent);
   }
 }
 
@@ -1590,8 +1610,7 @@ html[data-theme-id] [data-app-sidebar] {
   }
 }
 
-/* Zain Chat's panel divider is deliberately pink, and its resize affordance
-   keeps that color while hovered. Do not neutralize this branded edge. */
+/* Zain Chat panel divider uses the Jade theme border (was donor pink). */
 html[data-theme-id="zain-chat"] [data-app-sidebar] {
   @variant dark {
     border-color: var(--contrast-sidebar-border);

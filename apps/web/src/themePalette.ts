@@ -402,7 +402,8 @@ export function getStandardThemeColors(appearance: ThemeAppearance): ThemeColors
   if (appearance === "dark") {
     return (standardDarkThemeColors ??= decodeThemeColors({
       ...ZAIN_CODE_DARK_THEME_COLORS,
-      canvas: "#000000",
+      // Keep near-black canvas for system dark (painted web override).
+      canvas: "#0b1210",
     }));
   }
   return (standardLightThemeColors ??= decodeThemeColors(ZAIN_CODE_LIGHT_THEME_COLORS));
@@ -410,8 +411,8 @@ export function getStandardThemeColors(appearance: ThemeAppearance): ThemeColors
 
 // index.css paints the light bubble a step darker than the shared palette mobile uses.
 const STANDARD_WEB_PAINTED_COLORS: Record<ThemeAppearance, Partial<ThemeColors>> = {
-  light: { messageSurface: "#ebebed" },
-  dark: { canvas: "#000000", messageSurface: "#1e1e1e" },
+  light: { messageSurface: "#e8eeec" },
+  dark: { canvas: "#0b1210", messageSurface: "#1a2421" },
 };
 
 /** The standard theme as index.css paints it, for solves that measure the page. */

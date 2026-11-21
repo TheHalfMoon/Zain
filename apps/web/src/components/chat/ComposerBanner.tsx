@@ -20,7 +20,7 @@ const neutralOutline = cn(
   "dark:[--chat-composer-attached-outline:var(--chat-composer-outline,color-mix(in_srgb,var(--color-white)_5%,transparent))]",
   "[html[data-theme-id]_&]:[--chat-composer-attached-outline:var(--chat-composer-outline,var(--app-theme-toolbar-border))]",
   "dark:[html[data-theme-id]:not([data-theme-id=zain-chat])_&]:[--chat-composer-attached-outline:var(--chat-composer-outline,color-mix(in_srgb,var(--app-theme-input)_30%,var(--background)))]",
-  "dark:[html[data-theme-id=zain-chat]_&]:[--chat-composer-attached-outline:#241e28]",
+  "dark:[html[data-theme-id=zain-chat]_&]:[--chat-composer-attached-outline:#15201c]",
 );
 
 const variantColors: Record<ComposerBannerVariant, string> = {
