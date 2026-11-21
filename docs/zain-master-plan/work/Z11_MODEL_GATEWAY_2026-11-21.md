@@ -102,7 +102,7 @@ Typed route registry, pre-session authorization gate, local OpenAI-compatible ca
 | Persist budget fields in `model-routes.json` (optional on load → defaults; always written on save)                      | `ModelRoutePersistence.ts`; optional on `ModelRouteSummary` contracts  |
 | Unit tests: under-budget allow; token/time over-budget refuse (tracker + gate)                                          | `ModelRouteBudget.test.ts`, `ModelRouteGate.test.ts`, persistence test |
 
-### Increment 9 (this commit)
+### Increment 9 (a758c6b5)
 
 | Item                                                                                                              | Path                                                                   |
 | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
