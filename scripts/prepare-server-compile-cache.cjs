@@ -6,6 +6,17 @@ const os = require("node:os");
 
 // afterPack runs before signing and installer creation, against the final ASAR layout.
 module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => {
+  // Local Windows unsigned packs can leave Zain.exe locked for electron-builder's
+  // resource edit step when Defender scans the afterPack Electron spawn.
+  if (
+    electronPlatformName === "win32" &&
+    process.env.ZAIN_DESKTOP_SKIP_SERVER_COMPILE_CACHE === "1"
+  ) {
+    console.log(
+      "[server-compile-cache] Skipping Windows compile-cache generation (explicit opt-out).",
+    );
+    return;
+  }
   // Linux packaging and relocated AppImage cache reuse still need native validation.
   if (electronPlatformName !== "darwin" && electronPlatformName !== "win32") {
     console.log(`[server-compile-cache] Skipping unsupported target ${electronPlatformName}`);
