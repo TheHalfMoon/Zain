@@ -69,15 +69,23 @@ export function removeWorktree(workspaceRoot: string, worktreePath: string | und
 }
 
 export async function openSeededThread(page: Page) {
-  const thread = page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
+  await openThreadByTitle(page, THREAD_TITLE, THREAD_MESSAGE);
+}
+
+/** Open a sidebar thread by title; optionally wait for a message body snippet. */
+export async function openThreadByTitle(page: Page, threadTitle: string, expectedMessage?: string) {
+  const thread = page.locator("li[data-thread-item]", { hasText: threadTitle });
   await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
   await thread.click();
-  await page.getByText(THREAD_MESSAGE).waitFor({ timeout: STEP_TIMEOUT_MS });
+  if (expectedMessage) {
+    await page.getByText(expectedMessage).waitFor({ timeout: STEP_TIMEOUT_MS });
+  }
   const title = await page.title();
   console.log(`JOURNEY_DOCUMENT_TITLE=${title}`);
   if (/t3\s*code/i.test(title)) {
     throw new Error(`Donor product title still present: ${title}`);
   }
+  console.log(`JOURNEY_THREAD_OPEN title=${JSON.stringify(threadTitle)}`);
 }
 
 async function focusChatComposer(page: Page) {

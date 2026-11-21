@@ -80,26 +80,107 @@ export function patchFixtureDb(
     }
 
     if (worktreePosix != null && branch != null) {
-      db.prepare(
-        `UPDATE projection_threads
-         SET worktree_path = ?, branch = ?
-         WHERE thread_id = ?`,
-      ).run(worktreePosix, branch, "launch-check-thread");
+      bindThreadWorktreeOnOpenDb(db, {
+        threadId: "launch-check-thread",
+        worktreePath: worktreePosix,
+        branch,
+      });
+    }
+  } finally {
+    db.close();
+  }
+}
 
-      const v2 = db
-        .prepare(
-          `SELECT thread_id, payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ?`,
-        )
-        .get("launch-check-thread") as { thread_id: string; payload_json: string } | undefined;
-      if (!v2) {
-        throw new Error("orchestration_v2_projection_threads missing launch-check-thread");
+export type ThreadWorktreeBinding = {
+  readonly threadId: string;
+  readonly worktreePath: string;
+  readonly branch: string;
+  /** Optional display title override (projection + v2 payload). */
+  readonly title?: string;
+};
+
+function bindThreadWorktreeOnOpenDb(db: NodeSqlite.DatabaseSync, binding: ThreadWorktreeBinding) {
+  const worktreePosix = binding.worktreePath.replaceAll("\\", "/");
+  const branch = binding.branch.trim();
+  const threadId = binding.threadId;
+  const title = binding.title?.trim();
+
+  if (title) {
+    db.prepare(`UPDATE projection_threads SET title = ? WHERE thread_id = ?`).run(title, threadId);
+  }
+
+  db.prepare(
+    `UPDATE projection_threads
+     SET worktree_path = ?, branch = ?
+     WHERE thread_id = ?`,
+  ).run(worktreePosix, branch, threadId);
+
+  const shell = db
+    .prepare(`SELECT thread_id FROM projection_threads WHERE thread_id = ?`)
+    .get(threadId) as { thread_id: string } | undefined;
+  if (!shell) {
+    throw new Error(`projection_threads missing ${threadId}`);
+  }
+
+  const v2 = db
+    .prepare(
+      `SELECT thread_id, payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ?`,
+    )
+    .get(threadId) as { thread_id: string; payload_json: string } | undefined;
+  if (!v2) {
+    throw new Error(`orchestration_v2_projection_threads missing ${threadId}`);
+  }
+  const parsed = JSON.parse(v2.payload_json) as Record<string, unknown>;
+  parsed.worktreePath = worktreePosix;
+  parsed.branch = branch;
+  if (title) parsed.title = title;
+  db.prepare(
+    `UPDATE orchestration_v2_projection_threads SET payload_json = ? WHERE thread_id = ?`,
+  ).run(JSON.stringify(parsed), threadId);
+
+  const rows = db
+    .prepare(`SELECT sequence, payload_json FROM orchestration_events`)
+    .all() as Array<{ sequence: number; payload_json: string }>;
+  const update = db.prepare(`UPDATE orchestration_events SET payload_json = ? WHERE sequence = ?`);
+  for (const row of rows) {
+    try {
+      const event = JSON.parse(row.payload_json) as Record<string, unknown>;
+      if (event.id === threadId && "worktreePath" in event) {
+        event.worktreePath = worktreePosix;
+        event.branch = branch;
+        if (title) event.title = title;
+        update.run(JSON.stringify(event), row.sequence);
       }
-      const parsed = JSON.parse(v2.payload_json) as Record<string, unknown>;
-      parsed.worktreePath = worktreePosix;
-      parsed.branch = branch;
-      db.prepare(
-        `UPDATE orchestration_v2_projection_threads SET payload_json = ? WHERE thread_id = ?`,
-      ).run(JSON.stringify(parsed), "launch-check-thread");
+    } catch {
+      // leave non-JSON payloads untouched
+    }
+  }
+}
+
+/**
+ * Bind one or more fixture threads to distinct git worktrees (shell + v2 + events).
+ * Used by V1-06 dual-worktree non-interference journeys.
+ */
+export function bindThreadWorktrees(
+  targetDb: string,
+  bindings: ReadonlyArray<ThreadWorktreeBinding>,
+) {
+  if (bindings.length === 0) return;
+  if (!NodeFS.existsSync(targetDb)) {
+    throw new Error(`bindThreadWorktrees: DB missing at ${targetDb}`);
+  }
+  const db = new NodeSqlite.DatabaseSync(targetDb);
+  try {
+    for (const binding of bindings) {
+      if (!binding.worktreePath?.trim() || !binding.branch?.trim()) {
+        throw new Error(
+          `bindThreadWorktrees: worktreePath and branch required for ${binding.threadId}`,
+        );
+      }
+      bindThreadWorktreeOnOpenDb(db, binding);
+      console.log(
+        `JOURNEY_WORKTREE_BIND thread=${binding.threadId} branch=${binding.branch} path=${binding.worktreePath}`,
+      );
     }
   } finally {
     db.close();
@@ -275,9 +356,7 @@ export function assertPendingSupervisedQuestion(dbPath: string, requestId = SUPE
         `SELECT status, kind, payload_json FROM orchestration_v2_projection_runtime_requests
          WHERE runtime_request_id = ? LIMIT 1`,
       )
-      .get(requestId) as
-      | { status: string; kind: string; payload_json: string }
-      | undefined;
+      .get(requestId) as { status: string; kind: string; payload_json: string } | undefined;
     if (!request) throw new Error(`missing runtime request ${requestId}`);
     if (request.kind !== "user_input") {
       throw new Error(`expected user_input kind, got ${request.kind}`);
