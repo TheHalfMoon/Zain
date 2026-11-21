@@ -1,6 +1,6 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 
-import { enhanceHunkExpandKeyboard } from "./hunkExpandKeyboard";
+import { enhanceHunkExpandKeyboard, scheduleEnhanceHunkExpandKeyboard } from "./hunkExpandKeyboard";
 
 function makeExpandButton(attrs: Record<string, string> = {}): HTMLElement {
   const el = document.createElement("div");
@@ -48,4 +48,26 @@ it("pierces open shadow roots where Pierre paints expand controls", () => {
   expect(up.tabIndex).toBe(0);
   expect(up.hasAttribute("data-zain-hunk-expand-kb")).toBe(true);
   expect(up.getAttribute("aria-label")).toBe("Expand unchanged lines above");
+});
+
+it("scheduleEnhanceHunkExpandKeyboard enhances buttons painted after onPostRender", async () => {
+  const root = document.createElement("div");
+  document.body.append(root);
+  const host = document.createElement("div");
+  root.append(host);
+  const shadow = host.attachShadow({ mode: "open" });
+
+  scheduleEnhanceHunkExpandKeyboard(root);
+  expect(shadow.querySelector("[data-zain-hunk-expand-kb]")).toBeNull();
+
+  // Pierre paints expand controls into the open shadow root after post-render.
+  const up = makeExpandButton({ "data-expand-up": "" });
+  shadow.append(up);
+
+  await vi.waitFor(() => {
+    expect(up.hasAttribute("data-zain-hunk-expand-kb")).toBe(true);
+  });
+  expect(up.tabIndex).toBe(0);
+
+  root.remove();
 });

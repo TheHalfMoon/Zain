@@ -132,16 +132,17 @@ const REQUIRED: ReadonlyArray<{
     id: "diff-hunk-expand-kb-wire",
     surface: "DiffPanel",
     file: "components/DiffPanel.tsx",
-    pattern: /enhanceHunkExpandKeyboard\(node\)/,
-    description: "DiffPanel onPostRender wires Pierre hunk expand keyboard enhance",
+    pattern: /scheduleEnhanceHunkExpandKeyboard\(node\)/,
+    description: "DiffPanel onPostRender wires Pierre hunk expand keyboard enhance (rAF settle)",
   },
   {
     id: "diff-hunk-expand-kb-helper",
     surface: "DiffPanel",
     file: "lib/hunkExpandKeyboard.ts",
     pattern:
-      /data-expand-button[\s\S]{0,400}?tabIndex\s*=\s*0[\s\S]{0,200}?aria-label[\s\S]{0,200}?keydown/,
-    description: "hunkExpandKeyboard adds tabindex, aria-label, Enter/Space on expand buttons",
+      /data-zain-hunk-expand-kb[\s\S]*?\[data-expand-button\][\s\S]*?tabIndex\s*=\s*0[\s\S]*?aria-label[\s\S]*?keydown[\s\S]*?scheduleEnhanceHunkExpandKeyboard/,
+    description:
+      "hunkExpandKeyboard adds tabindex, aria-label, Enter/Space; schedule retries until settle",
   },
   {
     id: "diff-hunk-actions-label",

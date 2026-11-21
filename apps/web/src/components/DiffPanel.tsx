@@ -53,7 +53,7 @@ import {
 } from "../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../lib/syntaxHighlighting";
 import { areAllDiffFilesCollapsed, toggleAllDiffFiles } from "../lib/diffCollapse";
-import { enhanceHunkExpandKeyboard } from "../lib/hunkExpandKeyboard";
+import { scheduleEnhanceHunkExpandKeyboard } from "../lib/hunkExpandKeyboard";
 import { LIVE_REFRESH_MIN_INTERVAL_MS, useLiveRefresh } from "../hooks/useLiveRefresh";
 import {
   useProject,
@@ -1602,7 +1602,8 @@ export default function DiffPanel({
                       themeType: resolvedTheme as DiffThemeType,
                       stickyHeaders: true,
                       onPostRender: (node: HTMLElement) => {
-                        enhanceHunkExpandKeyboard(node);
+                        // Pierre may paint [data-expand-button] into shadow DOM after this tick.
+                        scheduleEnhanceHunkExpandKeyboard(node);
                         codeViewReveal.flush();
                       },
                       ...(currentLoadDiffFiles ? { loadDiffFiles } : {}),
