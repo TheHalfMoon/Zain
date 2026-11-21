@@ -4,10 +4,10 @@ import { type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { MobileClientsUserProfilePage } from "./MobileClientsUserProfilePage";
-import { T3ChatUserProfilePage } from "./T3ChatUserProfilePage";
-import { T3ConnectUserProfilePage } from "./T3ConnectUserProfilePage";
+import { ZainChatUserProfilePage } from "./ZainChatUserProfilePage";
+import { ZainConnectUserProfilePage } from "./ZainConnectUserProfilePage";
 
-export const T3_CONNECT_ACCOUNT_PAGES = [
+export const ZAIN_CONNECT_ACCOUNT_PAGES = [
   {
     label: "Mobile clients",
     url: "mobile-clients",
@@ -18,22 +18,22 @@ export const T3_CONNECT_ACCOUNT_PAGES = [
     label: "T3 Connect",
     url: "t3-connect",
     icon: <ServerIcon className="size-4" />,
-    content: <T3ConnectUserProfilePage />,
+    content: <ZainConnectUserProfilePage />,
   },
   {
     label: "T3 Chat",
     url: "t3-chat",
     icon: <MessageSquareIcon className="size-4" />,
-    content: <T3ChatUserProfilePage />,
+    content: <ZainChatUserProfilePage />,
   },
 ] as const;
 
-export type T3ConnectAccountPageUrl = (typeof T3_CONNECT_ACCOUNT_PAGES)[number]["url"];
+export type T3ConnectAccountPageUrl = (typeof ZAIN_CONNECT_ACCOUNT_PAGES)[number]["url"];
 
 type PortalTargets = Readonly<Record<string, HTMLDivElement | undefined>>;
 
 /** Keep portals rendered while the modal can open; Clerk owns the custom-page DOM nodes. */
-export function useT3ConnectAccountPage(): {
+export function useZainConnectAccountPage(): {
   readonly open: ((page?: T3ConnectAccountPageUrl) => void) | null;
   readonly portals: ReactNode;
 } {
@@ -46,7 +46,7 @@ export function useT3ConnectAccountPage(): {
       setTargets((current) => ({ ...current, [key]: element }));
     clerk.openUserProfile({
       __experimental_startPath: `/${page}`,
-      customPages: T3_CONNECT_ACCOUNT_PAGES.map((page) => ({
+      customPages: ZAIN_CONNECT_ACCOUNT_PAGES.map((page) => ({
         label: page.label,
         url: page.url,
         mount: (element: HTMLDivElement) => setTarget(`content:${page.url}`, element),
@@ -57,7 +57,7 @@ export function useT3ConnectAccountPage(): {
     });
   };
 
-  const portals = T3_CONNECT_ACCOUNT_PAGES.flatMap((page) => {
+  const portals = ZAIN_CONNECT_ACCOUNT_PAGES.flatMap((page) => {
     const content = targets[`content:${page.url}`];
     const icon = targets[`icon:${page.url}`];
     return [

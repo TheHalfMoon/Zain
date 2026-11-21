@@ -32,7 +32,7 @@ function reportFailure(title: string, cause: unknown) {
 }
 
 /** Starts and removes the T3 Chat link that raises the T3 Connect tunnel cap. */
-export function useT3ChatLink() {
+export function useZainChatLink() {
   const linkState = useManagedRelayT3ChatLink();
   const createLinkRequest = useAtomCommand(createManagedRelayT3ChatLinkRequestCommand, {
     reportFailure: false,

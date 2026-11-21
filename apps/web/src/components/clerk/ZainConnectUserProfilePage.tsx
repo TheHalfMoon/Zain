@@ -25,7 +25,7 @@ import {
   ClerkUserProfileRefreshButton,
   ClerkUserProfileRow,
 } from "./ClerkUserProfilePage";
-import { useT3ChatLink } from "./useT3ChatLink";
+import { useZainChatLink } from "./useZainChatLink";
 
 const linkedAtFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
@@ -116,7 +116,7 @@ function T3ConnectEnvironmentRow(props: {
 
 function T3ConnectTunnelUsage() {
   const usage = useManagedTunnelUsage();
-  const t3Chat = useT3ChatLink();
+  const t3Chat = useZainChatLink();
   if (usage.used === null || usage.limit === null) return null;
   return (
     <div className="border-t py-4">
@@ -161,7 +161,7 @@ function T3ConnectTunnelUsage() {
   );
 }
 
-export function T3ConnectUserProfilePage() {
+export function ZainConnectUserProfilePage() {
   const environmentsState = useManagedRelayEnvironments();
   const deregisterEnvironment = useAtomCommand(deregisterManagedRelayEnvironmentCommand, {
     reportFailure: false,

@@ -10,7 +10,7 @@ import {
   ClerkUserProfileRefreshButton,
   ClerkUserProfileRow,
 } from "./ClerkUserProfilePage";
-import { useT3ChatLink } from "./useT3ChatLink";
+import { useZainChatLink } from "./useZainChatLink";
 
 const upgradeLink = (
   <a className="underline" href={T3CHAT_SUBSCRIPTION_URL} target="_blank" rel="noopener noreferrer">
@@ -35,8 +35,8 @@ function planLabel(link: RelayT3ChatLink): ReactNode {
 }
 
 /** Links a T3 Chat account so paid subscribers get more tunnels. */
-export function T3ChatUserProfilePage() {
-  const { linkState, pending, linkUrl, link: handleLink, unlink: handleUnlink } = useT3ChatLink();
+export function ZainChatUserProfilePage() {
+  const { linkState, pending, linkUrl, link: handleLink, unlink: handleUnlink } = useZainChatLink();
   const usage = useManagedTunnelUsage();
 
   const data = linkState.data;

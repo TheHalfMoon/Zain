@@ -13,9 +13,9 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button, InlineButton } from "../ui/button";
-import { useT3ConnectAccountPage } from "./T3ConnectAccountPages";
+import { useZainConnectAccountPage } from "./ZainConnectAccountPages";
 
-export function RemoveT3ConnectEnvironmentDialog({
+export function RemoveZainConnectEnvironmentDialog({
   environmentLabel,
   environmentId,
   onCancel,
@@ -26,7 +26,7 @@ export function RemoveT3ConnectEnvironmentDialog({
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }) {
-  const accountPage = useT3ConnectAccountPage();
+  const accountPage = useZainConnectAccountPage();
   const discovery = useRelayEnvironmentDiscovery();
   const registration = environmentId
     ? Discovery.relayEnvironmentRegistration(discovery, environmentId)
