@@ -15,9 +15,10 @@ This private Zain build ships an **unsigned** NSIS installer on the zero-cost pa
 
 ## Private SHA-256 list (per build)
 
-| Build id                                           | Artifact                                     | SHA-256 (hex, uppercase)                                           | Notes                          |
-| -------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------ | ------------------------------ |
-| Zain 0.1.6 x64 NSIS (Q-04 / Q-05 wordmark rebuild) | `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` | `F5087920554E3A00314F437A1DFF29FB14D594814300B22CE211B6DF4EBC4F19` | Unsigned. Private tester only. |
+| Build id                                           | Artifact                                     | SHA-256 (hex, uppercase)                                           | Notes                                   |
+| -------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------- |
+| Zain 0.1.6 x64 NSIS (Q-04 / Q-05 wordmark rebuild) | superseded — keep for provenance             | `F5087920554E3A00314F437A1DFF29FB14D594814300B22CE211B6DF4EBC4F19` | Replaced by R0b rebuild below.          |
+| Zain 0.1.6 x64 NSIS (R0b rebuild `4818e812`)       | `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` | `AAEE2AD2A7839CD92E5ECA4A607365F5B48252E4C5864C21EC4EA5F144A5DCE1` | Unsigned. Current private tester build. |
 
 Verify on Windows:
 

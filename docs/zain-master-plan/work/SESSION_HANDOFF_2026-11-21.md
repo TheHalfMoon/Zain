@@ -1,42 +1,31 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = `f6658a6f` (+ later if present)
+HEAD = (see `git log -1`; include R0b NSIS rebuild evidence commits)
 
 ## Implementation ledger
 
-| Area                  | State                                                                        |
-| --------------------- | ---------------------------------------------------------------------------- |
-| Q-04 Windows NSIS     | DONE — `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` SHA256 `F5087920…`       |
-| Q-05 / FWB-01         | **`FIRST_WORKING_BUILD_PASSED`** — `D:\zain-build\fwb01-artifacts-provider2` |
-| Q-06 Clerk + wordmark | DONE                                                                         |
-| Z-27 quarantine       | DONE APIs + WS + Settings UI                                                 |
-| Z-13 external editor  | Unit PASS + **`J13_PASSED`** journey (`af3e2055`)                            |
-| Z-30 journey harness  | **IN_PROGRESS** — J01 wired; J06/J18/J21 stubbed (`e304810e`)                |
-| Z-31 hunk/file reject | **DONE_UNREVIEWED** — RPC + DiffPanel UI (`773e5240`, `3b76d8c0`)            |
-| Z-22 unsigned trust   | **DONE_UNREVIEWED** — instructions + uninstall PASS (`09f57a60`)             |
-| Z-14 perf baseline    | **IN_PROGRESS** — Zain CSV measured; T3 compare blocked (`f6658a6f`)         |
-| Identity              | Connect UI, CLI, theme `zain-chat`, `RelayZainChat*` done; gate PASS         |
+| Area                  | State                                                                                                       |
+| --------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Q-04 / R0b NSIS       | DONE — current `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` SHA256 **`AAEE2AD2…`** (rebuild at `4818e812`)  |
+| Q-05 / FWB-01         | **`FIRST_WORKING_BUILD_PASSED`** (live provider); rebuild core recheck PASS (`fwb01-artifacts-r0b-rebuild`) |
+| Z-27 quarantine       | DONE APIs + WS + Settings UI                                                                                |
+| Z-13 external editor  | **`J13_PASSED`**                                                                                            |
+| Z-30 journey harness  | IN_PROGRESS — J01 wired; J06/J18/J21 stubbed                                                                |
+| Z-31 hunk/file reject | DONE_UNREVIEWED — RPC + DiffPanel UI                                                                        |
+| Z-22 unsigned trust   | DONE_UNREVIEWED — uninstall PASS; SHA list updated for R0b rebuild                                          |
+| Z-14 perf baseline    | IN_PROGRESS — Zain CSV measured; T3 compare blocked pending founder                                         |
+| Identity              | Connect/CLI/theme/`RelayZainChat` migrated; gate PASS                                                       |
 
-## Intentional identity exceptions
+## Current installer
 
-- Legacy theme storage keys `t3-chat` / `t3-chat-dark` (migration reads)
-- External URLs `https://t3.chat…`
-- Deploy env vars `T3CHAT_URL` / `T3CHAT_LINK_SECRET` (wire compatibility)
-- `docs/vendor/**` provenance
+- Path: `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`
+- SHA256: `AAEE2AD2A7839CD92E5ECA4A607365F5B48252E4C5864C21EC4EA5F144A5DCE1`
+- Evidence: `docs/zain-master-plan/work/R0B_NSIS_REBUILD_2026-11-21.md`
 
 ## Next eligible
 
-1. Rebuild NSIS so Z-22 protocol/AUMID macros ship in the installer (0.1.6 may skip protocol unregister)
-2. Complete Z-30 J06 Electron journey against Z-31 DiffPanel UI
-3. Z-14: fix diff-render metric; optional longer idle settle; founder approval for T3 compare download
-4. Continue R0 → model gateway / recovery / a11y once R0b daily-driver gaps close
-
-## Re-verify commands
-
-```powershell
-node scripts/check-zain-product-identity.mjs
-node --experimental-strip-types --experimental-sqlite scripts/smoke-fwb01.ts --executable D:\zain-build\smoke-install\Zain.exe --workspace D:\zain-build\smoke-workspace --artifacts-dir D:\zain-build\fwb01-recheck
-node --experimental-strip-types scripts/journeys/j01-install-launch.ts --executable D:\zain-build\smoke-install\Zain.exe --workspace D:\zain-build\journey-j01-workspace --artifacts-dir D:\zain-build\journey-j01\recheck
-node --experimental-strip-types scripts/journeys/j13-external-editor.ts --executable D:\zain-build\smoke-install\Zain.exe --artifacts-dir D:\zain-build\journey-j13\recheck
-```
+1. Z-30 J06 Electron journey against Z-31 DiffPanel Accept/Reject
+2. Z-14 finish diff-render metric; founder approval for upstream T3 compare download
+3. Continue R0b → R0 (model gateway Z-11, recovery, a11y) when daily-driver gaps close
+4. Do not publish / purchase / deploy without founder approval
