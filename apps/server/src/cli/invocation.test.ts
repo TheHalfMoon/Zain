@@ -68,7 +68,12 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
         }),
       ).toBe(`sudo env "PATH=$PATH" t3 browser setup --base-dir '/srv/zain home'`);
       expect(
-        yield* rootCommand({ node: "/opt/zain/zain", entry: "/opt/zain/zain", executable: true, args }),
+        yield* rootCommand({
+          node: "/opt/zain/zain",
+          entry: "/opt/zain/zain",
+          executable: true,
+          args,
+        }),
       ).toBe("sudo /opt/zain/zain browser setup --base-dir '/srv/zain home'");
     }).pipe(Effect.scoped),
   );
@@ -94,7 +99,7 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
         `sudo '${shim}' browser setup`,
       );
 
-      // The link the app installs onto PATH leads to its own launcher, so plain `t3` is right.
+      // The link the app installs onto PATH leads to its own launcher, so plain `zain` is right.
       const linked = yield* fs.makeTempDirectoryScoped();
       yield* fs.symlink(shim, path.join(linked, "t3"));
       expect(yield* rootCommand({ ...desktop, path: linked })).toBe(

@@ -6,7 +6,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as NodeSqliteClient from "@thehalfmoon/shared/nodeSqliteClient";
-import { runSqliteState } from "./t3-sqlite-state.ts";
+import { runSqliteState } from "./zain-sqlite-state.ts";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { symlinksSupported } from "@thehalfmoon/shared/testing/symlinks";
 

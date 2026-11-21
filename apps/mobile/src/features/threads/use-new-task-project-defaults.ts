@@ -2,9 +2,12 @@ import { resolveFilesystemReadAccess } from "@thehalfmoon/client-runtime/state/f
 import { isScratchProject } from "@thehalfmoon/client-runtime/state/projects";
 import type { EnvironmentProject } from "@thehalfmoon/client-runtime/state/shell";
 import type { ProjectReadFileResult } from "@thehalfmoon/contracts";
-import { DEFAULT_SERVER_SETTINGS, T3_PROJECT_FILE_NAME } from "@thehalfmoon/contracts";
-import { resolveNewThreadEnvMode, resolveProjectSettings } from "@thehalfmoon/shared/projectSettings";
-import { parseT3ProjectFile } from "@thehalfmoon/shared/t3ProjectFile";
+import { DEFAULT_SERVER_SETTINGS, ZAIN_PROJECT_FILE_NAME } from "@thehalfmoon/contracts";
+import {
+  resolveNewThreadEnvMode,
+  resolveProjectSettings,
+} from "@thehalfmoon/shared/projectSettings";
+import { parseZainProjectFile } from "@thehalfmoon/shared/zainProjectFile";
 
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentPresentation } from "../../state/presentation";
@@ -41,17 +44,19 @@ export function useNewTaskProjectDefaults(project: EnvironmentProject | null) {
           environmentId: project.environmentId,
           input: {
             cwd: project.workspaceRoot,
-            relativePath: T3_PROJECT_FILE_NAME,
+            relativePath: ZAIN_PROJECT_FILE_NAME,
             allowMissing: true,
           },
         })
       : null,
   );
-  const t3ProjectFileData = t3ProjectFileQuery.data as ProjectReadFileResult | null;
+  const zainProjectFileData = t3ProjectFileQuery.data as ProjectReadFileResult | null;
   const t3ProjectFile =
-    t3ProjectFileData === null || t3ProjectFileData.exists === false || t3ProjectFileData.truncated
+    zainProjectFileData === null ||
+    zainProjectFileData.exists === false ||
+    zainProjectFileData.truncated
       ? null
-      : parseT3ProjectFile(t3ProjectFileData.contents);
+      : parseZainProjectFile(zainProjectFileData.contents);
   const projectSettings = resolveProjectSettings(
     serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
     project?.id ?? null,
