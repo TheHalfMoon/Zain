@@ -1,8 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off
 /**
  * J13 / Z-21: unclean kill + relaunch restores project/thread (+ Inc-6 worktree_path).
- * --mid-turn: cancel mid-stream + fsck. --supervised: AskUserQuestion UI re-show.
- * --no-worktree: skip worktree seed. Owns UX J13.
+ * --mid-turn: cancel mid-stream + fsck. --no-worktree: skip worktree seed. Owns UX J13.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -11,13 +10,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
 import {
-  assertPendingSupervisedQuestion,
-  seedPendingSupervisedQuestion,
-} from "./lib/fixture-db.ts";
-import {
-  answerSupervisedPrompt,
   assertComposerReady,
-  assertSupervisedPromptVisible,
   createWorktree,
   openSeededThread,
   removeWorktree,
@@ -50,7 +43,6 @@ const { values } = NodeUtil.parseArgs({
     "artifacts-dir": { type: "string" },
     "skip-ui": { type: "boolean", default: false },
     "mid-turn": { type: "boolean", default: false },
-    supervised: { type: "boolean", default: false },
     "no-worktree": { type: "boolean", default: false },
     replay: { type: "boolean", default: false },
     live: { type: "boolean", default: false },
@@ -58,18 +50,11 @@ const { values } = NodeUtil.parseArgs({
 });
 
 const midTurn = values["mid-turn"] === true;
-const supervised = values.supervised === true;
 const skipUi = values["skip-ui"] === true;
 /** Increment 6 default: seed real git worktree + patch fixture worktree_path. */
 const seedWorktree = values["no-worktree"] !== true;
 if (midTurn && skipUi) {
   throw new Error("--mid-turn requires UI (cannot combine with --skip-ui)");
-}
-if (supervised && skipUi) {
-  throw new Error("--supervised requires UI (cannot combine with --skip-ui)");
-}
-if (midTurn && supervised) {
-  throw new Error("Pass only one of --mid-turn or --supervised");
 }
 
 let providerMode: ProviderMode = parseProviderMode({
@@ -84,11 +69,7 @@ if (midTurn) providerMode = "replay";
 const executable = values.executable ?? DEFAULT_INSTALLED_EXE;
 const artifactsDir = NodePath.resolve(
   values["artifacts-dir"] ??
-    (supervised
-      ? "D:\\zain-build\\journey-j13\\supervised-ui1"
-      : midTurn
-        ? "D:\\zain-build\\journey-j13\\mid-turn1"
-        : "D:\\zain-build\\journey-j13\\run1"),
+    (midTurn ? "D:\\zain-build\\journey-j13\\mid-turn1" : "D:\\zain-build\\journey-j13\\run1"),
 );
 const workspace = NodePath.resolve(values.workspace ?? NodePath.join(artifactsDir, "workspace"));
 
@@ -96,44 +77,33 @@ const results: Record<string, StepStatus> = {
   fixtureSeed: "FAIL",
   checkpointSeed: "FAIL",
   worktreeSeed: seedWorktree ? "FAIL" : "SKIP",
-  supervisedSeed: supervised ? "FAIL" : "SKIP",
   launch: skipUi ? "SKIP" : "FAIL",
   projectThreadVisible: skipUi ? "SKIP" : "FAIL",
-  supervisedVisibleBeforeKill: supervised ? "FAIL" : "SKIP",
   midTurnStream: midTurn ? "FAIL" : "SKIP",
   uncleanKill: skipUi ? "SKIP" : "FAIL",
   checkpointFsck: "FAIL",
   dbPersistence: "FAIL",
-  supervisedDbPersistence: supervised ? "FAIL" : "SKIP",
   worktreeDbPersistence: seedWorktree ? "FAIL" : "SKIP",
   worktreeGitList: seedWorktree ? "FAIL" : "SKIP",
   runTerminalized: midTurn ? "FAIL" : "SKIP",
   relaunch: skipUi ? "SKIP" : "FAIL",
   restoreProjectThread: skipUi ? "SKIP" : "FAIL",
   restoreWorktreeUi: skipUi || !seedWorktree ? "SKIP" : "FAIL",
-  supervisedVisibleAfterRelaunch: supervised ? "FAIL" : "SKIP",
-  supervisedAnswerable: supervised ? "FAIL" : "SKIP",
   threadReopenable: midTurn ? "FAIL" : "SKIP",
 };
 
 const startedAt = new Date().toISOString();
-const notes: string[] = supervised
+const notes: string[] = midTurn
   ? [
-      "GATE-REC-01 / Z-21 increment 7: --supervised seeds pending user_input_request, unclean kill, relaunch, assert AskUserQuestion card visible+answerable.",
-      "Durable seed uses post-recovery message capability (Increment 4 already proved live→message convert).",
+      "GATE-J13 / Z-21 increment 2: --mid-turn replay stream + unclean kill; assert cancelled run + reopen + checkpoint fsck.",
+      "Donor recovery wire status is cancelled (UX maps to Stopped); contract 'interrupted' remains UX-intent.",
       "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
     ]
-  : midTurn
-    ? [
-        "GATE-J13 / Z-21 increment 2: --mid-turn replay stream + unclean kill; assert cancelled run + reopen + checkpoint fsck.",
-        "Donor recovery wire status is cancelled (UX maps to Stopped); contract 'interrupted' remains UX-intent.",
-        "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
-      ]
-    : [
-        "GATE-J13 / Z-21 increment 1+6: unclean desktop kill + relaunch restores fixture project/thread + seeded worktree_path.",
-        "Pass --mid-turn for increment 2; --supervised for increment 7 AskUserQuestion UI; --no-worktree to skip Increment 6 seed.",
-        "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
-      ];
+  : [
+      "GATE-J13 / Z-21 increment 1+6: unclean desktop kill + relaunch restores fixture project/thread + seeded worktree_path.",
+      "Pass --mid-turn for increment 2 (replay kill mid-stream + fsck). Pass --no-worktree to skip Increment 6 seed.",
+      "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
+    ];
 
 NodeFS.mkdirSync(artifactsDir, { recursive: true });
 NodeFS.mkdirSync(workspace, { recursive: true });
@@ -394,18 +364,6 @@ const ctx = createLaunchContext({
     : {}),
 });
 
-let supervisedSeed:
-  | { readonly requestId: string; readonly questionText: string; readonly optionLabel: string }
-  | undefined;
-if (supervised) {
-  supervisedSeed = seedPendingSupervisedQuestion(ctx.targetDb);
-  assertPendingSupervisedQuestion(ctx.targetDb, supervisedSeed.requestId);
-  markStep(results, "supervisedSeed", "PASS");
-  notes.push(
-    `Increment 7: seeded pending user_input_request ${supervisedSeed.requestId} (message-capable AskUserQuestion).`,
-  );
-}
-
 let step = "seed";
 
 try {
@@ -435,16 +393,6 @@ try {
       markStep(results, "projectThreadVisible", "PASS");
       await screenshot(first.page, artifactsDir, "01-before-kill.png");
 
-      if (supervised && supervisedSeed) {
-        step = "assert supervised card before kill";
-        await assertSupervisedPromptVisible(first.page, {
-          questionText: supervisedSeed.questionText,
-          optionLabel: supervisedSeed.optionLabel,
-        });
-        markStep(results, "supervisedVisibleBeforeKill", "PASS");
-        await screenshot(first.page, artifactsDir, "01c-supervised-before-kill.png");
-      }
-
       if (midTurn) {
         step = "mid-turn replay stream";
         await startReplayShowcaseUntilEarly(first.page);
@@ -468,10 +416,6 @@ try {
     step = "assert db after kill";
     assertDbHasProjectAndThread(ctx.targetDb, PROJECT_TITLE, expectedWorktree);
     markStep(results, "dbPersistence", "PASS");
-    if (supervised && supervisedSeed) {
-      assertPendingSupervisedQuestion(ctx.targetDb, supervisedSeed.requestId);
-      markStep(results, "supervisedDbPersistence", "PASS");
-    }
     if (expectedWorktree) {
       markStep(results, "worktreeDbPersistence", "PASS");
       assertGitWorktreeListed(workspace, expectedWorktree.path);
@@ -483,7 +427,7 @@ try {
     try {
       markStep(results, "relaunch", "PASS");
       // Give startup recovery time to terminalize in-flight runs.
-      await new Promise((r) => setTimeout(r, midTurn ? 5000 : supervised ? 2000 : 500));
+      await new Promise((r) => setTimeout(r, midTurn ? 5000 : 500));
 
       step = "restore project/thread";
       await openSeededThread(second.page);
@@ -509,24 +453,6 @@ try {
           );
         }
         await screenshot(second.page, artifactsDir, "02b-worktree-after-relaunch.png");
-      }
-
-      if (supervised && supervisedSeed) {
-        step = "assert supervised card after relaunch";
-        await assertSupervisedPromptVisible(second.page, {
-          questionText: supervisedSeed.questionText,
-          optionLabel: supervisedSeed.optionLabel,
-        });
-        markStep(results, "supervisedVisibleAfterRelaunch", "PASS");
-        await screenshot(second.page, artifactsDir, "02c-supervised-after-relaunch.png");
-
-        step = "answer supervised card";
-        await answerSupervisedPrompt(second.page, {
-          questionText: supervisedSeed.questionText,
-          optionLabel: supervisedSeed.optionLabel,
-        });
-        markStep(results, "supervisedAnswerable", "PASS");
-        await screenshot(second.page, artifactsDir, "03-supervised-answered.png");
       }
 
       if (midTurn) {
@@ -573,13 +499,11 @@ const finishedAt = new Date().toISOString();
 const failed = Object.values(results).some((s) => s === "FAIL");
 const status = failed
   ? "J13_FAILED"
-  : supervised
-    ? "J13_PASSED_INCREMENT7"
-    : midTurn
-      ? "J13_PASSED_INCREMENT2"
-      : seedWorktree
-        ? "J13_PASSED_INCREMENT6"
-        : "J13_PASSED_INCREMENT1";
+  : midTurn
+    ? "J13_PASSED_INCREMENT2"
+    : seedWorktree
+      ? "J13_PASSED_INCREMENT6"
+      : "J13_PASSED_INCREMENT1";
 
 writeJourneyResult({
   journey: "j13",

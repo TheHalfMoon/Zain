@@ -9,6 +9,15 @@ const DEFAULT_FIXTURE_DB = NodePath.join(
   "../../fixtures/desktop-launch/statev2.sqlite",
 );
 
+/** Distinctive AskUserQuestion copy for GATE-REC-01 / Z-21 Increment 7 UI asserts. */
+export const SUPERVISED_QUESTION_TEXT =
+  "Z-21 supervised restore: which recovery path should stay answerable?";
+export const SUPERVISED_OPTION_LABEL = "Durable restore";
+export const SUPERVISED_REQUEST_ID = "j13-supervised-request";
+export const SUPERVISED_NODE_ID = "j13-supervised-node";
+export const SUPERVISED_ITEM_ID = "j13-supervised-item";
+export const SUPERVISED_THREAD_ID = "launch-check-thread";
+
 export function patchFixtureDb(
   targetDb: string,
   workspaceRoot: string,
@@ -92,6 +101,221 @@ export function patchFixtureDb(
         `UPDATE orchestration_v2_projection_threads SET payload_json = ? WHERE thread_id = ?`,
       ).run(JSON.stringify(parsed), "launch-check-thread");
     }
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Seed a pending message-capable AskUserQuestion card on launch-check-thread.
+ * Post-recovery durable shape (responseCapability.message) so installed UI can
+ * re-show/answer after unclean kill without a live provider callback.
+ */
+export function seedPendingSupervisedQuestion(targetDb: string): {
+  readonly requestId: string;
+  readonly questionText: string;
+  readonly optionLabel: string;
+} {
+  if (!NodeFS.existsSync(targetDb)) {
+    throw new Error(`seedPendingSupervisedQuestion: DB missing at ${targetDb}`);
+  }
+  const now = "2026-11-21T18:00:00.000Z";
+  const requestId = SUPERVISED_REQUEST_ID;
+  const nodeId = SUPERVISED_NODE_ID;
+  const itemId = SUPERVISED_ITEM_ID;
+  const threadId = SUPERVISED_THREAD_ID;
+  const questionText = SUPERVISED_QUESTION_TEXT;
+  const optionLabel = SUPERVISED_OPTION_LABEL;
+
+  const nodePayload = {
+    id: nodeId,
+    threadId,
+    runId: null,
+    parentNodeId: null,
+    rootNodeId: nodeId,
+    kind: "user_input_request",
+    status: "waiting",
+    countsForRun: false,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    runtimeRequestId: requestId,
+    checkpointScopeId: null,
+    startedAt: now,
+    completedAt: null,
+  };
+
+  const requestPayload = {
+    id: requestId,
+    nodeId,
+    providerTurnId: null,
+    nativeRequestRef: null,
+    kind: "user_input",
+    status: "pending",
+    responseCapability: { type: "message" },
+    createdAt: now,
+    resolvedAt: null,
+  };
+
+  const itemPayload = {
+    id: itemId,
+    threadId,
+    runId: null,
+    nodeId,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 3,
+    // Match async message-capable fixture shape (request stays pending; item completed).
+    status: "completed",
+    title: null,
+    startedAt: now,
+    completedAt: now,
+    updatedAt: now,
+    type: "user_input_request",
+    requestId,
+    responseMode: "message",
+    questions: [
+      {
+        id: "recovery-path",
+        header: "Recovery",
+        question: questionText,
+        required: true,
+        allowCustomAnswer: false,
+        options: [
+          {
+            label: optionLabel,
+            description: "Keep the AskUserQuestion card pending after unclean kill",
+            value: "durable-restore",
+          },
+          {
+            label: "Discard prompt",
+            description: "Should not be required for this journey",
+            value: "discard",
+          },
+        ],
+      },
+    ],
+  };
+
+  const db = new NodeSqlite.DatabaseSync(targetDb);
+  try {
+    db.prepare(
+      `INSERT INTO orchestration_v2_projection_nodes (
+         node_id, thread_id, run_id, parent_node_id, root_node_id, kind, status,
+         provider_thread_id, provider_turn_id, runtime_request_id, checkpoint_scope_id,
+         started_at, completed_at, payload_json
+       ) VALUES (?, ?, NULL, NULL, ?, 'user_input_request', 'waiting',
+         NULL, NULL, ?, NULL, ?, NULL, ?)
+       ON CONFLICT(node_id) DO UPDATE SET
+         thread_id = excluded.thread_id,
+         kind = excluded.kind,
+         status = excluded.status,
+         runtime_request_id = excluded.runtime_request_id,
+         started_at = excluded.started_at,
+         payload_json = excluded.payload_json`,
+    ).run(nodeId, threadId, nodeId, requestId, now, JSON.stringify(nodePayload));
+
+    db.prepare(
+      `INSERT INTO orchestration_v2_projection_runtime_requests (
+         runtime_request_id, thread_id, node_id, provider_turn_id, kind, status,
+         created_at, resolved_at, payload_json
+       ) VALUES (?, ?, ?, NULL, 'user_input', 'pending', ?, NULL, ?)
+       ON CONFLICT(runtime_request_id) DO UPDATE SET
+         thread_id = excluded.thread_id,
+         node_id = excluded.node_id,
+         kind = excluded.kind,
+         status = excluded.status,
+         created_at = excluded.created_at,
+         resolved_at = NULL,
+         payload_json = excluded.payload_json`,
+    ).run(requestId, threadId, nodeId, now, JSON.stringify(requestPayload));
+
+    db.prepare(
+      `INSERT INTO orchestration_v2_projection_turn_items (
+         turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+         parent_item_id, ordinal, type, status, updated_at, payload_json
+       ) VALUES (?, ?, NULL, ?, NULL, NULL, NULL, 3, 'user_input_request', 'completed', ?, ?)
+       ON CONFLICT(turn_item_id) DO UPDATE SET
+         thread_id = excluded.thread_id,
+         node_id = excluded.node_id,
+         ordinal = excluded.ordinal,
+         type = excluded.type,
+         status = excluded.status,
+         updated_at = excluded.updated_at,
+         payload_json = excluded.payload_json`,
+    ).run(itemId, threadId, nodeId, now, JSON.stringify(itemPayload));
+
+    db.prepare(
+      `INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
+       VALUES (?, ?, 3)
+       ON CONFLICT(thread_id, turn_item_id) DO UPDATE SET ordinal = excluded.ordinal`,
+    ).run(threadId, itemId);
+
+    console.log(
+      `JOURNEY_SUPERVISED_SEED request=${requestId} question=${JSON.stringify(questionText)}`,
+    );
+  } finally {
+    db.close();
+  }
+
+  return { requestId, questionText, optionLabel };
+}
+
+/** Assert durable pending supervised request survived kill/relaunch (DB). */
+export function assertPendingSupervisedQuestion(dbPath: string, requestId = SUPERVISED_REQUEST_ID) {
+  if (!NodeFS.existsSync(dbPath)) {
+    throw new Error(`assertPendingSupervisedQuestion: DB missing at ${dbPath}`);
+  }
+  const db = new NodeSqlite.DatabaseSync(dbPath);
+  try {
+    const request = db
+      .prepare(
+        `SELECT status, kind, payload_json FROM orchestration_v2_projection_runtime_requests
+         WHERE runtime_request_id = ? LIMIT 1`,
+      )
+      .get(requestId) as
+      | { status: string; kind: string; payload_json: string }
+      | undefined;
+    if (!request) throw new Error(`missing runtime request ${requestId}`);
+    if (request.kind !== "user_input") {
+      throw new Error(`expected user_input kind, got ${request.kind}`);
+    }
+    if (request.status !== "pending") {
+      throw new Error(`expected pending supervised request, got ${request.status}`);
+    }
+    const payload = JSON.parse(request.payload_json) as {
+      responseCapability?: { type?: string };
+    };
+    if (payload.responseCapability?.type !== "message") {
+      throw new Error(
+        `expected message responseCapability, got ${JSON.stringify(payload.responseCapability)}`,
+      );
+    }
+
+    const item = db
+      .prepare(
+        `SELECT status, type, payload_json FROM orchestration_v2_projection_turn_items
+         WHERE turn_item_id = ? LIMIT 1`,
+      )
+      .get(SUPERVISED_ITEM_ID) as
+      | { status: string; type: string; payload_json: string }
+      | undefined;
+    if (!item || item.type !== "user_input_request") {
+      throw new Error(`missing user_input_request turn item ${SUPERVISED_ITEM_ID}`);
+    }
+    if (item.status === "cancelled" || item.status === "interrupted") {
+      throw new Error(`supervised turn item terminalized: ${item.status}`);
+    }
+    const itemPayload = JSON.parse(item.payload_json) as {
+      questions?: Array<{ question?: string }>;
+    };
+    const question = itemPayload.questions?.[0]?.question;
+    if (question !== SUPERVISED_QUESTION_TEXT) {
+      throw new Error(`supervised question mismatch: ${question}`);
+    }
+    console.log(`JOURNEY_SUPERVISED_DB_OK request=${requestId} status=${request.status}`);
   } finally {
     db.close();
   }
