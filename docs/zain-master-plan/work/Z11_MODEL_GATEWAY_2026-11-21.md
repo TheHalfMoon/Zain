@@ -2,11 +2,11 @@
 
 DATE = 2026-11-21  
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (session-start gate wired — not done)
+STATUS = **IN_PROGRESS** (probe runner sketch + session-start gate — not done)
 
 ## Verdict
 
-Typed route registry plus a thin pre-session authorization gate. Unauthorized routes fail closed before `providerSessions.open`. No paid services. Probe runner, process-image binding, budgets, Settings UI, and GATE-MODEL evidence still outstanding. Do **not** treat Z-11 as complete.
+Typed route registry, pre-session authorization gate, and a first local OpenAI-compatible capability probe runner. Unauthorized routes fail closed before `providerSessions.open`. Probes fail closed on network/error. No paid services; unit tests use a mock HTTP server / stubbed fetch (Ollama not required). Process-image binding, budgets, Settings UI, and GATE-MODEL evidence still outstanding. Do **not** treat Z-11 as complete.
 
 ## Inventory (existing provider / route / registry surfaces)
 
@@ -33,7 +33,7 @@ Typed route registry plus a thin pre-session authorization gate. Unauthorized ro
 | Unit tests (unknown data class; tool_calls required but probe fail/unprobed; public-only hosted refuses private-code)              | `apps/server/src/modelGateway/ModelRouteRegistry.test.ts` |
 | Contract status                                                                                                                    | `11-TASK-CONTRACTS.md` Z-11 → `IN_PROGRESS`               |
 
-### Increment 2 (this commit)
+### Increment 2 (0c193ad0)
 
 | Item                                                                                                                        | Path                                                                |
 | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
@@ -44,17 +44,26 @@ Typed route registry plus a thin pre-session authorization gate. Unauthorized ro
 | Unit tests for classification + refuse/allow                                                                                | `apps/server/src/modelGateway/ModelRouteGate.test.ts`               |
 | Integration: turn refused when registered route is public-only; `open` never called                                         | `apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts` |
 
+### Increment 3 (this commit)
+
+| Item                                                                                                    | Path                                                         |
+| ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Local OpenAI-compatible probe runner (`tool_calls`; optional `json_schema`); short timeout; fail closed | `apps/server/src/modelGateway/CapabilityProbeRunner.ts`      |
+| `ModelRouteRegistry.recordProbe` merges measured fields into route probe records                        | `apps/server/src/modelGateway/ModelRouteRegistry.ts`         |
+| Unit tests: mock HTTP server + stubbed fetch (no Ollama / no paid APIs)                                 | `apps/server/src/modelGateway/CapabilityProbeRunner.test.ts` |
+
 ## Tests run
 
 ```text
 cd apps/server
-vp test run src/modelGateway/ModelRouteRegistry.test.ts src/modelGateway/ModelRouteGate.test.ts
+vp test run src/modelGateway/CapabilityProbeRunner.test.ts src/modelGateway/ModelRouteRegistry.test.ts
+vp test run src/modelGateway/ModelRouteGate.test.ts
 vp test run src/orchestration-v2/ProviderTurnStartService.test.ts -t "Z-11 refuses"
 ```
 
 ## Explicitly not done (remaining Z-11)
 
-- Probe runner against a live local endpoint
+- Live local endpoint probe + fixture report (Ollama / llama.cpp) for GATE-MODEL
 - Required-capability enforcement on turn start (currently `requiredCapabilities: []`)
 - Hosted effective base URL authorization (refuse OpenCode third-party relay / unauthorized routes) with network capture
 - Localhost process-image / per-session token binding

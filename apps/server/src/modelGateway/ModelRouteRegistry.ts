@@ -182,6 +182,18 @@ export class ModelRouteRegistry {
     this.#routes.set(route.id, route);
   }
 
+  /**
+   * Merge measured probe fields into an existing route. Missing keys keep prior values.
+   * Returns the updated probe, or null if the route id is unknown.
+   */
+  recordProbe(routeId: string, update: Partial<RouteProbeResult>): RouteProbeResult | null {
+    const route = this.#routes.get(routeId);
+    if (!route) return null;
+    const probe: RouteProbeResult = { ...route.probe, ...update };
+    this.#routes.set(routeId, { ...route, probe });
+    return probe;
+  }
+
   authorize(routeId: string, request: RouteAuthorizationRequest): RouteAuthorizationResult {
     const route = this.#routes.get(routeId);
     if (!route) {
