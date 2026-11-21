@@ -167,8 +167,53 @@ J18 run1: GitVcsDriver restore quarantines untracked `j18-keep-me.txt`; list + r
 - [x] J21 beyond stub (partial — shell matrix green; killHung SKIP until dedicated kill control)
 - [x] J18 beyond stub (partial — GitVcsDriver+CheckpointQuarantine green; UI list/restore SKIP)
 - [ ] Real network capture hook
-- [ ] Electron fuses check documented against the packaged app
+- [x] Electron fuses check documented against the packaged app — see § Electron automation posture below
 - [x] One live-provider smoke recorded separately — cite Q-05 `FIRST_WORKING_BUILD_PASSED` (`fwb01-artifacts-provider2`)
 - [ ] J06 full `J06_PASSED` (turn-scoped CheckpointDiffFileActions + UI Reject)
 - [ ] J18 full `J18_PASSED` (Settings Checkpoint quarantine list + Restore selected file)
 - [ ] J21 full `J21_PASSED` (dedicated hung-process kill control)
+
+## Electron automation posture (packaged app)
+
+Checked against `apps/desktop/src/window/DesktopWindow.ts`, backend/CLI spawn paths, and the R0b rebuilt installer (`Zain-0.1.6-x64.exe` SHA256 `AAEE2AD2A7839CD92E5ECA4A607365F5B48252E4C5864C21EC4EA5F144A5DCE1`).
+
+Stack: Electron `44.10.1`, electron-builder `26.16.1` (ships `@electron/fuses` `^1.8.0` and first-class `build.electronFuses` / `FuseOptionsV1` — flips after pack, before sign).
+
+| Control                              | Observed                                                                                                                                     |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Main window `contextIsolation`       | `true`                                                                                                                                       |
+| Main window `nodeIntegration`        | `false`                                                                                                                                      |
+| `@electron/fuses` FlipFuses in build | **Not applied** — deliberate (see conflict below). No `electronFuses` in `scripts/build-desktop-artifact.ts` `createBuildConfig`.            |
+| Playwright attach                    | `_electron.launch({ executablePath })` against installed `Zain.exe` works for J01/J13/J21 (no remote debugging port required by the harness) |
+
+### Decision (2026-11-21): document-only — do **not** FlipFuses yet
+
+Recommended secure defaults conflict with both product runtime and the journey harness:
+
+1. **`runAsNode: false` would break the packaged app.** Desktop backend spawn uses `process.execPath` + `ELECTRON_RUN_AS_NODE=1` (`apps/desktop/src/backend/DesktopBackendConfiguration.ts`). The Windows/Linux CLI shim and snapshot helper processes do the same (`DesktopCliShim.ts`, snap-shot processes). Disabling RunAsNode stops those Node-mode launches.
+2. **`enableNodeCliInspectArguments: false` would break Playwright.** Playwright Electron docs: if `_electron.launch` times out, ensure `FuseV1Options.EnableNodeCliInspectArguments` is not `false`. Confirmed in microsoft/playwright#19854. Journey harness: `scripts/journeys/lib/harness.ts` → `_electron.launch({ executablePath })`.
+
+Partial FlipFuses (harden ASAR/cookie/NODE_OPTIONS while leaving RunAsNode + NodeCliInspect on) was considered and rejected for this pass: it would claim “fuses flipped” while the two highest-value hardening bits stay open, and still needs a full NSIS rebuild to prove attach + backend boot. Prefer an honest OPEN until RunAsNode can be retired (bundled Node / UtilityProcess) and/or the harness no longer needs inspect CLI args.
+
+### OPEN — FlipFuses after RunAsNode + inspect conflicts clear
+
+Wire via electron-builder `electronFuses` in `createBuildConfig` (no manual afterPack FlipFuses needed on 26.x):
+
+```json
+{
+  "runAsNode": false,
+  "enableCookieEncryption": true,
+  "enableNodeOptionsEnvironmentVariable": false,
+  "enableNodeCliInspectArguments": false,
+  "enableEmbeddedAsarIntegrityValidation": true,
+  "onlyLoadAppFromAsar": true,
+  "grantFileProtocolExtraPrivileges": false
+}
+```
+
+Notes for the packaging pass that lands this:
+
+- Electron 44 / Windows: ASAR integrity fuse is supported (`electron>=30`); electron-builder writes the Integrity resource when ASAR integrity is enabled.
+- Do **not** set `enableNodeCliInspectArguments: false` until either the journey harness stops using `_electron.launch` attach or a verified alternate attach path exists.
+- Do **not** set `runAsNode: false` until backend + CLI shim + snapshot helpers no longer depend on `ELECTRON_RUN_AS_NODE`.
+- Validate on the next sequential NSIS rebuild: cold start of installed `Zain.exe`, one `_electron.launch` journey (J01), and CLI shim `zain --version` (or equivalent).

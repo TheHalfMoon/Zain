@@ -24,7 +24,7 @@ SHA256 `AAEE2AD2A7839CD92E5ECA4A607365F5B48252E4C5864C21EC4EA5F144A5DCE1`
 
 1. Full J06/J18 UI paths (checkpointed turn seed; Settings list cwd alignment)
 2. J21 killHung control
-3. Z-30 replay turn on installed build; network capture; Electron fuses note
+3. Z-30 replay turn on installed build; network capture; Electron fuses = document-only (RunAsNode + NodeCliInspect conflicts; see Z30 OPEN)
 4. Z-14 diff-render; founder OK for T3 compare download
 5. R0 Z-11+ when R0b gates close
 
