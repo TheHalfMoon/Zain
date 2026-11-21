@@ -1,7 +1,7 @@
 # Z-14 — Hardware-specific performance baseline (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (Zain core n=5 + diff_render n=5 + terminal_open n=5 + agent_turn_overhead n=5 replay; T3 blocked; 50k fixture still missing; GATE-PERF-BASE not fully met)
+STATUS = **DONE_UNREVIEWED** (Zain core n=5 + diff_render n=5 + terminal_open n=5 + agent_turn_overhead n=5 replay; remaining gaps: T3 **BLOCKED_PENDING_FOUNDER_APPROVAL**, 50k fixture, 5 min idle, file-cache flush; GATE-PERF-BASE **not fully met**)
 
 ## Harness
 
