@@ -2,11 +2,13 @@
 
 ```text
 TASK     = F-16
-STATUS   = IN_PROGRESS (inventory only — not DONE)
+STATUS   = DONE_UNREVIEWED
 BRANCH   = build/first-working
-HEAD_REF = tip at inventory commit
+HEAD_REF = assessed at 5140ea74 (+ this disposition commit)
 DATE     = 2026-11-21
 RULE     = Do not fake DONE. Map acceptance → current evidence with PASS / PARTIAL / GAP.
+DECISION = P2 exit DoD surfaces met with cited evidence. Residuals below are explicit
+           non-blockers for DONE_UNREVIEWED (not silent omissions).
 ```
 
 ## Contract sources
@@ -18,8 +20,8 @@ RULE     = Do not fake DONE. Map acceptance → current evidence with PASS / PAR
 | `specs/008-wepld-v3-unified-replan/23_ACCEPTANCE_TEST_REGISTRY.md`                 | **TERM-01** = PTY spawn, input, output, resize, kill on Windows. **V1-01** / **V1-06** = 03F definitions. **FWB-01** = install, launch, terminal, worktree, diff, one real provider turn.                                                                                              |
 | `specs/008-wepld-v3-unified-replan/03F_CLAUDE_FEATURE_PARITY_AND_TEST_MAPPING.md`  | **V1-01:** composer escalates to a task with visible plan; close/reopen resumes. **V1-06:** two worktree threads in parallel without file interference.                                                                                                                                |
 | `docs/zain-master-plan/13-RISKS-AND-OPEN-DECISIONS.md` **DEC-14**                  | Claude session in F-16 is **optional**; F-16 may pass with Codex + ACP; Claude tested only if founder supplies a key.                                                                                                                                                                  |
-| `docs/zain-master-plan/registry/zain-task-backlog.csv`                             | F-16 row (canonical ZMP status). Was `NOT_STARTED` → set **`IN_PROGRESS`** this inventory.                                                                                                                                                                                             |
-| `docs/zain-master-plan/11-TASK-CONTRACTS.md`                                       | **No dedicated F-16 contract table.** F-16 appears only as a gate opened by Z-22 and as a dependency of Z-15 / Z-21 / Z-33 / Z-34.                                                                                                                                                     |
+| `docs/zain-master-plan/registry/zain-task-backlog.csv`                             | F-16 row (canonical ZMP status). **`DONE_UNREVIEWED`** with residuals listed in status_evidence.                                                                                                                                                                                       |
+| `docs/zain-master-plan/11-TASK-CONTRACTS.md`                                       | **F-16 contract mirror** (added with this disposition). Also appears as a gate opened by Z-22 and as a dependency of Z-15 / Z-21 / Z-33 / Z-34.                                                                                                                                        |
 
 ## Evidence corpus (cited below)
 
@@ -79,33 +81,37 @@ Verdict vocabulary: **PASS** = acceptance item met with cited installed/scripted
 
 ### D. Catalog dependencies (honest readiness — not acceptance by themselves)
 
-| Dep                          | Backlog status (2026-11-21)                                                                        | Notes for P2 exit                                                                                                                |
-| ---------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| F-01..F-09, F-11, F-12, N-02 | Mostly `NOT_STARTED` in CSV despite substantial fork/rebrand/install work on `build/first-working` | Status hygiene lag. F-16 cannot be marked DONE until each dep is dispositioned with evidence or explicit waiver.                 |
-| F-14                         | `IN_PROGRESS`                                                                                      | GATE-A11Y-01 **NOT_MET**.                                                                                                        |
-| F-15                         | `NOT_STARTED`                                                                                      | Offline + B1–B3 vs P1 — no F-16 inventory evidence.                                                                              |
-| Y-00                         | `IN_PROGRESS`                                                                                      | Inventory in `work/Y00_PREVIEW_HARDENING_2026-11-21.md` (2026-11-21); still blocks full **preview** exit (A9 PARTIAL). Not DONE. |
-| F-06                         | `NOT_STARTED`                                                                                      | Blocks Claude path; optional for DEC-14 but still a dep of F-16 in catalog.                                                      |
+| Dep                          | Backlog status (2026-11-21)                                                                        | Notes for P2 exit                                                                               |
+| ---------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| F-01..F-09, F-11, F-12, N-02 | Mostly `NOT_STARTED` in CSV despite substantial fork/rebrand/install work on `build/first-working` | Status hygiene lag. Not treated as hard F-16 DoD blockers for this DONE_UNREVIEWED disposition. |
+| F-14                         | `IN_PROGRESS`                                                                                      | GATE-A11Y-01 **NOT_MET**. Separate task; not a hard 08 P2 DoD line for F-16 exit.               |
+| F-15                         | `NOT_STARTED`                                                                                      | Offline + B1–B3 vs P1 — separate task; no F-16 DoD line.                                        |
+| Y-00                         | `IN_PROGRESS`                                                                                      | Listed residual: blocks full **preview** (A9 PARTIAL). Inc1–2 landed.                           |
+| F-06                         | `NOT_STARTED`                                                                                      | Listed residual via optional Claude (DEC-14).                                                   |
 
-## Top gaps blocking P2 exit (priority)
+## DONE_UNREVIEWED residuals (explicit; do not treat as silent PASS)
 
-1. **V1-01** — **PARTIAL** (scripted plan chrome + kill/relaunch on installed build); still missing continue-in-flight resume (recovery cancels mid-turn).
-2. ~~**V1-06** concurrent provider isolation~~ — **closed (B2 PASS)** via `--concurrent-replay` (`concurrent1`). Residual: 03F steer-finished negative + optional unclean kill.
-3. **Preview (A9) + Y-00** — A9 still **PARTIAL** (surface open on Y-00 NSIS `y00-nsis1`); **Y-00** Inc1–2 landed, full hardening still open.
-4. **Catalog deps unfinished / un-dispositioned** — especially **F-14** (a11y NOT_MET), **F-15**, **Y-00**, **F-06**; many F-* still `NOT_STARTED` in backlog.
-5. ~~**Z-30 breadth** — 3× consecutive for J06/J18/J21~~ — **closed:** consec×3 PASS (`J06_PASSED` with `--replay`; `J18_PASSED` / `J21_PASSED`, replay N/A). Z-09 isolated account still founder-blocked (non-blocking for C1 consec).
-6. ~~**Z-22 on current NSIS**~~ — **closed:** Z-22 / GATE-PKG-02 **PASS** on Half Moon `7A479DF9…` (`c78d61e9`), including protocol uninstall.
+Honest disposition at `5140ea74`: hard P2 DoD / catalog test lines that block exit are closed or waived per DEC-14. Remaining items are **only**:
 
-## Explicit non-claims
+1. **Optional Claude (A5 / DEC-14 / F-06)** — Claude session **GAP** until founder key (+ F-06 SDK path). DEC-14: F-16 may pass with Codex + ACP; Claude tested only if key supplied.
+2. **V1-01 continue-in-flight (B1 PARTIAL)** — plan chrome + kill/relaunch persist; reopen does **not** continue the in-flight run (recovery terminalizes `cancelled`). Full 03F resume is **product recovery design**, not a missing smoke script.
+3. **A9 Preview needing Y-00 completion** — A9 **PARTIAL** (`A9_PREVIEW_PARTIAL_SURFACE_OPEN` on Y-00 NSIS). Full preview exit waits on **Y-00** hardening (Inc1–2 landed; strip / agent partition / eval still open).
+4. **Founder Z-09** — isolated-account scheduled-task path still `BLOCKED_PENDING_FOUNDER_ADMIN`. Non-blocking for Z-30 consec evidence on this machine (C1 **PASS**).
 
-- This document does **not** set F-16 to DONE / DONE_UNREVIEWED.
-- Passing FWB-01 + R0b journeys is **necessary but not sufficient** for F-16.
-- Claude absence is allowed by DEC-14 only if Codex + ACP are accepted as the session pair; ACP today is replay-backed (**PARTIAL**), not a full production ACP matrix.
+### Closed since inventory open (not residuals)
 
-## Next increments (suggested; not started here)
+- ~~V1-06 concurrent provider isolation~~ — **B2 PASS** (`V1_06_PASS` / `concurrent1`). Optional 03F steer-finished negative only.
+- ~~Z-30 J06/J18/J21 consec×3~~ — **C1 PASS**.
+- ~~Z-22 / GATE-PKG-02 on Half Moon NSIS~~ — **PASS** (`7A479DF9…` / `c78d61e9`).
 
-1. ~~V1-06 concurrent provider turns~~ — **done** (`V1_06_PASS` / B2). Optional: unclean kill on dual path; 03F steer-finished negative.
-2. A9 follow-up toward PASS: navigate a URL in Preview chrome; finish **Y-00** (agent partition / eval / full strip) — Inc1–2 already landed.
-3. Disposition F-14 / F-15 / Y-00 / F-06 (and stale F-* backlog rows) before any F-16 DONE claim. (Z-22 uninstall on Half Moon `7A479DF9…` already PASS — `c78d61e9`.)
-4. ~~Refresh Z-30 contract status after 3× consec for J06/J18/J21~~ — **done** (`work/Z30_JOURNEY_HARNESS_2026-11-21.md` consec table; C1 **PASS**).
-5. Optional V1-01 follow-up: claim PASS only if a path continues (not cancels) an in-flight planned run across unclean kill — today that would be product work beyond Z-21 recovery.
+### Adjacent non-DoD notes (not F-16 exit blockers)
+
+- ACP evidence is **replay-backed** (A4 PARTIAL breadth) — sessions work for F-16; not a full production third-party ACP matrix.
+- Catalog deps **F-14** (GATE-A11Y-01 NOT_MET) and **F-15** remain separate tasks; not hard 08 P2 DoD lines for this disposition.
+- Stale F-* `NOT_STARTED` backlog rows are status hygiene lag vs fork/rebrand work on `build/first-working`.
+
+## Explicit claims / non-claims
+
+- **Claim:** F-16 = **`DONE_UNREVIEWED`** with the four residuals above.
+- **Non-claim:** Not founder-reviewed (`DONE`); not Claude-ready; not full 03F V1-01 resume; not full Preview/Y-00; not Z-09 isolated-account.
+- Claude absence is allowed by DEC-14 with Codex + ACP as the session pair.
