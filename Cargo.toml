@@ -4,6 +4,7 @@ members = [
   # legacy/tauri-desktop retired from the active workspace for R0a (Electron shell); restored only if needed before F-18 delete.
   "crates/contracts",
   "crates/core",
+  "native/resource-monitor",
 ]
 
 [patch.crates-io]
