@@ -112,6 +112,55 @@ export async function focusTerminalInput(page: Page) {
   await terminalInput.focus({ timeout: 5_000 }).catch(() => {});
 }
 
+/**
+ * TERM-01 resize: drag the drawer height handle and assert the PTY canvas stays mounted.
+ * No keyboard resize control ships on the drawer handle (pointer-only); drag is the hook.
+ */
+export async function assertTerminalDrawerResizeKeepsCanvas(page: Page) {
+  await openTerminalDrawer(page);
+
+  const drawer = page.locator('[data-terminal-owner="drawer"]').first();
+  await drawer.waitFor({ timeout: STEP_TIMEOUT_MS });
+  const canvas = drawer.locator("canvas").first();
+  await canvas.waitFor({ state: "visible", timeout: STEP_TIMEOUT_MS });
+
+  const handle = drawer.locator(".cursor-row-resize").first();
+  await handle.waitFor({ state: "visible", timeout: 10_000 });
+  const handleBox = await handle.boundingBox();
+  if (!handleBox) {
+    throw new Error("TERM-01 resize: drawer height handle has no bounding box");
+  }
+
+  const before = await drawer.boundingBox();
+  if (!before) {
+    throw new Error("TERM-01 resize: drawer has no bounding box before drag");
+  }
+
+  // Drawer height grows when the pointer moves up (startHeight + (startY - clientY)).
+  const startX = handleBox.x + handleBox.width / 2;
+  const startY = handleBox.y + handleBox.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX, startY - 96, { steps: 12 });
+  await page.mouse.up();
+  await NodeTimersPromises.setTimeout(400);
+
+  await canvas.waitFor({ state: "visible", timeout: 10_000 });
+  if (!(await canvas.isVisible().catch(() => false))) {
+    throw new Error("TERM-01 resize: terminal canvas missing after drawer drag resize");
+  }
+
+  const after = await drawer.boundingBox();
+  if (!after) {
+    throw new Error("TERM-01 resize: drawer missing after drag");
+  }
+  if (after.height <= before.height + 8) {
+    throw new Error(
+      `TERM-01 resize: expected drawer height to grow after upward drag (before=${Math.round(before.height)} after=${Math.round(after.height)})`,
+    );
+  }
+}
+
 /** Type a command in the focused terminal and wait for a workspace marker file. */
 export async function runTerminalMarkerCommand(
   page: Page,

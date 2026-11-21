@@ -8,6 +8,7 @@ import * as NodeUtil from "node:util";
 import type { Page } from "playwright-core";
 
 import {
+  assertTerminalDrawerResizeKeepsCanvas,
   focusTerminalInput,
   openSeededThread,
   openTerminalDrawer,
@@ -53,12 +54,13 @@ const results: Record<string, StepStatus> = {
   powershell: "FAIL",
   gitBash: "FAIL",
   wslShell: "FAIL",
+  resize: "FAIL",
   killHung: "FAIL",
 };
 
 const startedAt = new Date().toISOString();
 const notes: string[] = [
-  "GATE-J21 / Z-30: terminal panel PowerShell + optional Git Bash / wsl.exe + hung kill.",
+  "GATE-J21 / Z-30: terminal panel PowerShell + optional Git Bash / wsl.exe + TERM-01 drawer resize + hung kill.",
 ];
 const capture = startNetworkCaptureHook({
   journey: "j21",
@@ -342,6 +344,31 @@ try {
         notes.push(`wslShell FAIL: ${error instanceof Error ? error.message : String(error)}`);
         console.error(error instanceof Error ? error.message : error);
       }
+    }
+
+    step = "resize";
+    try {
+      await assertTerminalDrawerResizeKeepsCanvas(page);
+      // Prove the PTY survived the drawer drag (canvas alone is not enough for TERM-01).
+      const marker = `ZAIN_J21_RESIZE_${Date.now()}`;
+      const relativeOutFile = "j21-resize-out.txt";
+      await runTerminalMarkerCommand(page, {
+        workspaceRoot: workspace,
+        relativeOutFile,
+        command: `Set-Content -Path .\\${relativeOutFile} -Value '${marker}'`,
+        marker,
+        timeoutMs: 30_000,
+      });
+      markStep(results, "resize", "PASS");
+      notes.push(
+        "resize: dragged drawer height handle upward; canvas stayed visible; shell wrote j21-resize-out.txt (TERM-01).",
+      );
+      await screenshot(page, artifactsDir, "04b-resize.png");
+    } catch (error) {
+      markStep(results, "resize", "FAIL");
+      await screenshot(page, artifactsDir, "04b-resize-fail.png");
+      notes.push(`resize FAIL: ${error instanceof Error ? error.message : String(error)}`);
+      console.error(error instanceof Error ? error.message : error);
     }
 
     step = "killHung";
