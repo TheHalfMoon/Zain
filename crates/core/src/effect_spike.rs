@@ -1,16 +1,18 @@
 #![forbid(unsafe_code)]
 
-//! C-01 Increment 1 — G3 thin effect seam (library spike).
+//! C-01 G3 thin effect seam (library spike).
 //!
-//! Proves Spec 006 §19 propose → dispatch → report for one seam class
-//! (`acp.fs.write` / S3) with append-only fsynced ledger receipts.
+//! Increment 1: Spec 006 §19 propose → dispatch → report for `acp.fs.write` (S3)
+//! with append-only fsynced ledger receipts.
+//! Increment 2: same lifecycle for `codex.approval.exec_command` (S2 / Codex
+//! `execCommandApproval` / `item/commandExecution/requestApproval` donor shape).
 //!
 //! Explicit non-goals (later increments / other tasks):
 //! - Protocol v2 wire kinds (C-02)
 //! - Product rusqlite ledger (C-03)
 //! - Full effect API surface (C-04)
 //! - CoreBridge / Server spawn (C-06)
-//! - Live ACP adapter wiring (C-08) or Codex approval (S2 / C-09)
+//! - Live ACP / Codex adapter wiring (C-08 / C-09)
 //! - Kill -9 process harness + go/no-go (remaining C-01)
 
 use std::fmt;
@@ -24,10 +26,16 @@ use sha2::{Digest as _, Sha256};
 /// Seam class exercised by Increment 1 (R11 S3 / ACP `fs/write`).
 pub const EFFECT_CLASS_ACP_FS_WRITE: &str = "acp.fs.write";
 
+/// Seam class exercised by Increment 2 (R11 S2 / Codex exec approval).
+///
+/// Maps to donor handlers `execCommandApproval` /
+/// `item/commandExecution/requestApproval` (productized later as C-09).
+pub const EFFECT_CLASS_CODEX_APPROVAL_EXEC: &str = "codex.approval.exec_command";
+
 /// Spike receipt file name under the spike data root.
 pub const RECEIPTS_FILE: &str = "effect_receipts.jsonl";
 
-/// Schema marker written into every receipt line.
+/// Schema marker written into every receipt line (Inc1+Inc2 share format).
 pub const SPIKE_RECEIPT_SCHEMA: &str = "c01-g3-inc1-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +151,7 @@ pub struct OpenDispatch {
     pub dispatch_id: String,
     pub grant_id: String,
     pub logical_operation_id: String,
+    pub effect_class: String,
     pub exact_target: String,
     pub input_digest: String,
     pub execution_identity: String,
@@ -215,6 +224,7 @@ impl From<io::Error> for SpikeError {
 struct GrantRecord {
     grant_id: String,
     logical_operation_id: String,
+    effect_class: String,
     exact_target: String,
     input_digest: String,
     principal: String,
@@ -228,6 +238,7 @@ struct DispatchRecord {
     dispatch_id: String,
     grant_id: String,
     logical_operation_id: String,
+    effect_class: String,
     exact_target: String,
     input_digest: String,
     execution_identity: String,
@@ -236,7 +247,7 @@ struct DispatchRecord {
     outcome: Option<OutcomeClass>,
 }
 
-/// Append-only receipt core for the C-01 Increment 1 spike.
+/// Append-only receipt core for the C-01 G3 library spike (Inc1 S3 + Inc2 S2).
 ///
 /// Durability claim (honest, SEC-03-shaped for the spike): each mutating API
 /// fsyncs the receipt line (and best-effort the parent directory) **before**
@@ -288,6 +299,35 @@ impl EffectSpikeCore {
         &mut self,
         request: ProposeRequest,
     ) -> Result<ProposeResult, SpikeError> {
+        self.propose_effect(
+            EFFECT_CLASS_ACP_FS_WRITE,
+            ReplayClass::Reconcilable,
+            request,
+        )
+    }
+
+    /// Core-mediated Codex exec approval (S2 spike).
+    ///
+    /// `exact_target` is the command / argv identity string from the donor
+    /// approval request; `input_digest` covers that payload. Replay class is
+    /// NEVER (shell side effects are not auto-retried — 17 §1).
+    pub fn propose_codex_exec_approval(
+        &mut self,
+        request: ProposeRequest,
+    ) -> Result<ProposeResult, SpikeError> {
+        self.propose_effect(
+            EFFECT_CLASS_CODEX_APPROVAL_EXEC,
+            ReplayClass::Never,
+            request,
+        )
+    }
+
+    fn propose_effect(
+        &mut self,
+        effect_class: &str,
+        replay_class: ReplayClass,
+        request: ProposeRequest,
+    ) -> Result<ProposeResult, SpikeError> {
         require_nonempty("logical_operation_id", &request.logical_operation_id)?;
         require_nonempty("exact_target", &request.exact_target)?;
         require_nonempty("input_digest", &request.input_digest)?;
@@ -297,7 +337,8 @@ impl EffectSpikeCore {
             .grants_by_operation
             .get(&request.logical_operation_id)
         {
-            if existing.input_digest != request.input_digest
+            if existing.effect_class != effect_class
+                || existing.input_digest != request.input_digest
                 || existing.exact_target != request.exact_target
             {
                 return Err(SpikeError::OperationInputConflict {
@@ -320,19 +361,21 @@ impl EffectSpikeCore {
         let record = GrantRecord {
             grant_id: grant_id.clone(),
             logical_operation_id: request.logical_operation_id.clone(),
+            effect_class: effect_class.to_string(),
             exact_target: request.exact_target.clone(),
             input_digest: request.input_digest.clone(),
             principal: request.principal.clone(),
             decision: DecisionKind::Allow,
-            replay_class: ReplayClass::Reconcilable,
+            replay_class,
             dispatched: false,
         };
 
         self.append_receipt(seq, "effect.propose", |line| {
             write!(
                 line,
-                r#"{{"schema":"{SPIKE_RECEIPT_SCHEMA}","seq":{seq},"kind":"effect.propose","ts_ms":{},"effect_class":"{EFFECT_CLASS_ACP_FS_WRITE}","logical_operation_id":{},"exact_target":{},"input_digest":{},"principal":{},"decision":"{}","grant_id":{},"replay_class":"{}"}}"#,
+                r#"{{"schema":"{SPIKE_RECEIPT_SCHEMA}","seq":{seq},"kind":"effect.propose","ts_ms":{},"effect_class":{},"logical_operation_id":{},"exact_target":{},"input_digest":{},"principal":{},"decision":"{}","grant_id":{},"replay_class":"{}"}}"#,
                 now_unix_millis(),
+                json_string(&record.effect_class),
                 json_string(&record.logical_operation_id),
                 json_string(&record.exact_target),
                 json_string(&record.input_digest),
@@ -352,15 +395,15 @@ impl EffectSpikeCore {
             logical_operation_id: request.logical_operation_id,
             decision: DecisionKind::Allow,
             grant_id: Some(grant_id),
-            replay_class: ReplayClass::Reconcilable,
+            replay_class,
             receipt_seq: seq,
         })
     }
 
     /// Records dispatch and fsyncs the receipt **before** returning.
     ///
-    /// Callers must not release the ACP write (or any consequential effect)
-    /// until this returns successfully (SEC-03 spike shape).
+    /// Callers must not release the effect (ACP write, Codex approval respond,
+    /// etc.) until this returns successfully (SEC-03 spike shape).
     pub fn dispatch(&mut self, request: DispatchRequest) -> Result<DispatchResult, SpikeError> {
         require_nonempty("grant_id", &request.grant_id)?;
         require_nonempty("execution_identity", &request.execution_identity)?;
@@ -372,7 +415,14 @@ impl EffectSpikeCore {
             .ok_or_else(|| SpikeError::UnknownGrant {
                 grant_id: request.grant_id.clone(),
             })?;
-        let (grant_id, logical_operation_id, exact_target, input_digest, replay_class) = {
+        let (
+            grant_id,
+            logical_operation_id,
+            effect_class,
+            exact_target,
+            input_digest,
+            replay_class,
+        ) = {
             let grant = self.grants_by_operation.get(&op_id).ok_or_else(|| {
                 SpikeError::UnknownGrant {
                     grant_id: request.grant_id.clone(),
@@ -391,6 +441,7 @@ impl EffectSpikeCore {
             (
                 grant.grant_id.clone(),
                 grant.logical_operation_id.clone(),
+                grant.effect_class.clone(),
                 grant.exact_target.clone(),
                 grant.input_digest.clone(),
                 grant.replay_class,
@@ -405,6 +456,7 @@ impl EffectSpikeCore {
             dispatch_id: dispatch_id.clone(),
             grant_id: grant_id.clone(),
             logical_operation_id: logical_operation_id.clone(),
+            effect_class: effect_class.clone(),
             exact_target: exact_target.clone(),
             input_digest: input_digest.clone(),
             execution_identity: request.execution_identity.clone(),
@@ -416,8 +468,9 @@ impl EffectSpikeCore {
         self.append_receipt(seq, "effect.dispatch", |line| {
             write!(
                 line,
-                r#"{{"schema":"{SPIKE_RECEIPT_SCHEMA}","seq":{seq},"kind":"effect.dispatch","ts_ms":{},"effect_class":"{EFFECT_CLASS_ACP_FS_WRITE}","dispatch_id":{},"grant_id":{},"logical_operation_id":{},"exact_target":{},"input_digest":{},"execution_identity":{},"replay_class":"{}"}}"#,
+                r#"{{"schema":"{SPIKE_RECEIPT_SCHEMA}","seq":{seq},"kind":"effect.dispatch","ts_ms":{},"effect_class":{},"dispatch_id":{},"grant_id":{},"logical_operation_id":{},"exact_target":{},"input_digest":{},"execution_identity":{},"replay_class":"{}"}}"#,
                 now_unix_millis(),
+                json_string(&dispatch.effect_class),
                 json_string(&dispatch.dispatch_id),
                 json_string(&dispatch.grant_id),
                 json_string(&dispatch.logical_operation_id),
@@ -445,7 +498,7 @@ impl EffectSpikeCore {
 
     pub fn report(&mut self, request: ReportRequest) -> Result<ReportResult, SpikeError> {
         require_nonempty("dispatch_id", &request.dispatch_id)?;
-        let (dispatch_id, logical_operation_id) = {
+        let (dispatch_id, logical_operation_id, effect_class) = {
             let dispatch = self.dispatches_by_id.get(&request.dispatch_id).ok_or_else(
                 || SpikeError::UnknownDispatch {
                     dispatch_id: request.dispatch_id.clone(),
@@ -459,6 +512,7 @@ impl EffectSpikeCore {
             (
                 dispatch.dispatch_id.clone(),
                 dispatch.logical_operation_id.clone(),
+                dispatch.effect_class.clone(),
             )
         };
 
@@ -473,8 +527,9 @@ impl EffectSpikeCore {
         self.append_receipt(seq, "effect.report", |line| {
             write!(
                 line,
-                r#"{{"schema":"{SPIKE_RECEIPT_SCHEMA}","seq":{seq},"kind":"effect.report","ts_ms":{},"effect_class":"{EFFECT_CLASS_ACP_FS_WRITE}","dispatch_id":{},"logical_operation_id":{},"outcome":"{}","postcondition_digest":{}}}"#,
+                r#"{{"schema":"{SPIKE_RECEIPT_SCHEMA}","seq":{seq},"kind":"effect.report","ts_ms":{},"effect_class":{},"dispatch_id":{},"logical_operation_id":{},"outcome":"{}","postcondition_digest":{}}}"#,
                 now_unix_millis(),
+                json_string(&effect_class),
                 json_string(&dispatch_id),
                 json_string(&logical_operation_id),
                 request.outcome.as_str(),
@@ -502,6 +557,7 @@ impl EffectSpikeCore {
                 dispatch_id: dispatch.dispatch_id.clone(),
                 grant_id: dispatch.grant_id.clone(),
                 logical_operation_id: dispatch.logical_operation_id.clone(),
+                effect_class: dispatch.effect_class.clone(),
                 exact_target: dispatch.exact_target.clone(),
                 input_digest: dispatch.input_digest.clone(),
                 execution_identity: dispatch.execution_identity.clone(),
@@ -594,6 +650,7 @@ impl EffectSpikeCore {
             "effect.propose" => {
                 let grant_id = required_field(line, "grant_id")?;
                 let logical_operation_id = required_field(line, "logical_operation_id")?;
+                let effect_class = required_field(line, "effect_class")?;
                 let exact_target = required_field(line, "exact_target")?;
                 let input_digest = required_field(line, "input_digest")?;
                 let principal = required_field(line, "principal")?;
@@ -610,6 +667,7 @@ impl EffectSpikeCore {
                 let record = GrantRecord {
                     grant_id: grant_id.clone(),
                     logical_operation_id: logical_operation_id.clone(),
+                    effect_class,
                     exact_target,
                     input_digest,
                     principal,
@@ -625,6 +683,7 @@ impl EffectSpikeCore {
                 let dispatch_id = required_field(line, "dispatch_id")?;
                 let grant_id = required_field(line, "grant_id")?;
                 let logical_operation_id = required_field(line, "logical_operation_id")?;
+                let effect_class = required_field(line, "effect_class")?;
                 let exact_target = required_field(line, "exact_target")?;
                 let input_digest = required_field(line, "input_digest")?;
                 let execution_identity = required_field(line, "execution_identity")?;
@@ -638,6 +697,7 @@ impl EffectSpikeCore {
                         dispatch_id,
                         grant_id,
                         logical_operation_id,
+                        effect_class,
                         exact_target,
                         input_digest,
                         execution_identity,

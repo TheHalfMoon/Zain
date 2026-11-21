@@ -10,9 +10,10 @@ pub mod project;
 pub mod state;
 
 pub use effect_spike::{
-    DecisionKind, DispatchRequest, DispatchResult, EFFECT_CLASS_ACP_FS_WRITE, EffectSpikeCore,
-    OpenDispatch, OutcomeClass, ProposeRequest, ProposeResult, RECEIPTS_FILE, ReportRequest,
-    ReportResult, ReplayClass, SPIKE_RECEIPT_SCHEMA, SpikeError,
+    DecisionKind, DispatchRequest, DispatchResult, EFFECT_CLASS_ACP_FS_WRITE,
+    EFFECT_CLASS_CODEX_APPROVAL_EXEC, EffectSpikeCore, OpenDispatch, OutcomeClass, ProposeRequest,
+    ProposeResult, RECEIPTS_FILE, ReportRequest, ReportResult, ReplayClass, SPIKE_RECEIPT_SCHEMA,
+    SpikeError,
 };
 pub use evidence_store::{
     EvidenceStore, Freshness, LOCK_ACQUIRE_DEADLINE_MS, LOCK_POLL_INTERVAL_MS, MAX_CURRENT_BYTES,
