@@ -26,7 +26,8 @@ This private Zain build ships an **unsigned** NSIS installer on the zero-cost pa
 | Zain 0.1.6 x64 NSIS (Jade Z icons `6c9e40f5`±)       | superseded                                   | `3E2C0A4FC6DF10F94A6929D783B6D30D7904ECD1D090737106797EC8D62B0213` | Replaced by hunk-a11y rebuild below.    |
 | Zain 0.1.6 x64 NSIS (hunk a11y `2e60d77f`±)          | superseded                                   | `3C8EDDE2DE88A084CE2B0B6C0D870F6AB80896858BE6C30F62F1956B5E0758D2` | Replaced by publisher rebuild below.    |
 | Zain 0.1.6 x64 NSIS (Half Moon publisher `8e01ead8`) | superseded                                   | `7A479DF96CAD46C51FC1F78944150EB52BDCFBDB081952D749BA8EA8D9A40C5B` | Replaced by Y-00 rebuild below.         |
-| Zain 0.1.6 x64 NSIS (Y-00 preview harden `8b039828`) | `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` | `609C7683942629DAECEBAA4D257224CEBC8FA7AE2183AF834DFADCA9703A6D13` | Unsigned. Current private tester build. |
+| Zain 0.1.6 x64 NSIS (Y-00 preview harden `8b039828`) | superseded                                   | `609C7683942629DAECEBAA4D257224CEBC8FA7AE2183AF834DFADCA9703A6D13` | Replaced by KF-15c rebuild below.       |
+| Zain 0.1.6 x64 NSIS (KF-15c enhance `d250580f`)      | `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` | `BB6179AB184D033942CF85C5BF8E5ACE4F7C29506CD1F744BD51A01576EC850E` | Unsigned. Current private tester build. |
 
 Verify on Windows:
 
