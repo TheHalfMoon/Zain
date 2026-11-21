@@ -1,34 +1,24 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = `e751c740` (+ later)
+HEAD = tip after F-14 Inc-4 evidence commit (see `git log -1`)
 
 ## Verdict
 
-**R0a complete.** Z-14 / Z-21 (GATE-J13 + GATE-REC-01) / Z-30 / Z-11 / Z-22 / Z-31 / **Z-24** **DONE_UNREVIEWED**. Jade NSIS rebuilt + **J01_PASSED**. Z-17 + F-14 still IN_PROGRESS (Mono OFL blocked on founder fetch; focus-ring landed). Continue design/a11y + R0 exit prerequisites.
+**R0a complete.** Z-13 / Z-14 / Z-21 (GATE-J13 + GATE-REC-01) / Z-24 / Z-30 / Z-11 / Z-22 / Z-31 **DONE_UNREVIEWED**. F-14 keyboard Electron **12/12 PASS** on packaged focus-ring NSIS; **GATE-A11Y-01 still NOT_MET** (contrast / KF-13). Z-17 IN_PROGRESS (Mono OFL blocked on founder fetch).
 
 ## Installer (current)
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
-SHA256 `0DD22EA38862E25D5EE673EA81C925B5EFA12CC515BE9287BD24CA12D8B09F20`  
-`work/JADE_NSIS_REBUILD_2026-11-21.md` · smoke `journey-j01/jade-rebuild1` **J01_PASSED**
-
-## Gates
-
-| Gate                      | State                                                     |
-| ------------------------- | --------------------------------------------------------- |
-| GATE-J13                  | MET                                                       |
-| GATE-REC-01               | MET (live mid-capture optional; unit requeue + OR-clause) |
-| GATE-PERF-BASE            | not fully met (T3 blocked; 50k deferred)                  |
-| GATE-A11Y-01 / GATE-ID-01 | NOT_MET                                                   |
-| GATE-PKG-02               | PASS (Z-22)                                               |
+SHA256 `22D433DB38DAB55C6F29D3F95B89EB3D60B9D007A65848AA38FFA2859E591224`  
+Smoke: F-14 Electron `D:\zain-build\a11y\f14-electron-f14rebuild.log` — UI 12/12 PASS (KF-02 Jade ring).
 
 ## Next eligible
 
-1. Z-17: Icon Composer PNG/ICO; founder OFL Mono fetch; donor hex exceptions burn-down
-2. F-14: Electron keyboard walkthrough (`keyboard-smoke --electron`)
-3. Z-09 isolated test account (B-01 default isolation after Z-24)
-4. Rebuild NSIS again only if shipping F-14 focus-ring in private binary is required
-5. Founder review of DONE_UNREVIEWED stack (incl. Z-24 B-01 supersession)
+1. Z-17: Icon Composer PNG/ICO; founder OFL Mono fetch; hex-exception burn-down → GATE-ID-01
+2. F-14: diff hunk keyboard + close GATE-A11Y-01 with Z-17 contrast
+3. Z-09 isolated test account
+4. Founder: T3 download for Z-14 compare; review DONE_UNREVIEWED stack
+5. R1 eligible C-* when R0 deps met
 
 No publish without founder approval.
