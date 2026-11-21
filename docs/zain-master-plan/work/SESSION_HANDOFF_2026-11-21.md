@@ -1,7 +1,7 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = (see git log; includes Z-31 after this session)
+HEAD = `773e5240` (Z-31 hunk/file reject)
 
 ## Implementation ledger
 
@@ -22,6 +22,7 @@ HEAD = (see git log; includes Z-31 after this session)
 
 ## Session commits (newest first)
 
+- `773e5240` — Z-31 `vcs.rejectCheckpointSelection` + hunk/file restore tests
 - `af3e2055` — Z-13 external-editor journey + fake `code.exe` argv recorder
 - `e304810e` — Z-30 journey harness scaffold (J01 + stubs)
 - `0584bbf7` — RelayT3Chat → RelayZainChat contracts
