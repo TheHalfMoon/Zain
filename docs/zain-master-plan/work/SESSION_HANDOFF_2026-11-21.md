@@ -1,34 +1,34 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = `85e3043d` (+ later)
+HEAD = `aaaf6ae4` (+ later)
 
 ## Verdict
 
-R0a **`FIRST_WORKING_BUILD_PASSED`**. R0b **in progress** with rebuilt installer and journey harness.
+**R0a done.** **R0b advancing strongly** — rebuilt installer; Z-30 J01 now **`J01_PASSED`** with installed-build replay (not just core skip-provider).
 
 ## Installer
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
 SHA256 `AAEE2AD2A7839CD92E5ECA4A607365F5B48252E4C5864C21EC4EA5F144A5DCE1`
 
-## Z-30 snapshot
+## Z-30
 
-| Journey         | Status                                                              |
-| --------------- | ------------------------------------------------------------------- |
-| J01 ×3 consec   | **J01_CORE_PASSED** (`consec1`–`consec3`)                           |
-| J06             | J06_PARTIAL_RESTORE_PASSED                                          |
-| J18             | J18_PARTIAL                                                         |
-| J21             | J21_PARTIAL                                                         |
-| Electron fuses  | Documented conflict — **not flipped** (`85e3043d`)                  |
-| Network capture | Real Playwright JSONL via `--capture-network` (`netcap1`, 327 rows) |
-| Live provider   | Cite FWB provider PASS                                              |
+| Item                   | State                                                |
+| ---------------------- | ---------------------------------------------------- |
+| J01 core ×3            | J01_CORE_PASSED                                      |
+| J01 + replay installed | **`J01_PASSED`** (`journey-j01/replay2`, `aaaf6ae4`) |
+| Network capture        | `--capture-network` JSONL (327 rows sample)          |
+| Electron fuses         | Documented unflipped (RunAsNode / inspect conflict)  |
+| J06 / J18 / J21        | Partial (restore/shells green; UI/kill gaps)         |
+| Live provider          | FWB `FIRST_WORKING_BUILD_PASSED`                     |
 
 ## Next
 
-1. Installed replay turn green
-2. Full J06/J18 UI paths
-3. J21 killHung
-4. Z-14 / R0 Z-11 when R0b gates allow
+1. Full J06 DiffPanel UI Reject (checkpointed multi-file turn seed)
+2. J18 Settings quarantine list alignment with active cwd
+3. J21 killHung control
+4. FlipFuses only after RunAsNode retirement
+5. R0 Z-11+ when R0b gates close
 
 No publish without founder approval.
