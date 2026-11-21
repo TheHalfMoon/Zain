@@ -1,10 +1,13 @@
 import { expect, it } from "vite-plus/test";
 import type { CheckpointQuarantineListing } from "@thehalfmoon/contracts";
 
+import { EnvironmentId } from "@thehalfmoon/contracts";
+
 import {
   parseQuarantineEntryKey,
   quarantineEntryKey,
   quarantineListingSummary,
+  resolveQuarantineWorkspaceTarget,
   totalQuarantineEntryCount,
 } from "./CheckpointQuarantineSettings.logic";
 
@@ -51,4 +54,34 @@ it("summarizes listings and totals entries across stamps", () => {
   expect(quarantineListingSummary(two)).toBe("2 files · 2026-11-21T12:00:00.000Z");
   expect(totalQuarantineEntryCount([one, two])).toBe(3);
   expect(totalQuarantineEntryCount([])).toBe(0);
+});
+
+it("resolves quarantine workspace with thread > scope > sole project precedence", () => {
+  const active = {
+    environmentId: EnvironmentId.make("env-active"),
+    cwd: "/active",
+    projectName: "Active",
+  };
+  const scoped = {
+    environmentId: EnvironmentId.make("env-scoped"),
+    cwd: "/scoped",
+    projectName: "Scoped",
+  };
+  const sole = {
+    environmentId: EnvironmentId.make("env-sole"),
+    cwd: "/sole",
+    projectName: "Sole",
+  };
+  expect(
+    resolveQuarantineWorkspaceTarget({ active, scopedMember: scoped, soleProject: sole }),
+  ).toEqual(active);
+  expect(
+    resolveQuarantineWorkspaceTarget({ active: null, scopedMember: scoped, soleProject: sole }),
+  ).toEqual(scoped);
+  expect(
+    resolveQuarantineWorkspaceTarget({ active: null, scopedMember: null, soleProject: sole }),
+  ).toEqual(sole);
+  expect(
+    resolveQuarantineWorkspaceTarget({ active: null, scopedMember: null, soleProject: null }),
+  ).toBeNull();
 });

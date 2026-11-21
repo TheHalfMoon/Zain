@@ -9,6 +9,7 @@ import { useState } from "react";
 
 import { useActiveProjectTarget } from "../../hooks/useActiveProjectTarget";
 import { formatBytes } from "../../lib/formatBytes";
+import { useProjects } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vcsEnvironment } from "../../state/vcs";
 import { Button } from "../ui/button";
@@ -17,13 +18,56 @@ import {
   parseQuarantineEntryKey,
   quarantineEntryKey,
   quarantineListingSummary,
+  resolveQuarantineWorkspaceTarget,
   totalQuarantineEntryCount,
+  type QuarantineWorkspaceTarget,
 } from "./CheckpointQuarantineSettings.logic";
+import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { SettingsSection } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
 
+function useQuarantineWorkspaceTarget(): QuarantineWorkspaceTarget | null {
+  const activeThread = useActiveProjectTarget();
+  const projects = useProjects();
+  const settingsScope = useOptionalSettingsScope();
+
+  const active: QuarantineWorkspaceTarget | null = activeThread
+    ? {
+        environmentId: activeThread.environmentId,
+        cwd: activeThread.cwd,
+        projectName: activeThread.projectName,
+      }
+    : null;
+
+  let scopedMember: QuarantineWorkspaceTarget | null = null;
+  if (
+    settingsScope &&
+    (settingsScope.scope.kind === "project" || settingsScope.scope.kind === "checkout")
+  ) {
+    const member = settingsScope.scope.members[0];
+    if (member) {
+      scopedMember = {
+        environmentId: member.environmentId,
+        cwd: member.workspaceRoot,
+        projectName: settingsScope.scope.group.displayName,
+      };
+    }
+  }
+
+  const soleProject: QuarantineWorkspaceTarget | null =
+    projects.length === 1
+      ? {
+          environmentId: projects[0]!.environmentId,
+          cwd: projects[0]!.workspaceRoot,
+          projectName: projects[0]!.title,
+        }
+      : null;
+
+  return resolveQuarantineWorkspaceTarget({ active, scopedMember, soleProject });
+}
+
 export function CheckpointQuarantineSettingsSection() {
-  const active = useActiveProjectTarget();
+  const active = useQuarantineWorkspaceTarget();
   const [listings, setListings] = useState<ReadonlyArray<CheckpointQuarantineListing> | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [busy, setBusy] = useState<"list" | "restore" | null>(null);
@@ -127,7 +171,8 @@ export function CheckpointQuarantineSettingsSection() {
         </p>
         {active === null ? (
           <p className="text-sm text-muted-foreground">
-            Open a project thread to list quarantines for that workspace.
+            Open a project thread, or select a project in the settings scope, to list quarantines
+            for that workspace.
           </p>
         ) : (
           <>

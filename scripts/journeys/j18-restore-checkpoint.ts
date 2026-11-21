@@ -2,7 +2,7 @@
 /**
  * J18 / GATE-J18: checkpoint restore quarantines untracked files; list + restore round-trip.
  * Core proof: GitVcsDriver + CheckpointQuarantine (same path as Z-27 / unit tests).
- * Optional UI: Settings → Source control → Checkpoint quarantine (honest SKIP if flaky).
+ * UI proof: Settings → Source control → Checkpoint quarantine list + Restore (same workspace as fixture).
  */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -44,7 +44,8 @@ const executable = values.executable ?? DEFAULT_INSTALLED_EXE;
 const artifactsDir = NodePath.resolve(
   values["artifacts-dir"] ?? "D:\\zain-build\\journey-j18\\run1",
 );
-const workspace = values.workspace ?? NodePath.join(artifactsDir, "workspace");
+/** One workspace for Node round-trip + fixture DB active.cwd + Settings list (J06 pattern). */
+const workspace = NodePath.resolve(values.workspace ?? NodePath.join(artifactsDir, "workspace"));
 const skipUi = values["skip-ui"] === true;
 
 const results: Record<string, StepStatus> = {
@@ -60,15 +61,20 @@ const results: Record<string, StepStatus> = {
 const startedAt = new Date().toISOString();
 const notes: string[] = [
   "GATE-J18 / Z-30: checkpoint restore quarantines untracked files (Z-27); list + restore via CheckpointQuarantine + GitVcsDriver.",
-  "UI Settings → Source control → Checkpoint quarantine is optional; SKIP when navigation/list is flaky — not a fake PASS.",
+  "UI uses the same workspace path as createLaunchContext / fixture DB active.cwd (J06 pattern).",
 ];
 
 NodeFS.mkdirSync(artifactsDir, { recursive: true });
 
-async function openSettingsSourceControl(page: Page): Promise<boolean> {
+/** Normalize for substring checks against UI-rendered cwd (may use / or \\). */
+function cwdVariants(root: string): string[] {
+  const resolved = NodePath.resolve(root);
+  return [resolved, resolved.replaceAll("\\", "/"), resolved.replaceAll("/", "\\")];
+}
+
+async function openCheckpointQuarantineSettings(page: Page): Promise<boolean> {
   const settingsBtn = page.getByRole("button", { name: /^Settings$/i }).first();
   if (!(await settingsBtn.isVisible().catch(() => false))) {
-    // Sidebar may collapse the label; try Command Palette "Open settings".
     await page.keyboard.press("Control+K");
     await NodeTimersPromises.setTimeout(400);
     const openSettings = page.getByText(/^Open settings$/i).first();
@@ -83,78 +89,140 @@ async function openSettingsSourceControl(page: Page): Promise<boolean> {
   }
   await NodeTimersPromises.setTimeout(800);
 
-  const sourceControl = page
-    .getByRole("link", { name: /^Source control$/i })
-    .or(page.getByRole("button", { name: /^Source control$/i }))
-    .or(page.getByText(/^Source control$/i))
-    .first();
-  if (!(await sourceControl.isVisible().catch(() => false))) {
-    // Settings search fallback
-    const search = page.getByLabel(/Search settings/i).first();
-    if (await search.isVisible().catch(() => false)) {
-      await search.fill("Checkpoint quarantine");
-      await NodeTimersPromises.setTimeout(500);
-      const hit = page.getByText(/Checkpoint quarantine/i).first();
-      if (await hit.isVisible().catch(() => false)) {
-        await hit.click();
-        await NodeTimersPromises.setTimeout(600);
-        return true;
-      }
+  // Prefer settings search so the page scrolls the Checkpoint quarantine section into view.
+  const search = page.getByLabel(/Search settings/i).first();
+  if (await search.isVisible().catch(() => false)) {
+    await search.fill("Checkpoint quarantine");
+    await NodeTimersPromises.setTimeout(600);
+    const hit = page
+      .getByRole("link", { name: /Checkpoint quarantine/i })
+      .or(page.getByRole("button", { name: /Checkpoint quarantine/i }))
+      .or(page.getByText(/^Checkpoint quarantine$/i))
+      .first();
+    if (await hit.isVisible().catch(() => false)) {
+      await hit.click();
+      await NodeTimersPromises.setTimeout(800);
     }
-    return false;
+  } else {
+    const sourceControl = page
+      .getByRole("link", { name: /^Source control$/i })
+      .or(page.getByRole("button", { name: /^Source control$/i }))
+      .or(page.getByText(/^Source control$/i))
+      .first();
+    if (!(await sourceControl.isVisible().catch(() => false))) {
+      return false;
+    }
+    await sourceControl.click();
+    await NodeTimersPromises.setTimeout(800);
   }
-  await sourceControl.click();
-  await NodeTimersPromises.setTimeout(800);
-  return true;
+
+  const section = page
+    .locator("#checkpoint-quarantine")
+    .or(page.getByText(/^Checkpoint quarantine$/i))
+    .first();
+  await section.scrollIntoViewIfNeeded().catch(() => {});
+  await NodeTimersPromises.setTimeout(400);
+  return section.isVisible().catch(() => false);
 }
 
-async function probeQuarantineUi(page: Page): Promise<"PASS" | "SKIP" | "FAIL"> {
-  const section = page.getByText(/^Checkpoint quarantine$/i).first();
+async function probeQuarantineUi(
+  page: Page,
+  expectedCwd: string,
+): Promise<"PASS" | "SKIP" | "FAIL"> {
+  const sectionRoot = page.locator("#checkpoint-quarantine").first();
+  const sectionTitle = page.getByText(/^Checkpoint quarantine$/i).first();
+  const section = (await sectionRoot.count()) > 0 ? sectionRoot : sectionTitle;
+
+  await section.scrollIntoViewIfNeeded().catch(() => {});
   if (!(await section.isVisible({ timeout: 8_000 }).catch(() => false))) {
+    notes.push(
+      "quarantineUi: Checkpoint quarantine section not visible after Settings navigation.",
+    );
     return "SKIP";
   }
+
+  // Surfacing diagnostic: active project cwd must be the repo that holds the stamp.
+  const cwdLine = page.getByText(/·/).filter({ hasText: /[/\\]/ }).first();
+  const cwdText = (await cwdLine.textContent().catch(() => null)) ?? "";
+  const cwdMatched = cwdVariants(expectedCwd).some((variant) => cwdText.includes(variant));
+  if (cwdText.length > 0) {
+    notes.push(`quarantineUi active line: ${cwdText.trim()}`);
+  }
+  if (!cwdMatched) {
+    notes.push(
+      `quarantineUi: active.cwd UI text did not include fixture workspace ${expectedCwd} — list would miss stamp.`,
+    );
+  }
+
   const listBtn = page.getByRole("button", { name: /List quarantines/i }).first();
+  const refresh = page.getByLabel(/Refresh checkpoint quarantines/i).first();
   if (await listBtn.isVisible().catch(() => false)) {
+    await listBtn.scrollIntoViewIfNeeded().catch(() => {});
     await listBtn.click();
-    await NodeTimersPromises.setTimeout(2_000);
+    notes.push("quarantineUi: clicked List quarantines");
+  } else if (await refresh.isVisible().catch(() => false)) {
+    await refresh.scrollIntoViewIfNeeded().catch(() => {});
+    await refresh.click();
+    notes.push("quarantineUi: clicked Refresh checkpoint quarantines");
   } else {
-    const refresh = page.getByLabel(/Refresh checkpoint quarantines/i).first();
-    if (await refresh.isVisible().catch(() => false)) {
-      await refresh.click();
-      await NodeTimersPromises.setTimeout(2_000);
+    const openProjectHint = page.getByText(/Open a project thread to list quarantines/i).first();
+    if (await openProjectHint.isVisible().catch(() => false)) {
+      notes.push(
+        "quarantineUi: no active project target in Settings (Open a project thread…) — SKIP.",
+      );
+      return "SKIP";
     }
+    notes.push("quarantineUi: List/Refresh controls not visible — SKIP.");
+    return "SKIP";
+  }
+
+  await NodeTimersPromises.setTimeout(2_500);
+
+  // Empty-state is an honest miss when cwd/git-common-dir do not see the stamp.
+  const empty = page.getByText(/No quarantined files for this workspace/i).first();
+  if (await empty.isVisible().catch(() => false)) {
+    notes.push(
+      "quarantineUi: List returned empty (No quarantined files for this workspace) — SKIP (honest).",
+    );
+    return "SKIP";
   }
 
   const entry = page.getByText(J18_UNTRACKED_RELATIVE, { exact: false }).first();
-  if (await entry.isVisible({ timeout: 10_000 }).catch(() => false)) {
-    await entry.click().catch(() => {});
-    const restoreBtn = page.getByRole("button", { name: /Restore selected file/i }).first();
-    if (await restoreBtn.isVisible().catch(() => false)) {
-      if (await restoreBtn.isEnabled().catch(() => false)) {
-        await restoreBtn.click();
-        await NodeTimersPromises.setTimeout(2_000);
-        const toast = page.getByText(/Restored quarantined file/i).first();
-        await toast.waitFor({ timeout: 10_000 }).catch(() => {});
-      } else {
-        notes.push(
-          "quarantineUi: Restore selected file visible but disabled (source-control write permission).",
-        );
-      }
-    }
-    return "PASS";
+  await entry.scrollIntoViewIfNeeded().catch(() => {});
+  if (!(await entry.isVisible({ timeout: 12_000 }).catch(() => false))) {
+    notes.push(
+      "quarantineUi: Checkpoint quarantine section visible but entry list empty or not yet loaded — SKIP (honest).",
+    );
+    return "SKIP";
   }
 
-  // Section rendered but listing empty / RPC not yet ready — not a hard FAIL for UI.
-  notes.push(
-    "quarantineUi: Checkpoint quarantine section visible but entry list empty or not yet loaded — SKIP (honest).",
-  );
-  return "SKIP";
+  await entry.click();
+  await NodeTimersPromises.setTimeout(400);
+  const restoreBtn = page.getByRole("button", { name: /Restore selected file/i }).first();
+  if (!(await restoreBtn.isVisible().catch(() => false))) {
+    notes.push("quarantineUi: entry visible but Restore selected file missing — FAIL.");
+    return "FAIL";
+  }
+  if (!(await restoreBtn.isEnabled().catch(() => false))) {
+    notes.push(
+      "quarantineUi: Restore selected file visible but disabled (source-control write permission).",
+    );
+    // Entry listed counts as UI surfacing; restore disabled is still not full PASS.
+    return "SKIP";
+  }
+
+  await restoreBtn.click();
+  await NodeTimersPromises.setTimeout(2_000);
+  const toast = page.getByText(/Restored quarantined file/i).first();
+  await toast.waitFor({ timeout: 10_000 }).catch(() => {});
+  notes.push("quarantineUi: List showed stamp entry and Restore selected file clicked.");
+  return "PASS";
 }
 
 let step = "seeding fixture";
 let app: Awaited<ReturnType<typeof launchInstalledApp>>["app"] | undefined;
-let uiWorkspace: string | undefined;
 let ctxHome: string | undefined;
+let quarantineMeta: { quarantineDirectory: string; relativePath: string } | undefined;
 
 try {
   step = "seed + Node quarantine round-trip";
@@ -186,14 +254,19 @@ try {
     markStep(results, "quarantineUi", "SKIP");
     notes.push("UI skipped because Node quarantine round-trip failed.");
   } else {
-    step = "seed UI workspace with active quarantine";
-    uiWorkspace = NodePath.join(artifactsDir, "ui-workspace");
-    seedJ18QuarantineWorkspace(uiWorkspace);
-    let quarantineMeta: { quarantineDirectory: string; relativePath: string } | undefined;
+    step = "re-quarantine on same workspace for Settings list";
+    // Round-trip restores bytes into the workspace but leaves the stamp; re-quarantine so the
+    // UI list has a live untracked-removal stamp under the same cwd the fixture DB opens.
     try {
-      quarantineMeta = await quarantineUntrackedOnly(uiWorkspace);
+      // Ensure a clean untracked file exists again (round-trip left it restored on disk).
+      NodeFS.writeFileSync(
+        NodePath.join(workspace, J18_UNTRACKED_RELATIVE),
+        J18_UNTRACKED_CONTENTS,
+        "utf8",
+      );
+      quarantineMeta = await quarantineUntrackedOnly(workspace);
       notes.push(
-        `UI probe workspace quarantined ${quarantineMeta.relativePath} under ${quarantineMeta.quarantineDirectory}`,
+        `UI stamp ready: ${quarantineMeta.relativePath} under ${quarantineMeta.quarantineDirectory}`,
       );
     } catch (error) {
       notes.push(
@@ -208,12 +281,13 @@ try {
     if (quarantineMeta) {
       const ctx = createLaunchContext({
         executable,
-        workspace: uiWorkspace,
+        workspace,
         artifactsDir,
         providerMode: "none",
         projectTitle: "Zain J18 Quarantine",
       });
       ctxHome = ctx.home;
+      notes.push(`createLaunchContext workspace (active.cwd seed)=${ctx.workspace}`);
 
       try {
         step = "launching installed app";
@@ -226,28 +300,28 @@ try {
         markStep(results, "launch", "PASS");
         await screenshot(page, artifactsDir, "01-launch.png");
 
-        step = "Settings → Source control";
+        step = "Settings → Checkpoint quarantine";
         try {
-          const opened = await openSettingsSourceControl(page);
+          const opened = await openCheckpointQuarantineSettings(page);
           await screenshot(page, artifactsDir, "02-settings-source-control.png");
           if (!opened) {
             markStep(results, "settingsSourceControl", "SKIP");
             markStep(results, "quarantineUi", "SKIP");
             notes.push(
-              "LIMIT: could not open Settings → Source control (sidebar/command palette). UI SKIP.",
+              "LIMIT: could not open Settings → Checkpoint quarantine (sidebar/search). UI SKIP.",
             );
           } else {
             markStep(results, "settingsSourceControl", "PASS");
             step = "Checkpoint quarantine UI";
-            const uiStatus = await probeQuarantineUi(page);
+            const uiStatus = await probeQuarantineUi(page, workspace);
             await screenshot(page, artifactsDir, "03-checkpoint-quarantine.png");
             markStep(results, "quarantineUi", uiStatus);
 
             // If UI did not restore, finish the file back via Node so disk state is honest.
-            const restoredPath = NodePath.join(uiWorkspace, J18_UNTRACKED_RELATIVE);
+            const restoredPath = NodePath.join(workspace, J18_UNTRACKED_RELATIVE);
             if (!NodeFS.existsSync(restoredPath)) {
               await restoreQuarantineEntryViaNode({
-                cwd: uiWorkspace,
+                cwd: workspace,
                 quarantineDirectory: quarantineMeta.quarantineDirectory,
                 relativePath: quarantineMeta.relativePath,
               });
@@ -258,9 +332,9 @@ try {
             if (NodeFS.existsSync(restoredPath)) {
               const body = NodeFS.readFileSync(restoredPath, "utf8");
               if (body === J18_UNTRACKED_CONTENTS) {
-                notes.push("UI workspace file bytes match after restore path.");
+                notes.push("Workspace file bytes match after restore path.");
               } else {
-                notes.push(`UI workspace contents unexpected: ${JSON.stringify(body)}`);
+                notes.push(`Workspace contents unexpected: ${JSON.stringify(body)}`);
               }
             }
           }
@@ -302,7 +376,7 @@ try {
   } else if (corePassed) {
     status = "J18_PARTIAL";
     notes.push(
-      "Status rule: J18_PARTIAL = GitVcsDriver+CheckpointQuarantine round-trip green; UI Settings visit optional/SKIP.",
+      "Status rule: J18_PARTIAL = GitVcsDriver+CheckpointQuarantine round-trip green; UI Settings list+Restore not green.",
     );
   } else {
     status = "J18_FAILED";

@@ -33,6 +33,16 @@ vi.mock(import("../../hooks/useActiveProjectTarget"), async (original) => ({
   useActiveProjectTarget: () => state.active,
 }));
 
+vi.mock(import("../../state/entities"), async (original) => ({
+  ...(await original()),
+  useProjects: () => [],
+}));
+
+vi.mock(import("./SettingsScopeContext"), async (original) => ({
+  ...(await original()),
+  useOptionalSettingsScope: () => null,
+}));
+
 vi.mock(import("../../state/vcs"), () => ({
   vcsEnvironment: {
     listCheckpointQuarantines: { kind: "list" },

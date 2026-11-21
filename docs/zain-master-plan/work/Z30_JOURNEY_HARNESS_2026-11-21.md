@@ -1,7 +1,7 @@
 # Z-30 — Journey harness scaffold (2026-11-21)
 
 BRANCH = `build/first-working`
-STATUS = **IN_PROGRESS** (J01 + J06 full on installed build; J18/J21 still partial)
+STATUS = **IN_PROGRESS** (J01 + J06 + J18 full on installed build; J21 still partial)
 
 ## Delivered this increment
 
@@ -14,7 +14,7 @@ STATUS = **IN_PROGRESS** (J01 + J06 full on installed build; J18/J21 still parti
 | J01 (FWB core steps)                                          | `scripts/journeys/j01-install-launch.ts`                                                |
 | J06 review/diff (full with `--replay`)                        | `scripts/journeys/j06-review-diff.ts` + `lib/z31-fixture.ts` + Multi-file writes replay |
 | J21 terminal matrix (partial)                                 | `scripts/journeys/j21-terminal.ts` (+ shared terminal helpers in `lib/fwb-steps.ts`)    |
-| J18 quarantine restore (partial)                              | `scripts/journeys/j18-restore-checkpoint.ts` + `lib/checkpoint-quarantine-steps.ts`     |
+| J18 quarantine restore (full)                                 | `scripts/journeys/j18-restore-checkpoint.ts` + `lib/checkpoint-quarantine-steps.ts`     |
 
 `scripts/smoke-fwb01.ts` remains the original FWB gate; J01 adapts its steps via `lib/fwb-steps.ts` instead of duplicating large blobs.
 
@@ -132,20 +132,19 @@ Expect `J21_PARTIAL` today: `launch/powershell/gitBash/wslShell=PASS`, `killHung
 Kill control in the terminal drawer; Close Terminal uses a native Electron confirm the harness cannot
 reliably drive). Full `J21_PASSED` needs a hung-process kill control in-panel.
 
-J18 (GATE-J18 partial):
+J18 (GATE-J18):
 
 ```powershell
 node --experimental-strip-types scripts/journeys/j18-restore-checkpoint.ts `
-  --executable $exe --artifacts-dir D:\zain-build\journey-j18\run1
+  --executable $exe --artifacts-dir D:\zain-build\journey-j18\run3
 # optional: --skip-ui for Node-only GitVcsDriver + CheckpointQuarantine round-trip
 ```
 
-Expect `J18_PARTIAL` today: `fixtureSeed/quarantineOnRestore/listQuarantine/restoreFromQuarantine=PASS`
-(untracked file quarantined on checkpoint restore, listed, restored via production
-`CheckpointQuarantine` + `GitVcsDriver`); `launch/settingsSourceControl=PASS`, `quarantineUi=SKIP`
-(Settings → Source control shows the Checkpoint quarantine section, but the installed-build list
-did not surface the stamp entry for a clickable restore — honest SKIP, not PASS). Full `J18_PASSED`
-needs the UI list+Restore selected file path green against a live quarantine stamp.
+Expect **`J18_PASSED`**: Node round-trip green, then the same workspace is opened via
+`createLaunchContext` (J06 pattern); Settings → Checkpoint quarantine Lists `j18-keep-me.txt`
+and Restore selected file succeeds (`quarantineUi=PASS`). Prior `J18_PARTIAL` SKIP was Settings
+losing the thread route (`useActiveProjectTarget` null → "Open a project thread…"); fixed by
+falling back to the sole project / settings scope workspace.
 
 ## Verification (this increment)
 
@@ -157,7 +156,8 @@ needs the UI list+Restore selected file path green against a live quarantine sta
 | run3         | `D:\zain-build\journey-j01\run3`         | `J01_CORE_PASSED`                                |
 | j06 run1     | `D:\zain-build\journey-j06\run1`         | `J06_PARTIAL_RESTORE_PASSED` (no `--replay`)     |
 | j06 replay1  | `D:\zain-build\journey-j06\replay1`      | **`J06_PASSED`** (Multi-file writes + UI Reject) |
-| j18 run1     | `D:\zain-build\journey-j18\run1`         | `J18_PARTIAL`                                    |
+| j18 run1     | `D:\zain-build\journey-j18\run1`         | `J18_PARTIAL` (pre-fix; Settings active null)    |
+| j18 run3     | `D:\zain-build\journey-j18\run3`         | **`J18_PASSED`** (List + Restore selected file)  |
 | j21 run1     | `D:\zain-build\journey-j21\run1`         | `J21_PARTIAL`                                    |
 | consec1      | `D:\zain-build\journey-j01\consec1`      | `J01_CORE_PASSED`                                |
 | consec2      | `D:\zain-build\journey-j01\consec2`      | `J01_CORE_PASSED`                                |
@@ -175,7 +175,9 @@ J06 replay1 (`--replay`): Multi-file writes scenario writes `a.txt`/`b.txt`/`c.t
 
 J21 run1: PowerShell / Git Bash / `wsl.exe` markers **PASS** (no shell-profile picker — nested via default PowerShell); `killHung` **SKIP** (control search documented in `j21-results.json` notes).
 
-J18 run1: GitVcsDriver restore quarantines untracked `j18-keep-me.txt`; list + restore round-trip **PASS**; Settings → Source control **PASS**; quarantine entry list/restore click **SKIP** (section visible, stamp not listed in UI).
+J18 run1: GitVcsDriver round-trip **PASS**; Settings section visible but List unavailable (`useActiveProjectTarget` null on `/settings`) → `quarantineUi=SKIP` / `J18_PARTIAL`.
+
+J18 run3 (rebuilt install): same workspace for fixture DB + stamp; Settings falls back to sole project cwd; List shows `j18-keep-me.txt`; Restore selected file toast → **`J18_PASSED`**.
 
 ## Still open for Z-30 DONE
 
@@ -183,17 +185,17 @@ J18 run1: GitVcsDriver restore quarantines untracked `j18-keep-me.txt`; list + r
 - [x] Replay provider turn green on the **installed** build (ACP picker + showcase) — `replay2` `J01_PASSED`; markers `clamp helper` + `This turn is a replay`
 - [x] J06 beyond stub — full **`J06_PASSED`** via `--replay` Multi-file writes (`journey-j06/replay1`)
 - [x] J21 beyond stub (partial — shell matrix green; killHung SKIP until dedicated kill control)
-- [x] J18 beyond stub (partial — GitVcsDriver+CheckpointQuarantine green; UI list/restore SKIP)
+- [x] J18 beyond stub — full **`J18_PASSED`** (`journey-j18/run3`; Settings List + Restore)
 - [x] Real network capture hook — Playwright `BrowserContext` listeners in `lib/network-capture.ts`; opt-in `--capture-network` on J01/J21; example: `D:\zain-build\journey-j01\netcap1\j01-network.jsonl` (**327** rows; fields `url`/`method`/`resourceType`/`status`; secrets redacted)
 - [x] Electron fuses check documented against the packaged app — see § Electron automation posture below
 - [x] One live-provider smoke recorded separately — cite Q-05 `FIRST_WORKING_BUILD_PASSED` (`fwb01-artifacts-provider2`)
 - [x] J06 full `J06_PASSED` (turn-scoped CheckpointDiffFileActions + UI Reject) — `replay1`
-- [ ] J18 full `J18_PASSED` (Settings Checkpoint quarantine list + Restore selected file)
+- [x] J18 full `J18_PASSED` (Settings Checkpoint quarantine list + Restore selected file) — `run3`
 - [ ] J21 full `J21_PASSED` (dedicated hung-process kill control)
 
 ## Electron automation posture (packaged app)
 
-Checked against `apps/desktop/src/window/DesktopWindow.ts`, backend/CLI spawn paths, and the R0b rebuilt installer (`Zain-0.1.6-x64.exe` SHA256 `AAEE2AD2A7839CD92E5ECA4A607365F5B48252E4C5864C21EC4EA5F144A5DCE1`).
+Checked against `apps/desktop/src/window/DesktopWindow.ts`, backend/CLI spawn paths, and the J18 rebuilt installer (`Zain-0.1.6-x64.exe` SHA256 `C16E2DB759479579B51AE3F07D3C1F35367164D2914A9C92851369341EE744DB`).
 
 Stack: Electron `44.10.1`, electron-builder `26.16.1` (ships `@electron/fuses` `^1.8.0` and first-class `build.electronFuses` / `FuseOptionsV1` — flips after pack, before sign).
 
