@@ -1,7 +1,7 @@
 # Z-17 — Zain design language v1 (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (Increment 2: Jade wired into live default theme roles; **GATE-A11Y-01 / GATE-ID-01 not claimed**)
+STATUS = **IN_PROGRESS** (Increment 3: raw-hex lint + donor mark quarantine; **GATE-A11Y-01 / GATE-ID-01 still NOT_MET**)
 
 ## Contract (read)
 
@@ -27,6 +27,16 @@ node --experimental-strip-types scripts/a11y/contrast-check.ts
 node --experimental-strip-types scripts/a11y/contrast-check.ts --json
 ```
 
+### How to run raw-hex lint (Increment 3)
+
+```powershell
+cd D:\Zain-Dev
+node --experimental-strip-types scripts/a11y/no-raw-theme-hex.ts
+node --experimental-strip-types scripts/a11y/no-raw-theme-hex.ts --json
+# Optional wider scan (apps/web/src, not just components):
+node --experimental-strip-types scripts/a11y/no-raw-theme-hex.ts --all-src
+```
+
 ## Inventory — current token sources (`apps/web`)
 
 | Layer                          | Path                                                                           | Role today                                                                                                 |
@@ -42,14 +52,16 @@ node --experimental-strip-types scripts/a11y/contrast-check.ts --json
 
 ### Identity gap (why Z-17)
 
-| Observation                                            | Impact                                                                |
-| ------------------------------------------------------ | --------------------------------------------------------------------- |
-| Default CSS `--primary` was blue (`oklch` hue ~264)    | **Fixed Increment 2** → `--zain-brand` Jade                           |
-| `ZAIN_CHAT_THEME` was pink/magenta                     | **Fixed Increment 2** → Jade hex from token file                      |
-| `iris` built-in is purple                              | Kept optional; **not** product default                                |
-| Grove is nearest to Jade                               | Still available as built-in                                           |
-| No first-class **unknown** status token in CSS `:root` | **Fixed Increment 2** → `--unknown*` + guest mapped away from fuchsia |
-| Font mono default ≠ JetBrains Mono                     | Still gap — Inter kept; OFL JetBrains Mono not vendored yet           |
+| Observation                                            | Impact                                                                   |
+| ------------------------------------------------------ | ------------------------------------------------------------------------ |
+| Default CSS `--primary` was blue (`oklch` hue ~264)    | **Fixed Increment 2** → `--zain-brand` Jade                              |
+| `ZAIN_CHAT_THEME` was pink/magenta                     | **Fixed Increment 2** → Jade hex from token file                         |
+| `iris` built-in is purple                              | Kept optional; **not** product default                                   |
+| Grove is nearest to Jade                               | Still available as built-in                                              |
+| No first-class **unknown** status token in CSS `:root` | **Fixed Increment 2** → `--unknown*` + guest mapped away from fuchsia    |
+| Font mono default ≠ JetBrains Mono                     | Still gap — Inter kept; OFL JetBrains Mono not vendored yet              |
+| Icon Composer `text.svg` was T3 letterforms            | **Increment 3** — quarantined; provisional Z mark; PNG redraw still open |
+| `apps/web/public` favicons matched blueprint/dev       | **Increment 3** — synced to `assets/prod/Zain-black-web-*`               |
 
 ## Proposed Zain tokens (Increment 1)
 
@@ -72,7 +84,7 @@ CSS mirror: `apps/web/src/zain-design-language.css` (wired to semantic roles in 
 
 Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asserts — not a full cartesian product of every token.
 
-## Increment 2 deliverables (this slice)
+## Increment 2 deliverables
 
 1. `apps/web/src/index.css` `:root` / `.dark` — `--primary`, `--background`, `--foreground`, `--ring`, status, `--guest` → Jade / unknown; `--unknown*` added.
 2. `packages/shared/src/themePalettes.ts` — `ZAIN_CHAT_THEME` + `ZAIN_CODE_*` Jade; grove/ocean/ember/iris preserved; iris not default.
@@ -80,6 +92,52 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 4. Composer zain-chat dark hardcodes + stage art — pink → green-jade.
 5. Fonts — JetBrains Mono **not** vendored; Inter kept; OFL next step documented in `appearanceFonts.ts` + this evidence.
 6. Contrast-check re-run (declared pairings unchanged) — must stay green.
+
+## Increment 3 deliverables (this slice)
+
+1. Lint: `scripts/a11y/no-raw-theme-hex.ts` — fails on raw `#hex` / `oklch(` in `apps/web/src/components/**` outside token allowlist (`zain-design-tokens.ts`, `zain-design-language.css`, `index.css`, `themePalette.ts`, `themePalettes.ts`, `themePreview.ts`, tests).
+2. Easy theme-role fixes: ComposerSurface / ComposerBanner use `--app-theme-*` mixes (no zain-chat raw hex); ThemePreviewCircles reads Jade preview from shared `themePreview.ts`; ProviderAccentColorPicker fallback → Jade (`#0d6b5c`) with line escape.
+3. Documented intentional exceptions (18 files / 311 hits) — glyph brand catalogs, ANSI tables, Office/PDF preview paints, color pickers, probe colors. Reasons live in the script + table below.
+4. Donor brand assets: quarantined T3 `text.svg` / `logo.svg` under `docs/vendor/t3code/brand-assets/` + `PROVENANCE.md`; live layers replaced with provisional **Z** mark; `apps/web/public` favicons synced to Zain production assets; `assets/README.md` no longer calls the mark “T3”. NOTICE / third_party licenses untouched.
+5. Gates remain **NOT_MET** (PNG/ICO redraw via Icon Composer still required; exceptions remain; F-14 keyboard walkthrough open).
+
+### Raw-hex lint result (Increment 3)
+
+| Metric                          | Count |
+| ------------------------------- | ----- |
+| Unlisted violations (must be 0) | **0** |
+| Documented exception hits       | 311   |
+| Exception files                 | 18    |
+| Total hits in components scan   | 311   |
+| Gate claim                      | none  |
+
+### Intentional exceptions (remaining)
+
+| Path                                          | Reason                                  |
+| --------------------------------------------- | --------------------------------------- |
+| `components/chat/PierreEntryIcon.tsx`         | Pierre file-type icon brand palette     |
+| `components/JetBrainsIcons.tsx`               | JetBrains product glyph fills           |
+| `components/Icons.tsx`                        | Third-party service glyph fills         |
+| `components/ThreadTerminalDrawer.tsx`         | xterm.js ANSI 16-color tables           |
+| `components/usage/usageProviders.ts`          | Provider brand swatches                 |
+| `components/usage/UsageLimitsPooled.tsx`      | Hash-derived account avatar oklch       |
+| `components/ui/qr-code.tsx`                   | Absolute black/white QR modules         |
+| `components/ui/color-picker.tsx`              | HSV continuum stops                     |
+| `components/settings/ThemeColorPicker.tsx`    | Custom theme color input / oklch detect |
+| `components/settings/themeInspector.ts`       | Unique CSS-var probe colors             |
+| `components/settings/ThemeWireframe.tsx`      | Decorative wireframe demo dots          |
+| `components/chat/ProviderInstanceIcon.tsx`    | Provider glyph fallback fills           |
+| `components/chat/TraitsSpeed.tsx`             | Claude provider brand accent            |
+| `components/files/office/*` + `pdfViewer.css` | Office/PDF preview paints               |
+
+### Donor brand residue still open
+
+| Item                                                                                          | Status                                        |
+| --------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| Icon Composer PNG/ICO/tray exports still show pre-Z letterforms until `icons:export` on macOS | **Gap** — SVG sources updated; binaries stale |
+| Built-in optional themes ocean/ember/iris donor hues                                          | Intentional optional; not product default     |
+| JetBrains Mono OFL vendor                                                                     | **Gap**                                       |
+| Full component hex sweep beyond exceptions                                                    | Partial — lint enforces; exceptions budgeted  |
 
 ## Verified this increment
 
@@ -92,21 +150,20 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 | `ZAIN_CHAT_THEME` / `ZAIN_CODE_*` Jade default     | Done                                                                         |
 | Shell / sidebar / chat / diff / terminal recolored | Partial — semantic roles + chat preset; component hex sweep still open       |
 | Donor blue / pink accents removed from packaged UI | Partial — default + zain-chat; iris/ocean/ember intentional built-ins remain |
-| Raw-hex lint outside token file                    | **Gap**                                                                      |
-| App icon / tray redraw                             | **Gap**                                                                      |
+| Raw-hex lint outside token file                    | **Done Increment 3** — 0 unlisted / 311 excepted                             |
+| App icon / tray redraw                             | **Partial** — SVG Z mark + public favicon sync; PNG/ICO export still open    |
 | JetBrains Mono shipped + license notice            | **Gap** (OFL-1.1 next; Inter still default)                                  |
 | F-14 keyboard / focus walkthrough                  | **Gap** (depends on Z-17 tokens)                                             |
 | GATE-A11Y-01 / GATE-ID-01                          | Still **NOT_MET** — not claimed                                              |
 
 ## Next increments
 
-1. Component sweep (08 §3 priority): replace remaining raw hex / donor accent classes in components.
-2. Lint rule: ban raw `#` / `oklch(` in `apps/web/src/components/**` outside the token source.
+1. Regenerate Icon Composer PNG/ICO/tray from updated `text.svg` (macOS) + `icons:check`.
+2. Shrink exception budgets (Pierre/Icons catalogs → data files outside components or CSS vars).
 3. Vendor JetBrains Mono (OFL-1.1) + notices; set `DEFAULT_CODE_FONT_STACK`.
-4. Evidence: light/dark screenshots + contrast-check report attached to `status_evidence`.
-5. App icon / tray redraw.
+4. Evidence: light/dark screenshots + contrast-check + no-raw-theme-hex report attached to `status_evidence`.
 
 ## Honest gate status
 
-- **GATE-A11Y-01**: NOT_MET — token contrast report green; keyboard-only walkthrough + visible focus across kept UI remain F-14; donor assets/hex not fully gone.
-- **GATE-ID-01**: NOT_MET — identity scan still owns installer/AUMID/CLI; Z-17 has not removed all donor color tokens from packaged UI.
+- **GATE-A11Y-01**: NOT_MET — token contrast report green; raw-hex lint green under exceptions; keyboard-only walkthrough + visible focus across kept UI remain F-14; donor PNG/ICO not fully redrawn.
+- **GATE-ID-01**: NOT_MET — identity scan still owns installer/AUMID/CLI; Z-17 quarantined T3 SVG marks and synced web favicons, but packaged icon binaries still need Icon Composer export before claiming clean identity.

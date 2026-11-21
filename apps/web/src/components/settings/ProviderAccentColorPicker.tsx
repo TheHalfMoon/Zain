@@ -8,7 +8,8 @@ import { Button } from "../ui/button";
 import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 
-const FALLBACK_ACCENT_COLOR = "#2563eb";
+/** Z-17: fallback matches Zain Jade brand (scripts/a11y/zain-design-tokens.ts), not donor blue. */
+const FALLBACK_ACCENT_COLOR = "#0d6b5c"; // z17-raw-color-ok: mirrors token brand until picker reads CSS vars
 
 function ProviderCustomColorPanel(props: {
   readonly value: string;

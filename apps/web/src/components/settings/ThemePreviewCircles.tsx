@@ -35,24 +35,26 @@ export type ThemeCardDefinition = {
 export type ThemeMode = ThemeAppearance | "system";
 export type ThemeCardPreviewColors = ThemeCardPreview["colors"];
 
+function standardPreviewColors(mode: ThemeAppearance): Readonly<Record<ThemePreviewRole, string>> {
+  // Z-17: all default preview roles come from shared Jade token preview (no local raw hex).
+  const c = SHARED_STANDARD_THEME_PREVIEW_COLORS[mode];
+  return {
+    sidebar: c.sidebar ?? c.accent,
+    canvas: c.canvas,
+    surface: c.surface ?? c.canvas,
+    accentSurface: c.accentSurface ?? c.accent,
+    accent: c.accent,
+    messageSurface: c.messageSurface ?? c.canvas,
+    messageAction: c.messageAction,
+  };
+}
+
 const STANDARD_THEME_PREVIEW_COLORS: Record<
   ThemeAppearance,
   Readonly<Record<ThemePreviewRole, string>>
 > = {
-  light: {
-    sidebar: "#fafafa",
-    surface: "#ffffff",
-    accentSurface: "#f4f4f5",
-    messageSurface: "#e4e4e7",
-    ...SHARED_STANDARD_THEME_PREVIEW_COLORS.light,
-  },
-  dark: {
-    sidebar: "#0f0f10",
-    surface: "#121212",
-    accentSurface: "#27272a",
-    messageSurface: "#27272a",
-    ...SHARED_STANDARD_THEME_PREVIEW_COLORS.dark,
-  },
+  light: standardPreviewColors("light"),
+  dark: standardPreviewColors("dark"),
 };
 
 export const STANDARD_THEME_CARDS: ReadonlyArray<ThemeCardDefinition> = [

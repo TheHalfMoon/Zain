@@ -4,19 +4,33 @@ export type ThemePreviewColors = Readonly<{
   canvas: string;
   accent: string;
   messageAction: string;
+  /** Shell chrome roles used by ThemePreviewCircles (Z-17 Jade neutrals). */
+  sidebar?: string;
+  surface?: string;
+  accentSurface?: string;
+  messageSurface?: string;
 }>;
 
+/** Zain Jade default theme preview — mirrors scripts/a11y/zain-design-tokens.ts canvases. */
 export const STANDARD_THEME_PREVIEW_COLORS: Readonly<Record<ThemeAppearance, ThemePreviewColors>> =
   {
     light: {
       canvas: "#f4f7f6",
       accent: "#f7f9f8",
       messageAction: "#0d6b5c",
+      sidebar: "#f7f9f8",
+      surface: "#ffffff",
+      accentSurface: "#f4f7f6",
+      messageSurface: "#e8eeec",
     },
     dark: {
       canvas: "#0b1210",
       accent: "#1a2421",
       messageAction: "#3fa894",
+      sidebar: "#0b1210",
+      surface: "#121a17",
+      accentSurface: "#1a2421",
+      messageSurface: "#1a2421",
     },
   };
 
