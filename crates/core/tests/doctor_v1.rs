@@ -4,11 +4,11 @@
 
 use std::path::PathBuf;
 
-use wepld_contracts::{
+use zain_contracts::{
     DoctorCategory, DoctorSeverity, EvidenceStatus, ProjectId, RemediationKind,
     RepositoryTrustState, SafeParameter, StoreAuthenticity, UnixMillis,
 };
-use wepld_core::doctor::{
+use zain_core::doctor::{
     self, DescriptorBound, DescriptorObservation, DoctorInputError, DoctorInputs,
     EvidenceStoreObservation, IdentityObservation, MAX_PARSED_DESCRIPTOR_AGGREGATE_BYTES,
     MAX_PARSED_DESCRIPTOR_BYTES, MAX_ROOT_DESCRIPTOR_CANDIDATES, MAX_STRUCTURED_NESTING_DEPTH,
@@ -40,8 +40,8 @@ fn healthy_inputs() -> DoctorInputs {
             authenticity: StoreAuthenticity::UnauthenticatedStructuralCoherenceOnly,
         }),
         descriptors: DescriptorObservation {
-            toolchains: vec![wepld_contracts::ToolchainKind::Rust],
-            package_managers: vec![wepld_contracts::PackageManagerKind::Cargo],
+            toolchains: vec![zain_contracts::ToolchainKind::Rust],
+            package_managers: vec![zain_contracts::PackageManagerKind::Cargo],
             lockfile_marker_count: 1,
             package_manager_ambiguous: false,
             descriptor_budget_rejected: false,
@@ -54,7 +54,7 @@ fn healthy_inputs() -> DoctorInputs {
     }
 }
 
-fn codes(report: &wepld_contracts::DoctorReport) -> Vec<String> {
+fn codes(report: &zain_contracts::DoctorReport) -> Vec<String> {
     report
         .findings
         .as_slice()
@@ -225,8 +225,8 @@ fn multiple_lockfiles_and_ambiguous_package_manager_are_reported_not_resolved() 
     inputs.descriptors.lockfile_marker_count = 3;
     inputs.descriptors.package_manager_ambiguous = true;
     inputs.descriptors.package_managers = vec![
-        wepld_contracts::PackageManagerKind::Npm,
-        wepld_contracts::PackageManagerKind::Pnpm,
+        zain_contracts::PackageManagerKind::Npm,
+        zain_contracts::PackageManagerKind::Pnpm,
     ];
     let report = doctor::evaluate(&inputs, at()).expect("evaluate");
     let found = codes(&report);
@@ -390,7 +390,7 @@ fn severity_rank(severity: DoctorSeverity) -> u8 {
 }
 
 #[test]
-fn every_finding_uses_wepld_owned_templates_and_d_prefixed_codes() {
+fn every_finding_uses_zain_owned_templates_and_d_prefixed_codes() {
     let mut inputs = healthy_inputs();
     inputs.identity = IdentityObservation::Ambiguous { candidate_count: 2 };
     inputs.repository = None;
@@ -417,7 +417,7 @@ fn store_authenticity_is_structural_coherence_only_never_a_pass() {
         StoreAuthenticity::UnauthenticatedStructuralCoherenceOnly
     );
     let explanation = doctor::render_template(
-        &wepld_contracts::TemplateId::try_from("tpl.doctor.evidence.authenticity.explain")
+        &zain_contracts::TemplateId::try_from("tpl.doctor.evidence.authenticity.explain")
             .expect("template id"),
     )
     .expect("authenticity template resolves");

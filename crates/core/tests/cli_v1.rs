@@ -4,14 +4,14 @@
 
 use std::path::PathBuf;
 
-use wepld_contracts::{
+use zain_contracts::{
     EvidenceStatus, MachinePath, ProjectId, RepositoryTrustState, StoreAuthenticity, UnixMillis,
 };
-use wepld_core::cli::{
+use zain_core::cli::{
     self, Command, CommandOutcome, EvidenceSummary, ExitClass, OutputMode, ParseError,
     RepositorySummary,
 };
-use wepld_core::doctor::{
+use zain_core::doctor::{
     self, DescriptorObservation, DoctorInputs, IdentityObservation, SecuritySensitiveObservation,
 };
 
@@ -182,7 +182,7 @@ fn human_and_json_come_from_one_model_and_are_deterministic() {
     assert!(json_a.starts_with('{'));
     assert!(json_a.ends_with("}\n"));
     assert!(json_a.contains("\"schema_version\":1"));
-    assert!(json_a.contains("\"contract\":\"wepld.doctor_cli.v1\""));
+    assert!(json_a.contains("\"contract\":\"zain.doctor_cli.v1\""));
     assert!(json_a.contains("\"exit_class\":\"success\""));
     // JSON carries no ANSI/prose-only formatting.
     assert!(!json_a.contains('\u{1b}'));
@@ -254,7 +254,7 @@ fn cli_module_source_contains_no_effect_surface() {
 }
 
 // ==========================================================================
-// Orchestration integration tests — spawn the built `wepld` binary against
+// Orchestration integration tests — spawn the built `zain` binary against
 // hermetic fixture directories. The store is redirected to a per-test temp
 // dir via XDG_STATE_HOME / HOME / LOCALAPPDATA so nothing touches the real
 // user profile and no test depends on another.
@@ -272,7 +272,7 @@ mod orchestration {
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("wepld-cli-it-{tag}-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("zain-cli-it-{tag}-{nanos}"));
         fs::create_dir_all(&dir).expect("scratch dir");
         dir
     }
@@ -283,8 +283,8 @@ mod orchestration {
         stderr: String,
     }
 
-    fn run_wepld(args: &[&str], cwd: &Path, store_home: &Path) -> Run {
-        let output = Command::new(env!("CARGO_BIN_EXE_wepld"))
+    fn run_zain(args: &[&str], cwd: &Path, store_home: &Path) -> Run {
+        let output = Command::new(env!("CARGO_BIN_EXE_zain"))
             .args(args)
             .current_dir(cwd)
             .env("XDG_STATE_HOME", store_home)
@@ -292,7 +292,7 @@ mod orchestration {
             .env("LOCALAPPDATA", store_home)
             .env_remove("XDG_CONFIG_HOME")
             .output()
-            .expect("spawn wepld");
+            .expect("spawn zain");
         Run {
             code: output.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -343,11 +343,11 @@ mod orchestration {
         let project = scratch("open-idem-proj");
         fs::write(project.join("README.md"), b"hi").unwrap();
 
-        let first = run_wepld(&["open", ".", "--json"], &project, &store);
+        let first = run_zain(&["open", ".", "--json"], &project, &store);
         assert_eq!(first.code, 0, "first open stderr: {}", first.stderr);
         let id1 = project_id_field(&first.stdout).expect("first open reports a project id");
 
-        let second = run_wepld(&["open", ".", "--json"], &project, &store);
+        let second = run_zain(&["open", ".", "--json"], &project, &store);
         assert_eq!(second.code, 0, "second open stderr: {}", second.stderr);
         let id2 = project_id_field(&second.stdout).expect("second open reports a project id");
 
@@ -361,7 +361,7 @@ mod orchestration {
     fn empty_open_path_is_a_usage_error() {
         let store = scratch("empty-path-store");
         let project = scratch("empty-path-proj");
-        let run = run_wepld(&["open", ""], &project, &store);
+        let run = run_zain(&["open", ""], &project, &store);
         assert_eq!(run.code, 2, "empty path must map to the usage/input class");
     }
 
@@ -369,7 +369,7 @@ mod orchestration {
     fn unknown_command_exits_two_with_a_suggestion_and_never_prompts() {
         let store = scratch("unknown-store");
         let project = scratch("unknown-proj");
-        let run = run_wepld(&["opne"], &project, &store);
+        let run = run_zain(&["opne"], &project, &store);
         assert_eq!(run.code, 2);
         let combined = format!("{}{}", run.stdout, run.stderr).to_lowercase();
         assert!(combined.contains("open"), "expected an `open` suggestion");
@@ -386,7 +386,7 @@ mod orchestration {
         let store = scratch("status-store");
         let project = scratch("status-proj");
 
-        let before = run_wepld(&["status", "--json"], &project, &store);
+        let before = run_zain(&["status", "--json"], &project, &store);
         assert!(
             before.code == 0 || before.code == 3,
             "status before open: code {} stderr {}",
@@ -399,11 +399,11 @@ mod orchestration {
             before.stdout
         );
 
-        let opened = run_wepld(&["open", ".", "--json"], &project, &store);
+        let opened = run_zain(&["open", ".", "--json"], &project, &store);
         assert_eq!(opened.code, 0, "open stderr: {}", opened.stderr);
         let opened_id = project_id_field(&opened.stdout).expect("open reports an id");
 
-        let after = run_wepld(&["status", "--json"], &project, &store);
+        let after = run_zain(&["status", "--json"], &project, &store);
         assert_eq!(after.code, 0, "status after open stderr: {}", after.stderr);
         assert_eq!(
             project_id_field(&after.stdout).as_deref(),
@@ -420,7 +420,7 @@ mod orchestration {
         fs::write(project.join("pnpm-lock.yaml"), b"lockfileVersion: 9\n").unwrap();
         fs::write(project.join("yarn.lock"), b"# yarn\n").unwrap();
 
-        let run = run_wepld(&["doctor", "--json"], &project, &store);
+        let run = run_zain(&["doctor", "--json"], &project, &store);
         assert!(
             run.code == 0 || run.code == 5,
             "doctor exit: code {} stderr {}",
@@ -441,7 +441,7 @@ mod orchestration {
         );
     }
 
-    /// S2-Q004: `wepld open` and `wepld doctor` on a genuinely large project
+    /// S2-Q004: `zain open` and `zain doctor` on a genuinely large project
     /// tree must neither read its contents nor enumerate its structure.
     /// `run_doctor`'s descriptor scan iterates a fixed compile-time allowlist
     /// and `symlink_metadata`s each name under the project root once;
@@ -488,13 +488,13 @@ mod orchestration {
         fs::write(project.join("Cargo.toml"), b"[package]\nname = \"x\"\n").unwrap();
 
         let started = Instant::now();
-        let opened = run_wepld(&["open", "."], &project, &store);
+        let opened = run_zain(&["open", "."], &project, &store);
         assert_eq!(
             opened.code, 0,
             "open on a large tree must succeed: {}",
             opened.stderr
         );
-        let doctored = run_wepld(&["doctor", "--json"], &project, &store);
+        let doctored = run_zain(&["doctor", "--json"], &project, &store);
         assert!(
             doctored.code == 0 || doctored.code == 5,
             "doctor on a large tree must complete cleanly: code {} stderr {}",
@@ -522,10 +522,10 @@ mod orchestration {
             "open+doctor scaled with tree size ({elapsed:?}) — a bounded scan must not"
         );
 
-        // no .wepld/ written into the project (bounded, non-mutating)
+        // no .zain/ written into the project (bounded, non-mutating)
         let snap = snapshot(&project);
         assert!(
-            !snap.keys().any(|k| k.starts_with(".wepld/")),
+            !snap.keys().any(|k| k.starts_with(".zain/")),
             "open/doctor must not write into the project tree"
         );
     }
@@ -535,8 +535,8 @@ mod orchestration {
         let store = scratch("json-det-store");
         let project = scratch("json-det-proj");
 
-        let a = run_wepld(&["open", ".", "--json", "--no-input"], &project, &store);
-        let b = run_wepld(&["open", ".", "--json", "--no-input"], &project, &store);
+        let a = run_zain(&["open", ".", "--json", "--no-input"], &project, &store);
+        let b = run_zain(&["open", ".", "--json", "--no-input"], &project, &store);
         assert_eq!(a.code, 0);
         assert_eq!(
             a.stdout, b.stdout,
@@ -564,7 +564,7 @@ mod orchestration {
             vec!["doctor", "--json"],
             vec!["status", "--json"],
         ] {
-            let run = run_wepld(&args, &project, &store);
+            let run = run_zain(&args, &project, &store);
             assert!(
                 run.code == 0 || run.code == 5,
                 "{args:?} unexpected exit {}: {}",
@@ -578,8 +578,8 @@ mod orchestration {
             "open/doctor/status must leave the project tree unchanged"
         );
         assert!(
-            !project.join(".wepld").exists(),
-            "S2 must not write .wepld/ into the project (clarify Q8)"
+            !project.join(".zain").exists(),
+            "S2 must not write .zain/ into the project (clarify Q8)"
         );
     }
 
@@ -602,7 +602,7 @@ mod orchestration {
             vec!["doctor", "--json"],
             vec!["status"],
         ] {
-            let run = run_wepld(&mode, &project, &store);
+            let run = run_zain(&mode, &project, &store);
             let all = format!("{}{}", run.stdout, run.stderr);
             assert!(!all.contains("supersecret"), "{mode:?} leaked a credential");
             assert!(!all.contains("ghp_deadbeef"), "{mode:?} leaked a token");
@@ -653,7 +653,7 @@ mod orchestration {
         }
 
         for mode in [vec!["doctor"], vec!["doctor", "--json"], vec!["status"]] {
-            let run = run_wepld(&mode, &project, &store);
+            let run = run_zain(&mode, &project, &store);
             let all = format!("{}{}", run.stdout, run.stderr);
             assert!(
                 !all.contains("supersecret"),
@@ -671,7 +671,7 @@ mod orchestration {
             assert!(!all.contains('\u{0}'), "{mode:?} leaked a NUL");
         }
 
-        let json = run_wepld(&["doctor", "--json"], &project, &store);
+        let json = run_zain(&["doctor", "--json"], &project, &store);
         assert!(
             json.stdout.contains("D-SEC-CREDENTIAL-BEARING-CONFIG"),
             "doctor --json must genuinely report the safe finding, not merely omit the secret: {}",
@@ -686,12 +686,12 @@ mod orchestration {
 
     #[test]
     fn bin_source_starts_no_project_task_and_opens_no_socket() {
-        // S2-D014 / S2-S014: bin/wepld.rs itself never spawns a process (Git
+        // S2-D014 / S2-S014: bin/zain.rs itself never spawns a process (Git
         // topology observation lives behind the qualified S2-AUTH-014 adapter in
         // git_topology.rs, not here) and never touches the network.
         let source =
-            fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/bin/wepld.rs"))
-                .expect("bin/wepld.rs readable");
+            fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/bin/zain.rs"))
+                .expect("bin/zain.rs readable");
         // Strip the module doc comment first: it legitimately *names* the
         // effects it forbids ("never mutates ... `safe.directory`").
         let code: String = source
@@ -710,7 +710,7 @@ mod orchestration {
         ] {
             assert!(
                 !code.contains(forbidden),
-                "bin/wepld.rs must not reference `{forbidden}`"
+                "bin/zain.rs must not reference `{forbidden}`"
             );
         }
     }
@@ -720,7 +720,7 @@ mod orchestration {
         // S2-S015 / DIGEST_EQUALITY != AUTHENTICITY.
         let store = scratch("s015-store");
         let project = scratch("s015-proj");
-        let run = run_wepld(&["open", ".", "--json"], &project, &store);
+        let run = run_zain(&["open", ".", "--json"], &project, &store);
         assert_eq!(run.code, 0, "stderr: {}", run.stderr);
         let lower = run.stdout.to_lowercase();
         assert!(

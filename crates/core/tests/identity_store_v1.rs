@@ -31,21 +31,21 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::thread;
 use std::time::Instant;
 
-use wepld_contracts::{
+use zain_contracts::{
     EvidenceRecordRefs, EvidenceStatus, FreshnessBasis, GenerationId, IdentityConflictKind,
     IdentityMatchStrength, IdentityRecordState, IdentityReservationState, IdentityResolution,
     MAX_EVIDENCE_REFS, MAX_RECORD_DIGESTS, MachinePath, Observation, ObservationErrorClass,
     ProjectContractVersion, ProjectCurrentRef, ProjectId, ProjectLocator, RecordDigest,
     StoreAuthenticity, StoreLockScope, UnixMillis, canonical_project_json,
 };
-use wepld_core::evidence_store::{EvidenceStore, ProjectLock, StoreDefect, StoreError};
-use wepld_core::identity::{
+use zain_core::evidence_store::{EvidenceStore, ProjectLock, StoreDefect, StoreError};
+use zain_core::identity::{
     IdentityCandidate, IdentityError, ProjectMatchFacts, ReservationRecovery,
     allocate_generation_id, allocate_project_id, allocate_record_id, allocate_worktree_id,
     build_identity_record, build_reservation, compare_match_strength, complete_reservation,
     match_strength_rank, recover_reservation, resolve_identity,
 };
-use wepld_core::{
+use zain_core::{
     LOCK_ACQUIRE_DEADLINE_MS, MAX_MANIFEST_BYTES, MAX_RECORD_BYTES, PRODUCER_CONTRACT_VERSION,
     build_manifest, busy_error_code, content_digest, redacted_summary, safe_path_segment,
 };
@@ -77,9 +77,9 @@ macro_rules! test_error_from {
 }
 
 test_error_from!(
-    wepld_contracts::ContractValueError,
-    wepld_contracts::ProjectContractCodecError,
-    wepld_core::identity::IdentityError,
+    zain_contracts::ContractValueError,
+    zain_contracts::ProjectContractCodecError,
+    zain_core::identity::IdentityError,
     StoreError,
     StoreDefect,
     std::io::Error,
@@ -101,7 +101,7 @@ type TestResult = Result<(), TestError>;
 fn temp_root(name: &str) -> Result<PathBuf, TestError> {
     let mut root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let unique = allocate_record_id()?;
-    root.push(format!("wepld-s2-{name}-{}", unique.as_str()));
+    root.push(format!("zain-s2-{name}-{}", unique.as_str()));
     fs::create_dir_all(&root)?;
     Ok(root)
 }
@@ -109,7 +109,7 @@ fn temp_root(name: &str) -> Result<PathBuf, TestError> {
 /// Build a fixture root the running platform genuinely calls absolute.
 ///
 /// `Path::is_absolute` is platform-specific and the difference matters here. On
-/// Windows a leading separator alone is root-relative: `/state/wepld` resolves
+/// Windows a leading separator alone is root-relative: `/state/zain` resolves
 /// against the current drive and is therefore not an absolute Windows path.
 /// These fixtures are about lexical normalisation rather than about that
 /// distinction, so they are anchored with a drive prefix on Windows and used
@@ -755,12 +755,12 @@ fn root_normalisation_collapses_aliases_without_escaping() -> TestResult {
     // Aliases of one location must share an enforcement identity. A `.` form is
     // not sufficient evidence because Rust path comparison already collapses it,
     // so the `..` forms carry the weight here.
-    let base = absolute_fixture("/state/wepld");
+    let base = absolute_fixture("/state/zain");
     let aliases = [
-        absolute_fixture("/state/wepld"),
-        absolute_fixture("/state/./wepld"),
-        absolute_fixture("/state/other/../wepld"),
-        absolute_fixture("/state/a/b/../../wepld"),
+        absolute_fixture("/state/zain"),
+        absolute_fixture("/state/./zain"),
+        absolute_fixture("/state/other/../zain"),
+        absolute_fixture("/state/a/b/../../zain"),
     ];
     assert!(
         base.is_absolute(),
@@ -801,8 +801,8 @@ fn root_normalisation_collapses_aliases_without_escaping() -> TestResult {
 
     // Distinct locations must stay distinct.
     assert_ne!(
-        EvidenceStore::new(absolute_fixture("/state/wepld"))?.root(),
-        EvidenceStore::new(absolute_fixture("/state/wepld-other"))?.root()
+        EvidenceStore::new(absolute_fixture("/state/zain"))?.root(),
+        EvidenceStore::new(absolute_fixture("/state/zain-other"))?.root()
     );
     Ok(())
 }
@@ -1264,7 +1264,7 @@ fn a_guard_from_another_store_is_rejected() -> TestResult {
 #[allow(dead_code)]
 fn catalog_lock_is_send() {
     fn assert_send<T: Send>() {}
-    assert_send::<wepld_core::evidence_store::CatalogLock>();
+    assert_send::<zain_core::evidence_store::CatalogLock>();
 }
 
 #[test]

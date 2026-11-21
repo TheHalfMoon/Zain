@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use wepld_contracts::{
+use zain_contracts::{
     CancelResponsePayload, CancellationOutcome, EventFields, HealthObservationEventPayload,
     HealthResponsePayload, HealthStatus, ObserveHealthResponsePayload, ResponseFields,
 };
@@ -231,7 +231,7 @@ fn fake_core_stderr_flood_helper() {
 fn missing_and_mismatched_core_binaries_fail_closed() {
     let current = std::env::current_exe().expect("test executable path must resolve");
     let missing = current.with_file_name(format!(
-        "__wepld_s1_011_missing_core_{}__",
+        "__zain_s1_011_missing_core_{}__",
         std::process::id()
     ));
 

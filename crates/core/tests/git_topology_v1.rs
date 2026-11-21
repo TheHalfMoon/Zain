@@ -19,10 +19,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use wepld_contracts::{
+use zain_contracts::{
     LinkedWorktreeState, Observation, OptionalObservation, RepositoryTrustState, VcsKind,
 };
-use wepld_core::git_topology::{
+use zain_core::git_topology::{
     GitTopologyError, GitVersionEvidence, discover_system_git, observe_git_topology,
     observe_git_topology_with_cancel, qualify_git_executable, validate_worktree_porcelain_z,
 };
@@ -42,7 +42,7 @@ fn temp_root(label: &str) -> PathBuf {
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     root.push(format!(
-        "wepld-git-topology-{label}-{}-{counter}",
+        "zain-git-topology-{label}-{}-{counter}",
         std::process::id()
     ));
     fs::create_dir_all(&root).expect("temporary qualification root must be creatable");
@@ -92,9 +92,9 @@ fn init_committed_repo(label: &str) -> PathBuf {
         &repo,
         &[
             "-c",
-            "user.email=wepld-test@example.test",
+            "user.email=zain-test@example.test",
             "-c",
-            "user.name=wepld-test",
+            "user.name=zain-test",
             "commit",
             "--allow-empty",
             "--quiet",
@@ -565,7 +565,7 @@ fn a_malicious_git_gitfile_pointer_yields_a_bounded_typed_error() {
         let dir = temp_root(&format!("malicious-gitfile-{label}"));
         let gitfile_body = match label {
             "nonexistent-target" => {
-                "gitdir: /wepld/definitely/not/a/real/git/directory\n".to_owned()
+                "gitdir: /zain/definitely/not/a/real/git/directory\n".to_owned()
             }
             "real-non-git-target" => {
                 let decoy = dir.join("decoy-not-a-git-dir");
@@ -639,7 +639,7 @@ fn a_malformed_git_directory_yields_a_bounded_typed_error() {
     // current directory holds a repository at all -- it can instead keep
     // walking upward looking for a real one. `temp_root` nests under
     // `CARGO_TARGET_TMPDIR`, which sits inside this very checkout, so that
-    // walk can silently succeed against the real `wepld` repository above
+    // walk can silently succeed against the real `zain` repository above
     // it. Root this fixture under the OS temp directory instead (the same
     // isolation `cli_v1.rs`'s integration fixtures use) so there is no real
     // repository anywhere above it to find, and the assertion holds
@@ -650,7 +650,7 @@ fn a_malformed_git_directory_yields_a_bounded_typed_error() {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let mut root = std::env::temp_dir();
         root.push(format!(
-            "wepld-s2-s006-gitdir-{label}-{}-{n}",
+            "zain-s2-s006-gitdir-{label}-{}-{n}",
             std::process::id()
         ));
         fs::create_dir_all(&root).expect("isolated fixture root must be creatable");

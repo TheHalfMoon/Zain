@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::io::{self, Cursor, Read};
-use wepld_contracts::*;
+use zain_contracts::*;
 
 fn health_request() -> ProtocolEnvelope {
     ProtocolEnvelope::Request(RequestEnvelope::Health(RequestFields {

@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 enum CoreProcessError {
-    Frame(::wepld_contracts::FrameError),
-    State(::wepld_core::StateError),
+    Frame(::zain_contracts::FrameError),
+    State(::zain_core::StateError),
     UnexpectedInboundKind,
 }
 
@@ -16,55 +16,55 @@ impl ::std::fmt::Debug for CoreProcessError {
     }
 }
 
-impl From<::wepld_contracts::FrameError> for CoreProcessError {
-    fn from(error: ::wepld_contracts::FrameError) -> Self {
+impl From<::zain_contracts::FrameError> for CoreProcessError {
+    fn from(error: ::zain_contracts::FrameError) -> Self {
         Self::Frame(error)
     }
 }
 
-impl From<::wepld_core::StateError> for CoreProcessError {
-    fn from(error: ::wepld_core::StateError) -> Self {
+impl From<::zain_core::StateError> for CoreProcessError {
+    fn from(error: ::zain_core::StateError) -> Self {
         Self::State(error)
     }
 }
 
 fn write_protocol_frame(
     stdout: &mut ::std::io::StdoutLock<'_>,
-    envelope: &::wepld_contracts::ProtocolEnvelope,
-) -> Result<(), ::wepld_contracts::FrameError> {
-    let wire = ::wepld_contracts::encode_frame(envelope)?;
+    envelope: &::zain_contracts::ProtocolEnvelope,
+) -> Result<(), ::zain_contracts::FrameError> {
+    let wire = ::zain_contracts::encode_frame(envelope)?;
     ::std::io::Write::write_all(stdout, &wire)
-        .map_err(|error| ::wepld_contracts::FrameError::Io { kind: error.kind() })?;
+        .map_err(|error| ::zain_contracts::FrameError::Io { kind: error.kind() })?;
     ::std::io::Write::flush(stdout)
-        .map_err(|error| ::wepld_contracts::FrameError::Io { kind: error.kind() })
+        .map_err(|error| ::zain_contracts::FrameError::Io { kind: error.kind() })
 }
 
-fn core_state(launch_id: u64) -> ::wepld_core::HandshakeState {
-    let capabilities = ::wepld_contracts::CapabilityList::try_from(vec![
-        ::wepld_contracts::Capability::Health,
-        ::wepld_contracts::Capability::Version,
-        ::wepld_contracts::Capability::Capabilities,
-        ::wepld_contracts::Capability::HealthObservation,
-        ::wepld_contracts::Capability::Cancellation,
+fn core_state(launch_id: u64) -> ::zain_core::HandshakeState {
+    let capabilities = ::zain_contracts::CapabilityList::try_from(vec![
+        ::zain_contracts::Capability::Health,
+        ::zain_contracts::Capability::Version,
+        ::zain_contracts::Capability::Capabilities,
+        ::zain_contracts::Capability::HealthObservation,
+        ::zain_contracts::Capability::Cancellation,
     ])
     .expect("S1 capability set must remain within the frozen protocol budget");
-    let profile = ::wepld_core::CoreProfile::new("0.0.0", "s1-008-core-process", capabilities);
-    ::wepld_core::HandshakeState::new(launch_id, profile, ::wepld_contracts::HealthStatus::Healthy)
+    let profile = ::zain_core::CoreProfile::new("0.0.0", "s1-008-core-process", capabilities);
+    ::zain_core::HandshakeState::new(launch_id, profile, ::zain_contracts::HealthStatus::Healthy)
 }
 
-fn request_launch_id(request: &::wepld_contracts::RequestEnvelope) -> u64 {
+fn request_launch_id(request: &::zain_contracts::RequestEnvelope) -> u64 {
     match request {
-        ::wepld_contracts::RequestEnvelope::Health(fields) => fields.launch_id,
-        ::wepld_contracts::RequestEnvelope::Version(fields) => fields.launch_id,
-        ::wepld_contracts::RequestEnvelope::Capabilities(fields) => fields.launch_id,
-        ::wepld_contracts::RequestEnvelope::ObserveHealth(fields) => fields.launch_id,
+        ::zain_contracts::RequestEnvelope::Health(fields) => fields.launch_id,
+        ::zain_contracts::RequestEnvelope::Version(fields) => fields.launch_id,
+        ::zain_contracts::RequestEnvelope::Capabilities(fields) => fields.launch_id,
+        ::zain_contracts::RequestEnvelope::ObserveHealth(fields) => fields.launch_id,
     }
 }
 
 fn state_for_launch(
-    state: &mut Option<::wepld_core::HandshakeState>,
+    state: &mut Option<::zain_core::HandshakeState>,
     launch_id: u64,
-) -> &mut ::wepld_core::HandshakeState {
+) -> &mut ::zain_core::HandshakeState {
     if state.is_none() {
         *state = Some(core_state(launch_id));
     }
@@ -74,25 +74,25 @@ fn state_for_launch(
 }
 
 fn handle_inbound(
-    state: &mut Option<::wepld_core::HandshakeState>,
-    envelope: ::wepld_contracts::ProtocolEnvelope,
-) -> Result<::wepld_contracts::ProtocolEnvelope, CoreProcessError> {
+    state: &mut Option<::zain_core::HandshakeState>,
+    envelope: ::zain_contracts::ProtocolEnvelope,
+) -> Result<::zain_contracts::ProtocolEnvelope, CoreProcessError> {
     match envelope {
-        ::wepld_contracts::ProtocolEnvelope::Request(request) => {
+        ::zain_contracts::ProtocolEnvelope::Request(request) => {
             let launch_id = request_launch_id(&request);
             let state = state_for_launch(state, launch_id);
             let pending = state.accept_request(request)?;
             let response = state.dispatch_request(pending)?;
-            Ok(::wepld_contracts::ProtocolEnvelope::Response(response))
+            Ok(::zain_contracts::ProtocolEnvelope::Response(response))
         }
-        ::wepld_contracts::ProtocolEnvelope::Cancel(cancel) => {
+        ::zain_contracts::ProtocolEnvelope::Cancel(cancel) => {
             let state = state_for_launch(state, cancel.launch_id);
             let response = state.cancel(cancel)?;
-            Ok(::wepld_contracts::ProtocolEnvelope::Response(response))
+            Ok(::zain_contracts::ProtocolEnvelope::Response(response))
         }
-        ::wepld_contracts::ProtocolEnvelope::Response(_)
-        | ::wepld_contracts::ProtocolEnvelope::Event(_)
-        | ::wepld_contracts::ProtocolEnvelope::ProtocolError(_) => {
+        ::zain_contracts::ProtocolEnvelope::Response(_)
+        | ::zain_contracts::ProtocolEnvelope::Event(_)
+        | ::zain_contracts::ProtocolEnvelope::ProtocolError(_) => {
             Err(CoreProcessError::UnexpectedInboundKind)
         }
     }
@@ -107,7 +107,7 @@ fn run() -> Result<(), CoreProcessError> {
 
     loop {
         let inbound =
-            ::wepld_contracts::read_frame::<_, ::wepld_contracts::ProtocolEnvelope>(&mut input)?;
+            ::zain_contracts::read_frame::<_, ::zain_contracts::ProtocolEnvelope>(&mut input)?;
         let outbound = handle_inbound(&mut state, inbound)?;
         write_protocol_frame(&mut output, &outbound)?;
     }

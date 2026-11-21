@@ -4,7 +4,7 @@ use std::io::Write;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
-use wepld_contracts::{
+use zain_contracts::{
     CancelEnvelope, CancellationOutcome, CapabilitiesRequestPayload, Capability,
     HealthRequestPayload, HealthStatus, MAX_PAYLOAD_BYTES, ObserveHealthRequestPayload, Principal,
     ProtocolEnvelope, ProtocolErrorCode, ProtocolErrorEnvelope, ProtocolErrorPayload,
@@ -17,7 +17,7 @@ const PROCESS_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 fn spawn_core() -> Child {
-    Command::new(env!("CARGO_BIN_EXE_wepld-core"))
+    Command::new(env!("CARGO_BIN_EXE_zain-core"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

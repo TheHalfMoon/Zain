@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use serde_json::json;
-use wepld_contracts::*;
+use zain_contracts::*;
 
 fn project_id() -> ProjectId {
     ProjectId::try_from("p_project_001").expect("fixture project id must be valid")
@@ -250,7 +250,7 @@ fn evidence_generation_and_current_reference_preserve_authenticity_limitation() 
         record_id: record_id("r_locator"),
         record_kind: EvidenceRecordKind::ProjectLocator,
         project_id: project_id(),
-        producer: ProducerId::try_from("wepld.project_locator")
+        producer: ProducerId::try_from("zain.project_locator")
             .expect("fixture producer id must be valid"),
         producer_contract_version: 1,
         observed_at: UnixMillis::new(20),

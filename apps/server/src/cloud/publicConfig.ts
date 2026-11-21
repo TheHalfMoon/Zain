@@ -204,8 +204,11 @@ export function makeCloudCliOAuthConfig({
 
 export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
 
-export const hasCloudPublicConfig = Boolean(
-  (normalizeSecureRelayUrl(process.env.ZAIN_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
-  (process.env.ZAIN_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
-  (process.env.ZAIN_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
-);
+// Q-03 LOCAL_ONLY: donor relay/Clerk public config stays off unless explicitly re-authorized.
+export const hasCloudPublicConfig =
+  process.env.ZAIN_ALLOW_CLOUD_PUBLIC_CONFIG === "1" &&
+  Boolean(
+    (normalizeSecureRelayUrl(process.env.ZAIN_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
+      (process.env.ZAIN_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
+      (process.env.ZAIN_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
+  );

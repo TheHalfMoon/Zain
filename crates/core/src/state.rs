@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use wepld_contracts::{
+use zain_contracts::{
     CancelEnvelope, CancelResponsePayload, CancellationOutcome, CapabilitiesResponsePayload,
     CapabilityList, EventEnvelope, EventFields, HealthObservationEventPayload,
     HealthResponsePayload, HealthStatus, ObserveHealthResponsePayload, Principal, ProtocolVersion,

@@ -16,7 +16,6 @@ import {
   type ServerSettings,
 } from "@thehalfmoon/contracts";
 import { acpRegistryClient } from "@thehalfmoon/provider-acp-registry/client";
-import { cursorClient } from "@thehalfmoon/provider-cursor/client";
 import { fxClient } from "@thehalfmoon/provider-fx/client";
 import { grokClient } from "@thehalfmoon/provider-grok/client";
 import { kiroClient } from "@thehalfmoon/provider-kiro/client";
@@ -43,7 +42,6 @@ const known = (
   ] as const;
 
 const PACKAGED_CLIENTS: ReadonlyArray<ProviderClientDefinition> = [
-  cursorClient,
   grokClient,
   fxClient,
   kiroClient,

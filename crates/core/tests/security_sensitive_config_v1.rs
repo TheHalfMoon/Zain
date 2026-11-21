@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use wepld_core::git_topology::{
+use zain_core::git_topology::{
     self, GitTopologyError, SecuritySensitiveConfigTopology, discover_system_git,
 };
 
@@ -26,7 +26,7 @@ fn temp_root(label: &str) -> PathBuf {
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     root.push(format!(
-        "wepld-sec-config-{label}-{}-{counter}",
+        "zain-sec-config-{label}-{}-{counter}",
         std::process::id()
     ));
     fs::create_dir_all(&root).expect("temporary root must be creatable");

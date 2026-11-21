@@ -25,7 +25,7 @@
 
 use std::cmp::Ordering;
 
-use wepld_contracts::{
+use zain_contracts::{
     ContractValueError, DoctorCategory, DoctorFinding, DoctorFindingList, DoctorReport,
     DoctorSeverity, EvidenceStatus, FindingCode, GenerationId, MachineActionHint, MachinePath,
     PackageManagerKind, ProjectContractVersion, ProjectId, RemediationKind, RepositoryTrustState,
@@ -44,7 +44,7 @@ pub const MAX_PARSED_DESCRIPTOR_AGGREGATE_BYTES: u64 = 4_194_304;
 pub const MAX_STRUCTURED_NESTING_DEPTH: u32 = 64;
 
 /// Contract identifier embedded in the machine projection.
-pub const DOCTOR_CONTRACT: &str = "wepld.doctor_cli.v1";
+pub const DOCTOR_CONTRACT: &str = "zain.doctor_cli.v1";
 
 /// Error raised when caller-supplied inputs violate a Doctor bound.
 #[derive(Debug, Clone, PartialEq, Eq)]

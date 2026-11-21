@@ -12,7 +12,6 @@ import {
   secretSettingsFields,
 } from "@thehalfmoon/contracts";
 import { acpRegistryClient } from "@thehalfmoon/provider-acp-registry/client";
-import { cursorClient } from "@thehalfmoon/provider-cursor/client";
 import { grokClient } from "@thehalfmoon/provider-grok/client";
 import { kiroClient } from "@thehalfmoon/provider-kiro/client";
 import { museClient } from "@thehalfmoon/provider-muse/client";
@@ -32,7 +31,6 @@ const providerSecretFields = new Map([
   ["claudeAgent", secretSettingsFields(ClaudeSettings)],
   ["antigravity", secretSettingsFields(AntigravitySettings)],
   ...[
-    cursorClient,
     grokClient,
     kiroClient,
     museClient,

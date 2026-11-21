@@ -73,9 +73,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --locked --release --package wepld-core
+          cargo build --locked --release --package zain-core
           python .github/scripts/wepld_s1_performance_probe.py `
-            --core target\release\wepld-core.exe `
+            --core target\release\zain-core.exe `
             --cargo-lock Cargo.lock `
             --output s1-013-core-performance.json
           $m = Get-Content s1-013-core-performance.json -Raw | ConvertFrom-Json
@@ -103,17 +103,17 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --locked --package wepld-core
+          cargo build --locked --package zain-core
           New-Item -ItemType Directory -Force target\debug\deps,apps\desktop\src-tauri\binaries | Out-Null
-          Copy-Item -Force target\debug\wepld-core.exe target\debug\deps\wepld-core.exe
-          Copy-Item -Force target\debug\wepld-core.exe apps\desktop\src-tauri\binaries\wepld-core-x86_64-pc-windows-msvc.exe
+          Copy-Item -Force target\debug\zain-core.exe target\debug\deps\zain-core.exe
+          Copy-Item -Force target\debug\zain-core.exe apps\desktop\src-tauri\binaries\zain-core-x86_64-pc-windows-msvc.exe
           $testName = 'core_client::s1_011_tests::core_crash_invalidates_then_restart_uses_fresh_launch'
-          cargo test --locked --package wepld-desktop --no-run
+          cargo test --locked --package zain-desktop-legacy --no-run
           if ($LASTEXITCODE -ne 0) { throw "Desktop test precompile failed: $LASTEXITCODE" }
           $samples = @()
           1..10 | ForEach-Object {
             $timer = [System.Diagnostics.Stopwatch]::StartNew()
-            cargo test --locked --package wepld-desktop $testName -- --exact
+            cargo test --locked --package zain-desktop-legacy $testName -- --exact
             if ($LASTEXITCODE -ne 0) { throw "Desktop crash/recovery test failed: $LASTEXITCODE" }
             $timer.Stop()
             $samples += $timer.Elapsed.TotalMilliseconds
@@ -135,7 +135,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $timer = [System.Diagnostics.Stopwatch]::StartNew()
-          cargo test --locked --package wepld-desktop stderr_pressure_beyond_retained_capacity_does_not_block_protocol_round_trip
+          cargo test --locked --package zain-desktop-legacy stderr_pressure_beyond_retained_capacity_does_not_block_protocol_round_trip
           if ($LASTEXITCODE -ne 0) { throw "diagnostic-pressure test failed: $LASTEXITCODE" }
           $timer.Stop()
           $lines = @(
@@ -151,9 +151,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force apps\desktop\src-tauri\binaries,apps\desktop\src-tauri\icons | Out-Null
-          Copy-Item -Force target\release\wepld-core.exe apps\desktop\src-tauri\binaries\wepld-core-x86_64-pc-windows-msvc.exe
+          Copy-Item -Force target\release\zain-core.exe apps\desktop\src-tauri\binaries\zain-core-x86_64-pc-windows-msvc.exe
           python -c "from pathlib import Path; import struct,zlib; w=h=32; raw=b''.join(b'\0'+bytes((57,89,77,255))*w for _ in range(h)); c=lambda k,p: struct.pack('>I',len(p))+k+p+struct.pack('>I',zlib.crc32(k+p)&0xffffffff); Path('apps/desktop/src-tauri/icons/icon.png').write_bytes(b'\x89PNG\r\n\x1a\n'+c(b'IHDR',struct.pack('>IIBBBBB',w,h,8,6,0,0,0))+c(b'IDAT',zlib.compress(raw,9))+c(b'IEND',b''))"
-          $hash = (Get-FileHash target\release\wepld-core.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $hash = (Get-FileHash target\release\zain-core.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "WEPLD_RELEASE_CORE_SHA256=$hash" | Out-File $env:GITHUB_ENV -Append
           Write-Host "S1_PERF_RELEASE_CORE_SHA256=$hash"
 
@@ -187,14 +187,14 @@ jobs:
           $install = Start-Process $installer[0].FullName -ArgumentList '/S' -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "NSIS install failed: $($install.ExitCode)" }
           $dir = Join-Path $env:LOCALAPPDATA 'WePLD'
-          $core = Join-Path $dir 'wepld-core.exe'
+          $core = Join-Path $dir 'zain-core.exe'
           if (-not (Test-Path $core -PathType Leaf)) { throw "packaged Core missing: $core" }
           $coreHash = (Get-FileHash $core -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($coreHash -ne $env:WEPLD_RELEASE_CORE_SHA256) { throw 'packaged Core hash mismatch' }
-          $desktop = @(Get-ChildItem $dir\*.exe | Where-Object { $_.Name -notin @('wepld-core.exe','uninstall.exe') })
+          $desktop = @(Get-ChildItem $dir\*.exe | Where-Object { $_.Name -notin @('zain-core.exe','uninstall.exe') })
           if ($desktop.Count -ne 1) { throw "expected one Desktop executable, observed=$($desktop.Count)" }
           "WEPLD_INSTALL_DIR=$dir" | Out-File $env:GITHUB_ENV -Append
-          "WEPLD_INSTALLED_CORE=$core" | Out-File $env:GITHUB_ENV -Append
+          "ZAIN_INSTALLED_CORE=$core" | Out-File $env:GITHUB_ENV -Append
           "WEPLD_INSTALLED_DESKTOP=$($desktop[0].FullName)" | Out-File $env:GITHUB_ENV -Append
           Write-Host "S1_PERF_NSIS_INSTALL=PASS"
           Write-Host "S1_PERF_PACKAGED_CORE_HASH_MATCH=PASS"
@@ -205,7 +205,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           function Stop-WePLD($p) {
             if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-            Get-Process -Name 'wepld-core' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Get-Process -Name 'zain-core' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           }
 
           $desktop = Start-Process $env:WEPLD_INSTALLED_DESKTOP -PassThru
@@ -214,7 +214,7 @@ jobs:
             $child = $null
             do {
               $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($desktop.Id)" |
-                Where-Object { $_.Name -eq 'wepld-core.exe' -and $_.ExecutablePath -eq $env:WEPLD_INSTALLED_CORE } |
+                Where-Object { $_.Name -eq 'zain-core.exe' -and $_.ExecutablePath -eq $env:ZAIN_INSTALLED_CORE } |
                 Select-Object -First 1
               if ($null -eq $child) { Start-Sleep -Milliseconds 250 }
             } while ($null -eq $child -and (Get-Date) -lt $deadline)
@@ -236,7 +236,7 @@ jobs:
             $desktopMean = [math]::Round(($desktopSamples | Measure-Object -Average).Average)
             $coreMean = [math]::Round(($coreSamples | Measure-Object -Average).Average)
             $desktopHash = (Get-FileHash $env:WEPLD_INSTALLED_DESKTOP -Algorithm SHA256).Hash.ToLowerInvariant()
-            $coreHash = (Get-FileHash $env:WEPLD_INSTALLED_CORE -Algorithm SHA256).Hash.ToLowerInvariant()
+            $coreHash = (Get-FileHash $env:ZAIN_INSTALLED_CORE -Algorithm SHA256).Hash.ToLowerInvariant()
             $lines = @(
               "S1_PERF_IDLE_DESKTOP_WORKING_SET_MEAN_BYTES=$desktopMean"
               "S1_PERF_IDLE_CORE_WORKING_SET_MEAN_BYTES=$coreMean"
@@ -261,7 +261,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          Get-Process -Name 'wepld-desktop','wepld-core' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Get-Process -Name 'zain-desktop-legacy','zain-core' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           if ($env:WEPLD_INSTALL_DIR) {
             $uninstaller = Join-Path $env:WEPLD_INSTALL_DIR 'uninstall.exe'
             if (Test-Path $uninstaller) {

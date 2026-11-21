@@ -1,5 +1,5 @@
 [package]
-name = "wepld-core"
+name = "zain-core"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -7,4 +7,12 @@ publish = false
 [dependencies]
 getrandom = "=0.4.3"
 sha2 = "=0.10.9"
-wepld-contracts = { path = "../contracts" }
+zain-contracts = { path = "../contracts" }
+
+[[bin]]
+name = "zain"
+path = "src/bin/zain.rs"
+
+[[bin]]
+name = "zain-core"
+path = "src/main.rs"

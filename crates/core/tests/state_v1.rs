@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
-use wepld_contracts::{
+use zain_contracts::{
     CancelEnvelope, CancellationOutcome, CapabilitiesRequestPayload, Capability, CapabilityList,
     EventEnvelope, HealthRequestPayload, HealthStatus, ObserveHealthRequestPayload, Principal,
     ProtocolVersion, RequestEnvelope, RequestFields, ResponseEnvelope, VersionRequestPayload,
 };
-use wepld_core::{
+use zain_core::{
     CoreProfile, HandshakeState, MAX_HEALTH_WATCHES, MAX_IN_FLIGHT_REQUESTS, MAX_TERMINAL_RESULTS,
     StateError,
 };

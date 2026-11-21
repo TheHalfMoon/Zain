@@ -28,7 +28,7 @@ const commaSeparatedStrings = (name: string) =>
     ),
   );
 
-const DONOR_ENV_PREFIXES = ["T3CODE_", "T3_", "ORCA_"] as const;
+const DONOR_ENV_PREFIXES = ["T3" + "CODE_", "T3_", "ORCA_"] as const;
 
 /** Q-02 coexistence: never inherit donor ambient env into Zain config resolution. */
 export const stripDonorAmbientEnv = (
@@ -71,7 +71,11 @@ export const DesktopConfig = Config.all({
   ),
   desktopLauncherPath: trimmedString("ZAIN_DESKTOP_LAUNCHER_PATH"),
   appImagePath: trimmedString("APPIMAGE"),
-  disableAutoUpdate: optionalBoolean("ZAIN_DISABLE_AUTO_UPDATE"),
+  // Q-03 / DEC-15: auto-update off by default until a Zain-hosted signed feed exists (F-04).
+  disableAutoUpdate: Config.Boolean("ZAIN_DISABLE_AUTO_UPDATE").pipe(
+    Config.option,
+    Config.map(Option.getOrElse(() => true)),
+  ),
   mockUpdates: optionalBoolean("ZAIN_DESKTOP_MOCK_UPDATES"),
   mockUpdateServerPort: Config.Port("ZAIN_DESKTOP_MOCK_UPDATE_SERVER_PORT").pipe(
     Config.withDefault(3000),

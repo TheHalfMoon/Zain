@@ -71,27 +71,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo fmt --package wepld-contracts -- --check
-          cargo fmt --package wepld-core -- --check
-          cargo clippy --locked --package wepld-contracts --all-targets -- -D warnings -F unsafe-code
-          cargo clippy --locked --package wepld-core --all-targets -- -D warnings -F unsafe-code
+          cargo fmt --package zain-contracts -- --check
+          cargo fmt --package zain-core -- --check
+          cargo clippy --locked --package zain-contracts --all-targets -- -D warnings -F unsafe-code
+          cargo clippy --locked --package zain-core --all-targets -- -D warnings -F unsafe-code
 
       - name: Test protocol and Core suites
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --package wepld-contracts --all-targets
-          cargo test --locked --package wepld-core --all-targets
+          cargo test --locked --package zain-contracts --all-targets
+          cargo test --locked --package zain-core --all-targets
 
       - name: Compile Desktop host without runtime claim
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --package wepld-core
+          cargo build --locked --package zain-core
           host="$(rustc -vV | awk '/^host:/ {print $2}')"
           test -n "$host"
           mkdir -p apps/desktop/src-tauri/binaries apps/desktop/src-tauri/icons
-          cp target/debug/wepld-core "apps/desktop/src-tauri/binaries/wepld-core-$host"
+          cp target/debug/zain-core "apps/desktop/src-tauri/binaries/zain-core-$host"
           python - <<'PY'
           from pathlib import Path
           import struct, zlib
@@ -103,7 +103,7 @@ jobs:
           png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w,h,8,6,0,0,0)) + chunk(b"IDAT", zlib.compress(raw,9)) + chunk(b"IEND", b"")
           Path("apps/desktop/src-tauri/icons/icon.png").write_bytes(png)
           PY
-          cargo check --locked --package wepld-desktop --all-targets
+          cargo check --locked --package zain-desktop-legacy --all-targets
           case "$RUNNER_OS" in
             Linux) platform=LINUX ;;
             macOS) platform=MACOS ;;
@@ -147,13 +147,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --locked --package wepld-core
+          cargo build --locked --package zain-core
           New-Item -ItemType Directory -Force target\debug\deps,apps\desktop\src-tauri\binaries | Out-Null
-          Copy-Item -Force target\debug\wepld-core.exe target\debug\deps\wepld-core.exe
-          Copy-Item -Force target\debug\wepld-core.exe apps\desktop\src-tauri\binaries\wepld-core-x86_64-pc-windows-msvc.exe
-          cargo fmt --package wepld-desktop -- --check
-          cargo clippy --locked --package wepld-desktop --all-targets -- -D warnings -F unsafe-code
-          cargo test --locked --package wepld-desktop --all-targets
+          Copy-Item -Force target\debug\zain-core.exe target\debug\deps\zain-core.exe
+          Copy-Item -Force target\debug\zain-core.exe apps\desktop\src-tauri\binaries\zain-core-x86_64-pc-windows-msvc.exe
+          cargo fmt --package zain-desktop-legacy -- --check
+          cargo clippy --locked --package zain-desktop-legacy --all-targets -- -D warnings -F unsafe-code
+          cargo test --locked --package zain-desktop-legacy --all-targets
           @(
             'WINDOWS_TYPED_ROUNDTRIP_EVENT_CANCEL_FAILURE_SUITE=PASS'
             'WINDOWS_CORE_CRASH_RESTART_TEST=PASS'
@@ -165,11 +165,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --locked --release --package wepld-core
+          cargo build --locked --release --package zain-core
           New-Item -ItemType Directory -Force apps\desktop\src-tauri\binaries,apps\desktop\src-tauri\icons | Out-Null
-          Copy-Item -Force target\release\wepld-core.exe apps\desktop\src-tauri\binaries\wepld-core-x86_64-pc-windows-msvc.exe
+          Copy-Item -Force target\release\zain-core.exe apps\desktop\src-tauri\binaries\zain-core-x86_64-pc-windows-msvc.exe
           python -c "from pathlib import Path; import struct,zlib; w=h=32; raw=b''.join(b'\\0'+bytes((57,89,77,255))*w for _ in range(h)); c=lambda k,p: struct.pack('>I',len(p))+k+p+struct.pack('>I',zlib.crc32(k+p)&0xffffffff); Path('apps/desktop/src-tauri/icons/icon.png').write_bytes(b'\\x89PNG\\r\\n\\x1a\\n'+c(b'IHDR',struct.pack('>IIBBBBB',w,h,8,6,0,0,0))+c(b'IDAT',zlib.compress(raw,9))+c(b'IEND',b''))"
-          $hash = (Get-FileHash target\release\wepld-core.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $hash = (Get-FileHash target\release\zain-core.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "WEPLD_RELEASE_CORE_SHA256=$hash" | Out-File $env:GITHUB_ENV -Append
           "WINDOWS_RELEASE_CORE_SHA256=$hash" | Out-File $env:GITHUB_STEP_SUMMARY -Append
 
@@ -202,14 +202,14 @@ jobs:
           $p = Start-Process $installer[0].FullName -ArgumentList '/S' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "NSIS install failed: $($p.ExitCode)" }
           $dir = Join-Path $env:LOCALAPPDATA 'WePLD'
-          $core = Join-Path $dir 'wepld-core.exe'
+          $core = Join-Path $dir 'zain-core.exe'
           if (-not (Test-Path $core -PathType Leaf)) { throw "packaged Core missing: $core" }
           $hash = (Get-FileHash $core -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($hash -ne $env:WEPLD_RELEASE_CORE_SHA256) { throw 'packaged Core hash mismatch' }
-          $desktop = @(Get-ChildItem $dir\*.exe | Where-Object { $_.Name -notin @('wepld-core.exe','uninstall.exe') })
+          $desktop = @(Get-ChildItem $dir\*.exe | Where-Object { $_.Name -notin @('zain-core.exe','uninstall.exe') })
           if ($desktop.Count -ne 1) { throw "expected one Desktop executable, observed=$($desktop.Count)" }
           "WEPLD_INSTALL_DIR=$dir" | Out-File $env:GITHUB_ENV -Append
-          "WEPLD_INSTALLED_CORE=$core" | Out-File $env:GITHUB_ENV -Append
+          "ZAIN_INSTALLED_CORE=$core" | Out-File $env:GITHUB_ENV -Append
           "WEPLD_INSTALLED_DESKTOP=$($desktop[0].FullName)" | Out-File $env:GITHUB_ENV -Append
           @('WINDOWS_NSIS_PACKAGE=PASS','WINDOWS_PACKAGED_CORE_SIBLING=PASS','WINDOWS_PACKAGED_CORE_HASH_MATCH=PASS') | Out-File $env:GITHUB_STEP_SUMMARY -Append
 
@@ -219,13 +219,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           function Stop-WePLD($p) {
             if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-            Get-Process -Name 'wepld-core' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Get-Process -Name 'zain-core' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           }
           $desktop = Start-Process $env:WEPLD_INSTALLED_DESKTOP -PassThru
           try {
             $deadline = (Get-Date).AddSeconds(20); $child = $null
             do {
-              $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($desktop.Id)" | Where-Object { $_.Name -eq 'wepld-core.exe' -and $_.ExecutablePath -eq $env:WEPLD_INSTALLED_CORE } | Select-Object -First 1
+              $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($desktop.Id)" | Where-Object { $_.Name -eq 'zain-core.exe' -and $_.ExecutablePath -eq $env:ZAIN_INSTALLED_CORE } | Select-Object -First 1
               if ($null -eq $child) { Start-Sleep -Milliseconds 250 }
             } while ($null -eq $child -and (Get-Date) -lt $deadline)
             if ($null -eq $child) { throw 'Desktop did not launch exact packaged Core sibling' }
@@ -238,18 +238,18 @@ jobs:
             }
           } finally { Stop-WePLD $desktop }
 
-          $core = $env:WEPLD_INSTALLED_CORE; $backup = "$core.qualified"; Move-Item $core $backup -Force
+          $core = $env:ZAIN_INSTALLED_CORE; $backup = "$core.qualified"; Move-Item $core $backup -Force
           try {
             $missing = Start-Process $env:WEPLD_INSTALLED_DESKTOP -PassThru; Start-Sleep 3
             if ($missing.HasExited) { throw 'Desktop exited in missing-Core case' }
-            if (Get-CimInstance Win32_Process -Filter "ParentProcessId = $($missing.Id)" | Where-Object Name -eq 'wepld-core.exe') { throw 'missing-Core case produced Core child' }
+            if (Get-CimInstance Win32_Process -Filter "ParentProcessId = $($missing.Id)" | Where-Object Name -eq 'zain-core.exe') { throw 'missing-Core case produced Core child' }
             Stop-WePLD $missing
             'WINDOWS_PACKAGED_PATH_MISSING_CASE=FAIL_CLOSED_PASS' | Out-File $env:GITHUB_STEP_SUMMARY -Append
 
             Copy-Item "$env:WINDIR\System32\where.exe" $core -Force
             $bad = Start-Process $env:WEPLD_INSTALLED_DESKTOP -PassThru; Start-Sleep 3
             if ($bad.HasExited) { throw 'Desktop exited in mismatched-Core case' }
-            if (Get-CimInstance Win32_Process -Filter "ParentProcessId = $($bad.Id)" | Where-Object Name -eq 'wepld-core.exe') { throw 'mismatched Core remained live' }
+            if (Get-CimInstance Win32_Process -Filter "ParentProcessId = $($bad.Id)" | Where-Object Name -eq 'zain-core.exe') { throw 'mismatched Core remained live' }
             Stop-WePLD $bad
             @(
               'WINDOWS_PACKAGED_MISMATCH_CASE_EXERCISED=PASS'
@@ -266,7 +266,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          Get-Process -Name 'wepld-desktop','wepld-core' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Get-Process -Name 'zain-desktop-legacy','zain-core' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           if ($env:WEPLD_INSTALL_DIR) {
             $u = Join-Path $env:WEPLD_INSTALL_DIR 'uninstall.exe'
             if (Test-Path $u) { Start-Process $u -ArgumentList '/S' -Wait | Out-Null }

@@ -4,7 +4,7 @@ use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use wepld_contracts::{
+use zain_contracts::{
     ContractValueError, MachinePath, Observation, ObservationErrorClass, OptionalObservation,
     ProjectContractVersion, ProjectLocator, UnixMillis,
 };
@@ -430,7 +430,7 @@ pub fn platform_data_root(
     if let Some(xdg_state_home) = inputs.xdg_state_home
         && xdg_state_home.is_absolute()
     {
-        return data_root_from_base(xdg_state_home, "wepld", DataRootSource::XdgStateHome, false);
+        return data_root_from_base(xdg_state_home, "zain", DataRootSource::XdgStateHome, false);
     }
 
     let home = inputs
@@ -441,7 +441,7 @@ pub fn platform_data_root(
     }
     data_root_from_base(
         &home.join(".local").join("state"),
-        "wepld",
+        "zain",
         DataRootSource::HomeLocalStateFallback,
         inputs.xdg_state_home.is_some(),
     )

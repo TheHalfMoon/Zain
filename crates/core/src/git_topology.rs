@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use wepld_contracts::{
+use zain_contracts::{
     LinkedWorktreeState, Observation, ObservationErrorClass, OptionalObservation,
     ProjectContractVersion, RepositoryTopology, RepositoryTrustState, VcsKind,
 };
@@ -60,7 +60,7 @@ pub enum GitVersionEvidence {
 ///
 /// ```compile_fail
 /// use std::path::PathBuf;
-/// use wepld_core::git_topology::QualifiedGitExecutable;
+/// use zain_core::git_topology::QualifiedGitExecutable;
 /// let _forged = QualifiedGitExecutable {
 ///     resolved_path: PathBuf::from("/tmp/attacker/git"),
 /// };

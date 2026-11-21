@@ -49,7 +49,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest as _, Sha256};
-use wepld_contracts::{
+use zain_contracts::{
     ContentDigest, ContractValueError, EvidenceStatus, FreshnessBasis, GenerationId,
     IdentityCatalogReservation, MAX_RECORD_DIGESTS, ProjectContractCodecError,
     ProjectContractVersion, ProjectCurrentRef, ProjectGenerationManifest, ProjectId, RecordDigest,
@@ -709,7 +709,7 @@ impl EvidenceStore {
     ///
     /// The root is lexically normalised once, here, so that two handles naming
     /// the same directory with different spellings share one store identity.
-    /// Without this, `/state/wepld` and `/state/wepld/.` would be distinct
+    /// Without this, `/state/zain` and `/state/zain/.` would be distinct
     /// registry keys and distinct guard bindings while addressing the same lock
     /// files, which would both bypass lock-order enforcement and make a valid
     /// guard look foreign.
@@ -1654,7 +1654,7 @@ pub fn build_manifest(
     generation_id: GenerationId,
     identity_record_ref: RecordId,
     index_record_ref: RecordId,
-    evidence_record_refs: wepld_contracts::EvidenceRecordRefs,
+    evidence_record_refs: zain_contracts::EvidenceRecordRefs,
     digests: Vec<RecordDigest>,
     created_at: UnixMillis,
 ) -> Result<ProjectGenerationManifest, StoreError> {

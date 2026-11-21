@@ -1,10 +1,18 @@
-import type { CreateCredentialResult, GetCredentialResult } from "electron-webauthn";
-
 import { PASSKEY_CREATE_CHANNEL, PASSKEY_GET_CHANNEL } from "./GuestProtocol.ts";
 
+// Q-03: local WebAuthn result types — electron-webauthn is not packaged in R0a.
+type PasskeySuccess = {
+  readonly success: true;
+  readonly credentialId: string;
+  readonly clientDataJSON: string;
+  readonly attestationObject?: string;
+  readonly authenticatorData?: string;
+  readonly signature?: string;
+  readonly userHandle?: string | null;
+};
+
 export type PasskeyCeremonyResult =
-  | Extract<CreateCredentialResult, { success: true }>
-  | Extract<GetCredentialResult, { success: true }>
+  | PasskeySuccess
   | { readonly success: false; readonly error: string };
 
 type PasskeyChannel = typeof PASSKEY_CREATE_CHANNEL | typeof PASSKEY_GET_CHANNEL;

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! `wepld` — the S2-AUTH-015 command front-end for `open | doctor | status`.
+//! `zain` — the S2-AUTH-015 command front-end for `open | doctor | status`.
 //!
 //! This binary is the only effectful part of the Doctor/CLI tranche. It collects
 //! already-authorized S2 observations — the project locator, read-only Git
@@ -10,8 +10,8 @@
 //!
 //! It never starts a project task, installer, build, test, package manager, or
 //! remediation; it never mutates a repository or `safe.directory`; it makes no
-//! network request. The pure decision layers live in [`wepld_core::doctor`] and
-//! [`wepld_core::cli`]; this file only feeds and prints them.
+//! network request. The pure decision layers live in [`zain_core::doctor`] and
+//! [`zain_core::cli`]; this file only feeds and prints them.
 
 use std::env;
 use std::ffi::OsString;
@@ -19,23 +19,23 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use wepld_contracts::{
+use zain_contracts::{
     EvidenceRecordRefs, EvidenceStatus, IdentityRecordState, IdentityResolution, MachinePath,
     Observation, ProjectId, ProjectLocator, RepositoryTopology, RepositoryTrustState,
     canonical_project_json,
 };
-use wepld_core::cli::{
+use zain_core::cli::{
     self, Command, CommandOutcome, EvidenceSummary, ExitClass, Invocation, OutputMode,
     RepositorySummary,
 };
-use wepld_core::doctor::{
+use zain_core::doctor::{
     self, DescriptorObservation, DoctorInputs, EvidenceStoreObservation, IdentityObservation,
     RepositoryObservation, SecuritySensitiveConfigAvailability, SecuritySensitiveObservation,
 };
-use wepld_core::evidence_store::{self, EvidenceStore, StoreError};
-use wepld_core::git_topology::{self, GitTopologyError, QualifiedGitExecutable};
-use wepld_core::identity::{self, ProjectMatchFacts, ReservationRecovery};
-use wepld_core::project::{self, DataRootInputs};
+use zain_core::evidence_store::{self, EvidenceStore, StoreError};
+use zain_core::git_topology::{self, GitTopologyError, QualifiedGitExecutable};
+use zain_core::identity::{self, ProjectMatchFacts, ReservationRecovery};
+use zain_core::project::{self, DataRootInputs};
 
 /// Freshness horizon for a published generation. A generation older than this is
 /// reported `stale`; it is a deterministic Doctor input, not a wall-clock SLA.
@@ -309,11 +309,11 @@ fn repository_observation(outcome: &RepositoryOutcome) -> Option<RepositoryObser
             trust_state: topology.trust_state,
             nested_candidate_ambiguity: matches!(
                 &topology.superproject_worktree,
-                wepld_contracts::OptionalObservation::Value { .. }
+                zain_contracts::OptionalObservation::Value { .. }
             ),
             linked_worktree_state_unknown: matches!(
                 topology.linked_worktree_state,
-                wepld_contracts::LinkedWorktreeState::Unknown
+                zain_contracts::LinkedWorktreeState::Unknown
             ),
         }),
     }
@@ -343,11 +343,11 @@ fn repository_summary(outcome: &RepositoryOutcome) -> RepositorySummary {
 /// bounded read only; the file structure is not parsed in baseline S2.
 const PARSED_DESCRIPTORS: &[(
     &str,
-    wepld_contracts::ToolchainKind,
-    Option<wepld_contracts::PackageManagerKind>,
+    zain_contracts::ToolchainKind,
+    Option<zain_contracts::PackageManagerKind>,
 )] = {
-    use wepld_contracts::PackageManagerKind as P;
-    use wepld_contracts::ToolchainKind as T;
+    use zain_contracts::PackageManagerKind as P;
+    use zain_contracts::ToolchainKind as T;
     &[
         ("Cargo.toml", T::Rust, Some(P::Cargo)),
         ("package.json", T::Node, Some(P::Npm)),
@@ -372,8 +372,8 @@ const PARSED_DESCRIPTORS: &[(
 
 /// Presence-only lock/package-manager markers. Never read or parsed in baseline
 /// S2 (S2-D007); their presence and count is the only signal.
-const PRESENCE_MARKERS: &[(&str, Option<wepld_contracts::PackageManagerKind>)] = {
-    use wepld_contracts::PackageManagerKind as P;
+const PRESENCE_MARKERS: &[(&str, Option<zain_contracts::PackageManagerKind>)] = {
+    use zain_contracts::PackageManagerKind as P;
     &[
         ("Cargo.lock", Some(P::Cargo)),
         ("package-lock.json", Some(P::Npm)),
@@ -389,8 +389,8 @@ const PRESENCE_MARKERS: &[(&str, Option<wepld_contracts::PackageManagerKind>)] =
 };
 
 fn scan_root_descriptors(project_path: &Path) -> DescriptorObservation {
-    let mut toolchains: Vec<wepld_contracts::ToolchainKind> = Vec::new();
-    let mut package_managers: Vec<wepld_contracts::PackageManagerKind> = Vec::new();
+    let mut toolchains: Vec<zain_contracts::ToolchainKind> = Vec::new();
+    let mut package_managers: Vec<zain_contracts::PackageManagerKind> = Vec::new();
     let mut lockfile_marker_count: u64 = 0;
     let mut budget_rejected = false;
 
@@ -440,7 +440,7 @@ fn scan_root_descriptors(project_path: &Path) -> DescriptorObservation {
         budget_rejected = true;
     }
 
-    let mut distinct_marker_kinds: Vec<wepld_contracts::PackageManagerKind> = Vec::new();
+    let mut distinct_marker_kinds: Vec<zain_contracts::PackageManagerKind> = Vec::new();
     for (name, kind) in PRESENCE_MARKERS {
         let path = project_path.join(name);
         if fs::symlink_metadata(&path)
@@ -528,7 +528,7 @@ enum IdentityDecision {
     /// Contradictory topology evidence for one key.
     Conflict,
     /// A store lock deadline elapsed.
-    Busy(wepld_contracts::StoreLockScope),
+    Busy(zain_contracts::StoreLockScope),
 }
 
 /// Resolve identity read-only. Never allocates or reserves.
@@ -577,7 +577,7 @@ fn resolve_identity_readonly(
 }
 
 // --------------------------------------------------------------------------
-// `wepld open`
+// `zain open`
 // --------------------------------------------------------------------------
 
 fn run_open(input: &str) -> CommandOutcome {
@@ -784,7 +784,7 @@ fn write_and_publish_generation(
 }
 
 // --------------------------------------------------------------------------
-// `wepld doctor`
+// `zain doctor`
 // --------------------------------------------------------------------------
 
 fn run_doctor() -> CommandOutcome {
@@ -854,7 +854,7 @@ fn doctor_identity(
 ) -> (
     IdentityObservation,
     Option<ProjectId>,
-    Option<wepld_contracts::GenerationId>,
+    Option<zain_contracts::GenerationId>,
 ) {
     if !resolved_available {
         return (IdentityObservation::Unavailable, None, None);
@@ -882,7 +882,7 @@ fn doctor_identity(
 fn doctor_evidence(
     store: &EvidenceStore,
     project_id: &ProjectId,
-    now: wepld_contracts::UnixMillis,
+    now: zain_contracts::UnixMillis,
 ) -> Option<EvidenceStoreObservation> {
     match store.read_published_generation(project_id) {
         Ok(published) => {
@@ -912,7 +912,7 @@ fn doctor_evidence(
 }
 
 // --------------------------------------------------------------------------
-// `wepld status`
+// `zain status`
 // --------------------------------------------------------------------------
 
 fn run_status() -> CommandOutcome {

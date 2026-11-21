@@ -1,7 +1,7 @@
 {
   "productName": "WePLD",
   "version": "0.0.0",
-  "identifier": "com.wepld.desktop",
+  "identifier": "com.zain.desktop",
   "build": {
     "frontendDist": "../ui"
   },
@@ -22,7 +22,7 @@
   "bundle": {
     "active": true,
     "externalBin": [
-      "binaries/wepld-core"
+      "binaries/zain-core"
     ]
   }
 }

@@ -228,7 +228,7 @@ bounded_token_type!(ProjectId, "project id", "p_", MAX_OPAQUE_ID_BYTES);
 bounded_token_type!(WorktreeId, "worktree id", "w_", MAX_OPAQUE_ID_BYTES);
 bounded_token_type!(RecordId, "record id", "r_", MAX_OPAQUE_ID_BYTES);
 bounded_token_type!(GenerationId, "generation id", "g_", MAX_OPAQUE_ID_BYTES);
-bounded_token_type!(ProducerId, "producer id", "wepld.", MAX_OPAQUE_ID_BYTES);
+bounded_token_type!(ProducerId, "producer id", "zain.", MAX_OPAQUE_ID_BYTES);
 bounded_token_type!(TemplateId, "template id", "tpl.", MAX_TEMPLATE_ID_BYTES);
 bounded_token_type!(FindingCode, "finding code", "D-", MAX_FINDING_CODE_BYTES);
 

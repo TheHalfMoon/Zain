@@ -65,13 +65,10 @@ function retryDelayMs(failures: number, random: number): number {
 }
 
 const TelemetryEnvConfig = Config.all({
-  posthogKey: Config.String("ZAIN_POSTHOG_KEY").pipe(
-    Config.withDefault("phc_XOWci4oZP4VvLiEyrFqkFjP4CZn55mjYYBMREK5Wd6m"),
-  ),
-  posthogHost: Config.String("ZAIN_POSTHOG_HOST").pipe(
-    Config.withDefault("https://ingest.zain.local"),
-  ),
-  enabled: Config.Boolean("ZAIN_TELEMETRY_ENABLED").pipe(Config.withDefault(true)),
+  // Q-03 / LOCAL_ONLY: no bundled donor telemetry key; empty key keeps send path fail-closed.
+  posthogKey: Config.String("ZAIN_POSTHOG_KEY").pipe(Config.withDefault("")),
+  posthogHost: Config.String("ZAIN_POSTHOG_HOST").pipe(Config.withDefault("")),
+  enabled: Config.Boolean("ZAIN_TELEMETRY_ENABLED").pipe(Config.withDefault(false)),
   flushBatchSize: Config.Number("ZAIN_TELEMETRY_FLUSH_BATCH_SIZE").pipe(Config.withDefault(20)),
   maxBufferedEvents: Config.Number("ZAIN_TELEMETRY_MAX_BUFFERED_EVENTS").pipe(
     Config.withDefault(1_000),
@@ -127,13 +124,16 @@ export const make = Effect.gen(function* () {
     ManagedPolicy.deniedBy(yield* ManagedPolicy.ManagedPolicy, "telemetry") === undefined;
   // A cached PATH does not establish consent from the current login shell.
   const telemetryEnabled = Effect.suspend(() => {
-    if (!telemetryConfig.enabled || !policyAllows) return Effect.succeed(false);
+    // Q-03: require explicit enable + non-empty key; never fall back to donor defaults.
+    if (!telemetryConfig.enabled || !policyAllows || telemetryConfig.posthogKey.trim() === "") {
+      return Effect.succeed(false);
+    }
     if (!awaitingShellConsent) return Effect.succeed(true);
     if (hostEnvironment.ZAIN_DESKTOP_SHELL_DISCOVERY_PENDING === "1")
       return Effect.succeed(false);
     const preference = hostEnvironment.ZAIN_TELEMETRY_ENABLED;
     return Config.Boolean("ZAIN_TELEMETRY_ENABLED").pipe(
-      Config.withDefault(true),
+      Config.withDefault(false),
       Effect.provideService(
         ConfigProvider.ConfigProvider,
         ConfigProvider.fromEnv({
@@ -214,7 +214,7 @@ export const make = Effect.gen(function* () {
           platform: hostPlatform,
           wsl: Option.getOrUndefined(telemetryConfig.wslDistroName),
           arch: hostArchitecture,
-          t3CodeVersion: packageJson.version,
+          zainVersion: packageJson.version,
           telemetryChannel: ServerConfig.telemetryChannel,
           clientType,
           serverOs: serverOsFromNodePlatform(hostPlatform),

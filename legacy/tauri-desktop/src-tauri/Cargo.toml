@@ -1,12 +1,12 @@
 [package]
-name = "wepld-desktop"
+name = "zain-desktop-legacy"
 version = "0.0.0"
 edition = "2024"
 publish = false
 
 [dependencies]
 tauri = { version = "=2.11.5", default-features = false, features = ["wry"] }
-wepld-contracts = { path = "../../../crates/contracts" }
+zain-contracts = { path = "../../../crates/contracts" }
 
 [build-dependencies]
 tauri-build = { version = "=2.6.3", default-features = false }

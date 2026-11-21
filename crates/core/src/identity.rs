@@ -18,7 +18,7 @@ use std::error::Error;
 use std::fmt;
 
 use sha2::{Digest as _, Sha256};
-use wepld_contracts::{
+use zain_contracts::{
     ContentDigest, ContractValueError, GenerationId, IdentityCandidateList,
     IdentityCatalogReservation, IdentityConflictKind, IdentityMatchStrength, IdentityRecordState,
     IdentityReservationState, IdentityResolution, MAX_IDENTITY_CANDIDATES, MachinePath,
@@ -36,10 +36,10 @@ pub const OPAQUE_ID_RANDOM_BYTES: usize = 16;
 pub const RESERVATION_KEY_VERSION: u16 = 1;
 
 /// Domain separation tag for the project match-facts digest.
-const MATCH_FACTS_DOMAIN: &[u8] = b"wepld.s2.match_facts.v1\n";
+const MATCH_FACTS_DOMAIN: &[u8] = b"zain.s2.match_facts.v1\n";
 
 /// Domain separation tag for the reassociation anchor digest.
-const ANCHOR_DOMAIN: &[u8] = b"wepld.s2.reassociation_anchor.v1\n";
+const ANCHOR_DOMAIN: &[u8] = b"zain.s2.reassociation_anchor.v1\n";
 
 /// Field separator used between digested contract components.
 const FIELD_SEPARATOR: &[u8] = b"\x1f";

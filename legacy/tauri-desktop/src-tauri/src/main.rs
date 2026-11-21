@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 use std::sync::Mutex;
-use wepld_contracts::CancellationOutcome;
-use wepld_contracts::Capability;
-use wepld_contracts::HealthStatus;
-use wepld_contracts::ResponseEnvelope;
-use wepld_desktop::CoreClient;
-use wepld_desktop::InboundEnvelope;
+use zain_contracts::CancellationOutcome;
+use zain_contracts::Capability;
+use zain_contracts::HealthStatus;
+use zain_contracts::ResponseEnvelope;
+use zain_desktop_legacy::CoreClient;
+use zain_desktop_legacy::InboundEnvelope;
 
 struct AppState {
     core: Mutex<Option<CoreClient>>,

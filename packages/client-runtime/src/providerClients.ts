@@ -8,7 +8,6 @@ import {
 import { acpRegistryClient } from "@thehalfmoon/provider-acp-registry/client";
 import { makeProviderClientRegistry } from "@thehalfmoon/provider-core/client";
 import { modelShortName } from "@thehalfmoon/provider-core/modelShortName";
-import { cursorClient } from "@thehalfmoon/provider-cursor/client";
 import { fxClient } from "@thehalfmoon/provider-fx/client";
 import { grokClient } from "@thehalfmoon/provider-grok/client";
 import { kiroClient } from "@thehalfmoon/provider-kiro/client";
@@ -31,7 +30,6 @@ export const providerClients = makeProviderClientRegistry([
     acpRegistryAgentIds: ["claude-acp"],
     settingsSchema: ClaudeSettings,
   },
-  cursorClient,
   grokClient,
   fxClient,
   openCodeClient,

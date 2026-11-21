@@ -58,3 +58,6 @@ D:/zain-build/
 dist/
 out/
 .turbo/
+
+target/
+

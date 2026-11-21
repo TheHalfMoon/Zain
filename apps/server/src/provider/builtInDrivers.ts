@@ -3,9 +3,7 @@ import {
   type AcpRegistryDriverEnv,
 } from "@thehalfmoon/provider-acp-registry/server";
 import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
-import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
-import { CursorDriver, type CursorDriverEnv } from "@thehalfmoon/provider-cursor/server";
 import { FxDriver, type FxDriverEnv } from "@thehalfmoon/provider-fx/server";
 import { GrokDriver, type GrokDriverEnv } from "@thehalfmoon/provider-grok/server";
 import { OpenCodeDriver, type OpenCodeDriverEnv } from "@thehalfmoon/provider-opencode/server";
@@ -17,12 +15,12 @@ import type {
 } from "@thehalfmoon/provider-core/server/driver";
 import { KiroDriver, type KiroDriverEnv } from "@thehalfmoon/provider-kiro/server";
 
+// Q-03 / Q-04: Claude Agent SDK and Cursor SDK are excluded from registration so they are not
+// pulled into the R0a packaged graph. User-provided Claude may return later via F-06 / F-20.
 export type BuiltInDriversEnv =
   | AcpRegistryDriverEnv
   | AntigravityDriverEnv
-  | ClaudeDriverEnv
   | CodexDriverEnv
-  | CursorDriverEnv
   | FxDriverEnv
   | GrokDriverEnv
   | KiroDriverEnv
@@ -32,8 +30,6 @@ export type BuiltInDriversEnv =
 
 export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
   CodexDriver,
-  ClaudeDriver,
-  CursorDriver,
   GrokDriver,
   FxDriver,
   OpenCodeDriver,
@@ -45,12 +41,10 @@ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv
 ];
 
 export type BuiltInUsageReadersEnv =
-  | ProviderUsageReaderEnv<typeof ClaudeDriver>
   | ProviderUsageReaderEnv<typeof CodexDriver>
   | ProviderUsageReaderEnv<typeof GrokDriver>
   | ProviderUsageReaderEnv<typeof OpenCodeDriver>
   | ProviderUsageReaderEnv<typeof AntigravityDriver>
-  | ProviderUsageReaderEnv<typeof CursorDriver>
   | ProviderUsageReaderEnv<typeof PiDriver>
   | ProviderUsageReaderEnv<typeof MuseDriver>;
 
@@ -58,12 +52,10 @@ export type BuiltInUsageReadersEnv =
 export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
   AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>
 > = [
-  ClaudeDriver,
   CodexDriver,
   GrokDriver,
   PiDriver,
   OpenCodeDriver,
   MuseDriver,
   AntigravityDriver,
-  CursorDriver,
 ];

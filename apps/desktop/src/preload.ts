@@ -6,11 +6,12 @@ import type {
   DesktopPreviewTabState,
   DesktopSnapShotEvent,
 } from "@thehalfmoon/contracts";
-import { exposeClerkBridge } from "@clerk/electron/preload";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 
 import * as IpcChannels from "./ipc/channels.ts";
 import { mergeLegacyLocalStorage } from "./legacyLocalStorageMerge.ts";
+
+// Q-03: Clerk preload bridge removed for LOCAL_ONLY Zain builds.
 
 const SNAP_SHOT_EVENT_TYPES = new Set([
   "requested",
@@ -28,8 +29,6 @@ function isSnapShotEvent(value: unknown): value is DesktopSnapShotEvent {
     (id === undefined || typeof id === "string")
   );
 }
-
-exposeClerkBridge({ passkeys: true });
 
 // Runs before any app script reads localStorage. See DesktopLegacyLocalStorage.
 try {

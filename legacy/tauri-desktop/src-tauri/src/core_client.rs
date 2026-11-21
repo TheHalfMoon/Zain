@@ -6,27 +6,27 @@ use std::sync::{Arc, mpsc};
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
 
-use wepld_contracts::CancelEnvelope;
-use wepld_contracts::CapabilitiesRequestPayload;
-use wepld_contracts::EventEnvelope;
-use wepld_contracts::FrameError;
-use wepld_contracts::HealthRequestPayload;
-use wepld_contracts::ObserveHealthRequestPayload;
-use wepld_contracts::Principal;
-use wepld_contracts::ProtocolEnvelope;
-use wepld_contracts::ProtocolErrorEnvelope;
-use wepld_contracts::ProtocolVersion;
-use wepld_contracts::RequestEnvelope;
-use wepld_contracts::RequestFields;
-use wepld_contracts::ResponseEnvelope;
-use wepld_contracts::VersionRequestPayload;
-use wepld_contracts::encode_frame;
-use wepld_contracts::read_frame;
+use zain_contracts::CancelEnvelope;
+use zain_contracts::CapabilitiesRequestPayload;
+use zain_contracts::EventEnvelope;
+use zain_contracts::FrameError;
+use zain_contracts::HealthRequestPayload;
+use zain_contracts::ObserveHealthRequestPayload;
+use zain_contracts::Principal;
+use zain_contracts::ProtocolEnvelope;
+use zain_contracts::ProtocolErrorEnvelope;
+use zain_contracts::ProtocolVersion;
+use zain_contracts::RequestEnvelope;
+use zain_contracts::RequestFields;
+use zain_contracts::ResponseEnvelope;
+use zain_contracts::VersionRequestPayload;
+use zain_contracts::encode_frame;
+use zain_contracts::read_frame;
 
 #[cfg(target_os = "windows")]
-const CORE_EXECUTABLE_FILENAME: &str = "wepld-core.exe";
+const CORE_EXECUTABLE_FILENAME: &str = "zain-core.exe";
 #[cfg(not(target_os = "windows"))]
-const CORE_EXECUTABLE_FILENAME: &str = "wepld-core";
+const CORE_EXECUTABLE_FILENAME: &str = "zain-core";
 
 const DIAGNOSTIC_CHANNEL_CAPACITY: usize = 16;
 const DIAGNOSTIC_READ_CHUNK_BYTES: usize = 4_096;
@@ -622,7 +622,7 @@ impl Drop for CoreClient {
         let core_pid = self.child.id();
         if let Err(error) = self.stop_child() {
             eprintln!(
-                "wepld Desktop Core cleanup failed: launch_id={} pid={} error={error:?} diagnostics_truncated={}",
+                "zain Desktop Core cleanup failed: launch_id={} pid={} error={error:?} diagnostics_truncated={}",
                 self.launch_id,
                 core_pid,
                 self.diagnostics_truncated()
@@ -634,11 +634,11 @@ impl Drop for CoreClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wepld_contracts::{HealthStatus, ResponseEnvelope};
+    use zain_contracts::{HealthStatus, ResponseEnvelope};
 
     fn health_response(
         inbound: InboundEnvelope,
-    ) -> wepld_contracts::ResponseFields<wepld_contracts::HealthResponsePayload> {
+    ) -> zain_contracts::ResponseFields<zain_contracts::HealthResponsePayload> {
         match inbound {
             InboundEnvelope::Response(ResponseEnvelope::Health(fields)) => fields,
             other => panic!("expected health response, got {other:?}"),

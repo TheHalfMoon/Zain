@@ -2,16 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
-use wepld_contracts::{
+use zain_contracts::{
     MachinePath, Observation, ObservationErrorClass, ProjectContractVersion, ProjectLocator,
     UnixMillis,
 };
 #[cfg(unix)]
-use wepld_core::identity::{
+use zain_core::identity::{
     ProjectMatchFacts, ReservationRecovery, allocate_project_id, build_reservation,
     recover_reservation,
 };
-use wepld_core::{
+use zain_core::{
     DataRootInputs, DataRootSource, MAX_PATH_COMPONENT_OBSERVATIONS, PathEntryKind,
     ProjectObservationError, ProjectRootBasis, classify_path_io_error, lexical_absolute_path,
     machine_path_from_path, observe_non_git_project_root, observe_path_metadata,
@@ -80,7 +80,7 @@ fn project_locator_preserves_input_lexical_and_resolved_layers() {
 #[test]
 fn project_locator_records_canonicalization_failure_instead_of_fabricating_resolution() {
     let base = manifest_dir();
-    let missing = Path::new("definitely-missing-wepld-s2-observation-fixture");
+    let missing = Path::new("definitely-missing-zain-s2-observation-fixture");
     let locator = observe_project_locator(missing, &base, UnixMillis::new(9))
         .expect("an unavailable resolved path is still a valid locator observation");
 
@@ -113,7 +113,7 @@ fn project_locator_clamps_parent_escape_and_types_invalid_paths_without_fabricat
     // (1) Far more `..` than `base` is deep. Lexical normalization collapses
     // every ParentDir, anchors the result at `/`, and leaves none behind.
     let escaping = Path::new(
-        "../../../../../../../../../../../../../../../../../../../../etc/wepld-s2-s001-absent-target",
+        "../../../../../../../../../../../../../../../../../../../../etc/zain-s2-s001-absent-target",
     );
     let lexical = lexical_absolute_path(escaping, &base)
         .expect("an over-deep parent escape must still normalize, not error");
@@ -128,7 +128,7 @@ fn project_locator_clamps_parent_escape_and_types_invalid_paths_without_fabricat
     // ending with the tail.
     assert_eq!(
         lexical,
-        Path::new("/etc/wepld-s2-s001-absent-target"),
+        Path::new("/etc/zain-s2-s001-absent-target"),
         "the escape must collapse to exactly the root-anchored target: {lexical:?}"
     );
 
@@ -154,7 +154,7 @@ fn project_locator_clamps_parent_escape_and_types_invalid_paths_without_fabricat
 
     // (3) A path with an interior NUL byte is a bounded, typed InvalidPath
     // observation -- never a panic, never a fabricated resolve.
-    let injected = Path::new(OsStr::from_bytes(b"/tmp/wepld-s2-s001\0injected"));
+    let injected = Path::new(OsStr::from_bytes(b"/tmp/zain-s2-s001\0injected"));
     let locator = observe_project_locator(injected, &base, UnixMillis::new(12))
         .expect("an invalid-byte path is still a valid locator observation");
     assert_eq!(
@@ -288,7 +288,7 @@ fn linux_data_root_prefers_absolute_xdg_state_home() {
     assert!(!root.ignored_relative_xdg_state_home);
     assert_eq!(
         root.path,
-        machine_path_from_path(&xdg.join("wepld")).unwrap()
+        machine_path_from_path(&xdg.join("zain")).unwrap()
     );
 }
 
@@ -308,7 +308,7 @@ fn linux_data_root_ignores_relative_xdg_and_uses_absolute_home_fallback() {
     assert!(root.ignored_relative_xdg_state_home);
     assert_eq!(
         root.path,
-        machine_path_from_path(&home.join(".local").join("state").join("wepld")).unwrap()
+        machine_path_from_path(&home.join(".local").join("state").join("zain")).unwrap()
     );
 }
 
@@ -403,7 +403,7 @@ fn scratch_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     root.push(format!(
-        "wepld-project-obs-{label}-{}-{n}",
+        "zain-project-obs-{label}-{}-{n}",
         std::process::id()
     ));
     std::fs::create_dir_all(&root).expect("scratch dir must be creatable");
@@ -453,7 +453,7 @@ fn broken_symlink_target_is_reported_not_fabricated() {
 
     let dir = scratch_dir("broken-symlink");
     let link = dir.join("dangling");
-    symlink(dir.join("does-not-exist-wepld-s2-fixture"), &link).expect("create dangling symlink");
+    symlink(dir.join("does-not-exist-zain-s2-fixture"), &link).expect("create dangling symlink");
 
     let locator = observe_project_locator(&link, &dir, UnixMillis::new(12))
         .expect("a broken symlink is still a valid locator observation");

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! S2-AUTH-015 command plane for `wepld open | doctor | status`.
+//! S2-AUTH-015 command plane for `zain open | doctor | status`.
 //!
 //! This module is pure: it parses an argument vector, and it renders one
 //! already-computed [`CommandOutcome`] into either a terminal-safe human string
@@ -14,7 +14,7 @@
 
 use std::fmt::Write as _;
 
-use wepld_contracts::{
+use zain_contracts::{
     DoctorCategory, DoctorFinding, DoctorReport, DoctorSeverity, EvidenceStatus, MachineActionHint,
     RemediationKind, RepositoryTrustState, SafeParameter, StoreAuthenticity,
 };
@@ -79,11 +79,11 @@ impl ExitClass {
 /// Which of the three commands was requested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
-    /// `wepld open <path>`
+    /// `zain open <path>`
     Open,
-    /// `wepld doctor`
+    /// `zain doctor`
     Doctor,
-    /// `wepld status`
+    /// `zain status`
     Status,
 }
 
@@ -509,8 +509,8 @@ fn safe_parameter_json(parameter: &SafeParameter, output: &mut String) {
         SafeParameter::LockScope { value } => {
             json_field_string(output, "kind", "lock_scope", true);
             let token = match value {
-                wepld_contracts::StoreLockScope::IdentityCatalog => "identity_catalog",
-                wepld_contracts::StoreLockScope::ProjectStore => "project_store",
+                zain_contracts::StoreLockScope::IdentityCatalog => "identity_catalog",
+                zain_contracts::StoreLockScope::ProjectStore => "project_store",
             };
             json_field_string(output, "value", token, false);
         }
@@ -717,7 +717,7 @@ pub fn render_human(outcome: &CommandOutcome) -> String {
             repository,
             evidence,
         } => {
-            push_line(&mut output, "wepld open");
+            push_line(&mut output, "zain open");
             push_line(
                 &mut output,
                 &format!(
@@ -746,7 +746,7 @@ pub fn render_human(outcome: &CommandOutcome) -> String {
             associated,
             evidence,
         } => {
-            push_line(&mut output, "wepld status");
+            push_line(&mut output, "zain status");
             if *associated {
                 push_line(
                     &mut output,
@@ -765,7 +765,7 @@ pub fn render_human(outcome: &CommandOutcome) -> String {
             );
         }
         CommandOutcome::Doctor { report } => {
-            push_line(&mut output, "wepld doctor");
+            push_line(&mut output, "zain doctor");
             push_line(
                 &mut output,
                 &format!("  project: {}", report.project_id.as_str()),
@@ -796,7 +796,7 @@ pub fn render_human(outcome: &CommandOutcome) -> String {
             class,
             reason,
         } => {
-            push_line(&mut output, &format!("wepld {}: error", command.token()));
+            push_line(&mut output, &format!("zain {}: error", command.token()));
             push_line(&mut output, &format!("  reason: {reason}"));
             push_line(&mut output, &format!("  exit: {}", class.token()));
         }

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-  "legacy/tauri-desktop/src-tauri",
+  # legacy/tauri-desktop retired from the active workspace for R0a (Electron shell); restored only if needed before F-18 delete.
   "crates/contracts",
   "crates/core",
 ]
