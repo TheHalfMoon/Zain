@@ -2714,6 +2714,13 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
   it.effect.each([
     { type: "terminal.cleanup" },
     { type: "provider-runtime.continue", sourceRunId: RunId.make("run:restart-replay") },
+    // GATE-REC-01 residual: in-flight checkpoint.capture must requeue after process loss
+    // (REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS includes checkpoint.capture).
+    {
+      type: "checkpoint.capture",
+      runId: RunId.make("run:foundation-reclaim-checkpoint"),
+      scopeId: CheckpointScopeId.make("scope:foundation-reclaim-checkpoint"),
+    },
   ] as const)(
     "retires live provider effects and requeues $type after process loss",
     (replayRequest) =>
@@ -2750,6 +2757,18 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         );
         assert.isTrue(Option.isSome(cancelled));
         if (Option.isSome(cancelled)) assert.equal(cancelled.value.status, "cancelled");
+
+        const pendingReplay = yield* outbox.get(
+          `effect:b-foundation-requeue-cleanup:${replayRequest.type}`,
+        );
+        assert.isTrue(Option.isSome(pendingReplay));
+        if (Option.isSome(pendingReplay)) {
+          assert.equal(pendingReplay.value.status, "pending");
+          assert.equal(
+            pendingReplay.value.lastError,
+            "Requeued after the previous server process ended.",
+          );
+        }
 
         const reclaimed = yield* outbox.claimNext({
           workerId: "recovery-worker",
