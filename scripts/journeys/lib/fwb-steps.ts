@@ -1000,3 +1000,90 @@ export async function selectDiffLatestTurn(page: Page) {
   await latest.click();
   await NodeTimersPromises.setTimeout(1_200);
 }
+
+/** True when Preview/Browser chrome or empty state is visible in the right panel. */
+export async function isPreviewSurfaceVisible(page: Page): Promise<boolean> {
+  const urlInput = page.locator("[data-preview-url-input]").first();
+  if (await urlInput.isVisible().catch(() => false)) return true;
+  const empty = page.getByText("No preview yet").first();
+  if (await empty.isVisible().catch(() => false)) return true;
+  const address = page.getByRole("textbox", { name: /Search or enter URL/i }).first();
+  if (await address.isVisible().catch(() => false)) return true;
+  const browserTab = page.getByRole("button", { name: /^Browser$/i }).first();
+  if (await browserTab.isVisible().catch(() => false)) return true;
+  return false;
+}
+
+/**
+ * Open the installed Preview / Browser surface (F-16 A9 smoke).
+ * Prefer right-panel "Browser" affordance; fall back to Ctrl+Shift+J (preview.toggle).
+ */
+export async function openPreviewPanel(page: Page): Promise<{ readonly via: string }> {
+  if (await isPreviewSurfaceVisible(page)) {
+    console.log("JOURNEY_PREVIEW_NOTE=already visible");
+    return { via: "already-open" };
+  }
+
+  const rightToggle = page.getByRole("button", { name: "Toggle right panel" });
+  if (await rightToggle.isVisible().catch(() => false)) {
+    if ((await rightToggle.getAttribute("aria-pressed")) !== "true") {
+      await rightToggle.click().catch(() => {});
+      await NodeTimersPromises.setTimeout(500);
+    }
+  }
+
+  // Empty right panel: "Open a surface" → Browser
+  const openSurface = page.getByRole("button", { name: "Open a surface" }).first();
+  if (await openSurface.isVisible().catch(() => false)) {
+    await openSurface.click().catch(() => {});
+    await NodeTimersPromises.setTimeout(400);
+  }
+  const browserAction = page
+    .getByRole("menuitem", { name: /^Browser$/i })
+    .or(page.getByRole("button", { name: /^Browser$/i }))
+    .or(page.getByText(/^Browser$/i))
+    .first();
+  if (await browserAction.isVisible().catch(() => false)) {
+    await browserAction.click();
+    await NodeTimersPromises.setTimeout(800);
+    if (await isPreviewSurfaceVisible(page)) {
+      console.log("JOURNEY_PREVIEW_NOTE=opened via Open a surface → Browser");
+      return { via: "open-surface-browser" };
+    }
+  }
+
+  // Tabs already present: "Add panel surface" → Browser
+  const addSurface = page.getByRole("button", { name: "Add panel surface" }).first();
+  if (await addSurface.isVisible().catch(() => false)) {
+    await addSurface.click().catch(() => {});
+    await NodeTimersPromises.setTimeout(400);
+    const addBrowser = page
+      .getByRole("menuitem", { name: /^Browser$/i })
+      .or(page.getByRole("button", { name: /^Browser$/i }))
+      .first();
+    if (await addBrowser.isVisible().catch(() => false)) {
+      await addBrowser.click();
+      await NodeTimersPromises.setTimeout(800);
+      if (await isPreviewSurfaceVisible(page)) {
+        console.log("JOURNEY_PREVIEW_NOTE=opened via Add panel surface → Browser");
+        return { via: "add-surface-browser" };
+      }
+    }
+  }
+
+  // Default keybinding: preview.toggle = mod+shift+j
+  await page
+    .locator("body")
+    .click({ position: { x: 8, y: 8 } })
+    .catch(() => {});
+  await page.keyboard.press("Control+Shift+J");
+  await NodeTimersPromises.setTimeout(1_200);
+  if (await isPreviewSurfaceVisible(page)) {
+    console.log("JOURNEY_PREVIEW_NOTE=opened via Ctrl+Shift+J (preview.toggle)");
+    return { via: "shortcut-preview-toggle" };
+  }
+
+  throw new Error(
+    "Preview/Browser surface not reachable: Open a surface / Add panel surface / Ctrl+Shift+J all failed",
+  );
+}
