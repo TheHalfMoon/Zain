@@ -1,7 +1,7 @@
 # Z-14 — Hardware-specific performance baseline (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (Zain core metrics n=5; T3 blocked; some extras partial/fail)
+STATUS = **IN_PROGRESS** (Zain core n=5 + diff_render n=5; T3 blocked; 50k fixture still missing; terminal/agent n=1)
 
 ## Harness
 
@@ -43,16 +43,16 @@ node --experimental-strip-types --experimental-sqlite scripts/perf/z14-perf-base
 
 ## Zain results (installed build)
 
-| Metric                 |   n |                Median |                   p95 | Notes                                                                                   |
-| ---------------------- | --: | --------------------: | --------------------: | --------------------------------------------------------------------------------------- |
-| cold_start_ms          |   5 |                 11485 |                 14528 | Interactive = seeded thread item visible                                                |
-| warm_start_ms          |   5 |                 11398 |                 11519 | Relaunch within 60 s of prior close                                                     |
-| idle_rss_bytes         |   5 | 791334912 (~754.7 MB) | 793378816 (~756.6 MB) | Sum of `Zain` process WorkingSet64 after 60 s settle                                    |
-| large_repo_open_ms     |   5 |                 11485 |                 14528 | Same as cold open on **10k** synthetic workspace (`SCALED_FIXTURE`)                     |
-| terminal_open_ms       |   1 |                   179 |                   179 | Toggle drawer → terminal canvas; expand later                                           |
-| git_status_refresh_ms  |   1 |                73.028 |                73.028 | Host `git status --porcelain` only (`HOST_GIT_ONLY`)                                    |
-| diff_render_ms         |   1 |                   185 |                   185 | **OK** (Increment 2 probe) — Uncommitted scope + Refresh; 5k-line dirty file; see below |
-| agent_turn_overhead_ms |   1 |                 12737 |                 12737 | Replay (dev) local stream; excludes remote model time                                   |
+| Metric                 |   n |                Median |                   p95 | Notes                                                                                                |
+| ---------------------- | --: | --------------------: | --------------------: | ---------------------------------------------------------------------------------------------------- |
+| cold_start_ms          |   5 |                 11485 |                 14528 | Interactive = seeded thread item visible                                                             |
+| warm_start_ms          |   5 |                 11398 |                 11519 | Relaunch within 60 s of prior close                                                                  |
+| idle_rss_bytes         |   5 | 791334912 (~754.7 MB) | 793378816 (~756.6 MB) | Sum of `Zain` process WorkingSet64 after 60 s settle                                                 |
+| large_repo_open_ms     |   5 |                 11485 |                 14528 | Same as cold open on **10k** synthetic workspace (`SCALED_FIXTURE`)                                  |
+| terminal_open_ms       |   1 |                   179 |                   179 | Toggle drawer → terminal canvas; expand later                                                        |
+| git_status_refresh_ms  |   1 |                73.028 |                73.028 | Host `git status --porcelain` only (`HOST_GIT_ONLY`)                                                 |
+| diff_render_ms         |   5 |                   424 |                   433 | **OK** — Uncommitted + Refresh; 5k-line dirty on **10k** fixture; raw 424/427/248/433/281; see below |
+| agent_turn_overhead_ms |   1 |                 12737 |                 12737 | Replay (dev) local stream; excludes remote model time                                                |
 
 ### Raw cold / warm / idle (for audit)
 
@@ -67,7 +67,7 @@ Idle RSS bytes: 792825856, 436649984, 776208384, 793378816, 791334912
 1. **T3 upstream comparison** — blocked pending founder download approval.
 2. **50k-file fixture** — deferred; 10k synthetic used and labeled `SCALED_FIXTURE`.
 3. **5 min idle** — used 60 s settle; re-run with `--idle-settle-ms 300000` when the machine is quieter.
-4. **Diff render** — Increment 2 probe **PASS** (`185 ms`, n=1): open seeded thread → Diff → Uncommitted → Refresh → `DIFF_FIXTURE.txt` visible. Measures time-to-filename in Uncommitted file list (not full 5k-line patch paint). CSV `D:\zain-build\perf\z14-baseline-2026-11-21T12-59-06-907Z.csv`. Harness: `--diff-probe`, `openSeededThread` in `launchTimed`. Expand to n=5 on 10k fixture next.
+4. **Diff render** — Uncommitted probe **PASS** (n=5): median **424 ms**, p95 **433 ms** (raw 424, 427, 248, 433, 281). Path: open seeded thread → Diff → Uncommitted → Refresh → `DIFF_FIXTURE.txt` visible. Measures time-to-filename in Uncommitted file list (not full 5k-line patch paint). Fixture **10k** files (`SCALED` vs 50k). CSV `D:\zain-build\perf\z14-baseline-2026-11-21T13-29-56-396Z.csv`; summary `…T13-29-56-396Z.csv`. Harness: `--diff-probe --iterations 5 --file-count 10000 --diff-lines 5000`. Prior n=1 probe was 185 ms (`…T12-59-06-907Z`).
 5. **Terminal / agent-turn** — n=1 under RAM budget; not yet 5-run median/p95.
 6. **File cache flush** — not performed (no admin helper).
 7. **Background contention** — T3 Code + browsers + Defender active; numbers are still useful but not a clean isolated-account baseline.
@@ -76,10 +76,20 @@ Idle RSS bytes: 792825856, 436649984, 776208384, 793378816, 791334912
 
 Provisional absolute/ratio **thresholds** unchanged until T3 lands. Zain measured median/p95 written into §2 for GATE-PERF-01..05 where sampled.
 
+## Diff-probe command (n=5)
+
+```powershell
+. D:\Zain-Dev\docs\zain-master-plan\work\z08_build_shell.ps1
+cd D:\Zain-Dev
+node --experimental-strip-types --experimental-sqlite scripts/perf/z14-perf-baseline.ts `
+  --executable D:\zain-build\smoke-install\Zain.exe `
+  --out-dir D:\zain-build\perf `
+  --diff-probe --iterations 5 --file-count 10000 --diff-lines 5000
+```
+
 ## Next increments
 
 - Founder: approve upstream T3 pin download → re-run harness with `--product` path for T3 (same account).
 - Grow fixture to 50k or pin a public large repo commit.
-- Expand diff-render to n=5 on the 10k fixture (Uncommitted path proven).
 - Expand terminal + agent-turn to n=5.
 - Optional: 5 min idle settle on a quieter session.

@@ -75,19 +75,16 @@ const { values } = NodeUtil.parseArgs({
 const executable = values.executable ?? DEFAULT_INSTALLED_EXE;
 const outDir = NodePath.resolve(values["out-dir"] ?? DEFAULT_OUT_DIR);
 const diffProbe = values["diff-probe"] === true;
-const iterations = diffProbe ? 1 : Math.max(1, Number.parseInt(values.iterations ?? "5", 10) || 5);
+// --diff-probe uses --iterations for n (diff-only launches); defaults stay 5.
+const iterations = Math.max(1, Number.parseInt(values.iterations ?? "5", 10) || 5);
 const idleSettleMs = diffProbe
   ? 2_000
   : Math.max(5_000, Number.parseInt(values["idle-settle-ms"] ?? "60000", 10) || 60_000);
 const targetFileCount = Math.max(
   100,
-  Number.parseInt(values["file-count"] ?? (diffProbe ? "200" : "10000"), 10) ||
-    (diffProbe ? 200 : 10_000),
+  Number.parseInt(values["file-count"] ?? "10000", 10) || 10_000,
 );
-const diffLines = Math.max(
-  100,
-  Number.parseInt(values["diff-lines"] ?? (diffProbe ? "5000" : "5000"), 10) || 5_000,
-);
+const diffLines = Math.max(100, Number.parseInt(values["diff-lines"] ?? "5000", 10) || 5_000);
 const coreOnly = values["core-only"] === true;
 const skipUiExtras = diffProbe ? false : values["skip-ui-extras"] === true || coreOnly;
 
@@ -627,63 +624,113 @@ async function main() {
   const artifactsRoot = NodePath.join(outDir, `artifacts-${runId}`);
   NodeFS.mkdirSync(artifactsRoot, { recursive: true });
 
-  for (let i = 1; i <= iterations; i++) {
-    console.log(`\nZ14_ITER ${i}/${iterations} core`);
-    killZainProcesses();
-    await NodeTimersPromises.setTimeout(1_500);
+  // Lean path: only Uncommitted diff_render, n from --iterations; kill Zain between runs.
+  if (diffProbe) {
+    for (let i = 1; i <= iterations; i++) {
+      console.log(`\nZ14_ITER ${i}/${iterations} diff-probe`);
+      killZainProcesses();
+      await NodeTimersPromises.setTimeout(1_500);
 
-    const freeBeforeCold = freeRamMb();
-    let app: ElectronApplication | undefined;
-    let home: string | undefined;
-    try {
-      const launched = await launchTimed({
-        workspace: fixture.workspace,
-        artifactsDir: NodePath.join(artifactsRoot, `cold-${i}`),
-        providerMode: "none",
-      });
-      app = launched.app;
-      home = launched.home;
-      pushRow({
-        product: PRODUCT,
-        metric: "cold_start_ms",
-        run_index: i,
-        value: Math.round(launched.startMs),
-        unit: "ms",
-        free_ram_before_mb: freeBeforeCold,
-        status: "OK",
-        notes: `${fixture.note}; interactive=thread_item`,
-      });
+      let app: ElectronApplication | undefined;
+      let home: string | undefined;
+      const freeBefore = freeRamMb();
+      try {
+        const launched = await launchTimed({
+          workspace: fixture.workspace,
+          artifactsDir: NodePath.join(artifactsRoot, `diff-probe-${i}`),
+          providerMode: "none",
+        });
+        app = launched.app;
+        home = launched.home;
+        console.log(`Z14_DIFF_PROBE_SETTLE_MS=${idleSettleMs}`);
+        await NodeTimersPromises.setTimeout(idleSettleMs);
+        const dirty = prepareDiffFixture(fixture.workspace, diffLines);
+        const diffMs = await measureDiffRender(launched.page, dirty);
+        const value = Math.round(diffMs);
+        pushRow({
+          product: PRODUCT,
+          metric: "diff_render_ms",
+          run_index: i,
+          value,
+          unit: "ms",
+          free_ram_before_mb: freeBefore,
+          status: diffLines >= 5_000 ? "OK" : "SCALED_FIXTURE",
+          notes: `dirty=${dirty}; lines=${diffLines}; scope=Uncommitted; refresh=clicked; mode=diff-probe; files=${fixture.fileCount}; ${fixture.note}`,
+        });
+        console.log(`Z14_DIFF_RENDER_MS iter=${i} value=${value}`);
+      } catch (error) {
+        pushRow({
+          product: PRODUCT,
+          metric: "diff_render_ms",
+          run_index: i,
+          value: "",
+          unit: "ms",
+          free_ram_before_mb: freeBefore,
+          status: "FAIL",
+          notes: String(error instanceof Error ? error.message : error),
+        });
+        console.error(error);
+      } finally {
+        await safeClose(app, home);
+      }
+      flushCsv();
+    }
+  } else {
+    for (let i = 1; i <= iterations; i++) {
+      console.log(`\nZ14_ITER ${i}/${iterations} core`);
+      killZainProcesses();
+      await NodeTimersPromises.setTimeout(1_500);
 
-      // Large-repo open is the same cold open when workspace is the synthetic fixture.
-      pushRow({
-        product: PRODUCT,
-        metric: "large_repo_open_ms",
-        run_index: i,
-        value: Math.round(launched.startMs),
-        unit: "ms",
-        free_ram_before_mb: freeBeforeCold,
-        status: fixture.fileCount >= 50_000 ? "OK" : "SCALED_FIXTURE",
-        notes: `same_as_cold_start_with_workspace; ${fixture.note}`,
-      });
+      const freeBeforeCold = freeRamMb();
+      let app: ElectronApplication | undefined;
+      let home: string | undefined;
+      try {
+        const launched = await launchTimed({
+          workspace: fixture.workspace,
+          artifactsDir: NodePath.join(artifactsRoot, `cold-${i}`),
+          providerMode: "none",
+        });
+        app = launched.app;
+        home = launched.home;
+        pushRow({
+          product: PRODUCT,
+          metric: "cold_start_ms",
+          run_index: i,
+          value: Math.round(launched.startMs),
+          unit: "ms",
+          free_ram_before_mb: freeBeforeCold,
+          status: "OK",
+          notes: `${fixture.note}; interactive=thread_item`,
+        });
 
-      console.log(`Z14_IDLE_SETTLE_MS=${idleSettleMs}`);
-      await NodeTimersPromises.setTimeout(idleSettleMs);
-      const rss = sumZainRssBytes();
-      pushRow({
-        product: PRODUCT,
-        metric: "idle_rss_bytes",
-        run_index: i,
-        value: rss.bytes,
-        unit: "bytes",
-        free_ram_before_mb: freeRamMb(),
-        status: rss.bytes > 0 ? "OK" : "WARN_NO_PROCESS",
-        notes: `settle_ms=${idleSettleMs}; pids=${rss.pids.join("|")}; names=${rss.names.join("|")}; GATE wants 5min idle — this run uses configured settle`,
-      });
+        // Large-repo open is the same cold open when workspace is the synthetic fixture.
+        pushRow({
+          product: PRODUCT,
+          metric: "large_repo_open_ms",
+          run_index: i,
+          value: Math.round(launched.startMs),
+          unit: "ms",
+          free_ram_before_mb: freeBeforeCold,
+          status: fixture.fileCount >= 50_000 ? "OK" : "SCALED_FIXTURE",
+          notes: `same_as_cold_start_with_workspace; ${fixture.note}`,
+        });
 
-      if (!skipUiExtras && i === 1) {
-        // One-shot UI extras on first iteration to limit RAM pressure.
-        // --diff-probe skips terminal/git and only measures Uncommitted diff render.
-        if (!diffProbe) {
+        console.log(`Z14_IDLE_SETTLE_MS=${idleSettleMs}`);
+        await NodeTimersPromises.setTimeout(idleSettleMs);
+        const rss = sumZainRssBytes();
+        pushRow({
+          product: PRODUCT,
+          metric: "idle_rss_bytes",
+          run_index: i,
+          value: rss.bytes,
+          unit: "bytes",
+          free_ram_before_mb: freeRamMb(),
+          status: rss.bytes > 0 ? "OK" : "WARN_NO_PROCESS",
+          notes: `settle_ms=${idleSettleMs}; pids=${rss.pids.join("|")}; names=${rss.names.join("|")}; GATE wants 5min idle — this run uses configured settle`,
+        });
+
+        if (!skipUiExtras && i === 1) {
+          // One-shot UI extras on first iteration to limit RAM pressure.
           try {
             const termMs = await measureTerminalOpen(launched.page);
             pushRow({
@@ -734,51 +781,49 @@ async function main() {
               notes: String(error instanceof Error ? error.message : error),
             });
           }
-        }
 
-        try {
-          const dirty = prepareDiffFixture(fixture.workspace, diffLines);
-          const diffMs = await measureDiffRender(launched.page, dirty);
-          pushRow({
-            product: PRODUCT,
-            metric: "diff_render_ms",
-            run_index: 1,
-            value: Math.round(diffMs),
-            unit: "ms",
-            free_ram_before_mb: freeRamMb(),
-            status: diffLines >= 5_000 ? "OK" : "SCALED_FIXTURE",
-            notes: `dirty=${dirty}; lines=${diffLines}; scope=Uncommitted; refresh=clicked${diffProbe ? "; mode=diff-probe" : ""}`,
-          });
-        } catch (error) {
-          pushRow({
-            product: PRODUCT,
-            metric: "diff_render_ms",
-            run_index: 1,
-            value: "",
-            unit: "ms",
-            free_ram_before_mb: freeRamMb(),
-            status: "FAIL",
-            notes: String(error instanceof Error ? error.message : error),
-          });
+          try {
+            const dirty = prepareDiffFixture(fixture.workspace, diffLines);
+            const diffMs = await measureDiffRender(launched.page, dirty);
+            pushRow({
+              product: PRODUCT,
+              metric: "diff_render_ms",
+              run_index: 1,
+              value: Math.round(diffMs),
+              unit: "ms",
+              free_ram_before_mb: freeRamMb(),
+              status: diffLines >= 5_000 ? "OK" : "SCALED_FIXTURE",
+              notes: `dirty=${dirty}; lines=${diffLines}; scope=Uncommitted; refresh=clicked`,
+            });
+          } catch (error) {
+            pushRow({
+              product: PRODUCT,
+              metric: "diff_render_ms",
+              run_index: 1,
+              value: "",
+              unit: "ms",
+              free_ram_before_mb: freeRamMb(),
+              status: "FAIL",
+              notes: String(error instanceof Error ? error.message : error),
+            });
+          }
         }
+      } catch (error) {
+        pushRow({
+          product: PRODUCT,
+          metric: "cold_start_ms",
+          run_index: i,
+          value: "",
+          unit: "ms",
+          free_ram_before_mb: freeBeforeCold,
+          status: "FAIL",
+          notes: String(error instanceof Error ? error.message : error),
+        });
+        console.error(error);
+      } finally {
+        await safeClose(app, home);
       }
-    } catch (error) {
-      pushRow({
-        product: PRODUCT,
-        metric: "cold_start_ms",
-        run_index: i,
-        value: "",
-        unit: "ms",
-        free_ram_before_mb: freeBeforeCold,
-        status: "FAIL",
-        notes: String(error instanceof Error ? error.message : error),
-      });
-      console.error(error);
-    } finally {
-      await safeClose(app, home);
-    }
 
-    if (!diffProbe) {
       // Warm start within 60 s of close.
       const freeBeforeWarm = freeRamMb();
       let warmApp: ElectronApplication | undefined;
@@ -816,10 +861,10 @@ async function main() {
       } finally {
         await safeClose(warmApp, warmHome);
       }
-    }
 
-    // Persist CSV after each iteration so a mid-run abort still leaves evidence.
-    flushCsv();
+      // Persist CSV after each iteration so a mid-run abort still leaves evidence.
+      flushCsv();
+    }
   }
 
   // Optional agent-turn overhead (replay) — one run, separate launch to avoid compounding RSS.
