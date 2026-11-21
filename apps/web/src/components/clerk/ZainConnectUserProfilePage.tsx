@@ -15,7 +15,11 @@ import {
 } from "../../cloud/managedRelayState";
 import { relayEnvironmentDiscovery } from "../../state/relay";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { T3CHAT_SUBSCRIPTION_URL, TunnelUsageMeter, tunnelUpgradeCopy } from "../cloud/TunnelUsage";
+import {
+  ZAIN_CHAT_SUBSCRIPTION_URL,
+  TunnelUsageMeter,
+  tunnelUpgradeCopy,
+} from "../cloud/TunnelUsage";
 import { Button, InlineButton } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
@@ -116,19 +120,19 @@ function T3ConnectEnvironmentRow(props: {
 
 function T3ConnectTunnelUsage() {
   const usage = useManagedTunnelUsage();
-  const t3Chat = useZainChatLink();
+  const zainChat = useZainChatLink();
   if (usage.used === null || usage.limit === null) return null;
   return (
     <div className="border-t py-4">
       <TunnelUsageMeter used={usage.used} limit={usage.limit} />
       {usage.upgrade ? (
         <p className="mt-2 text-xs leading-4.5 text-muted-foreground">
-          {usage.upgrade === "link" && t3Chat.linkUrl ? (
+          {usage.upgrade === "link" && zainChat.linkUrl ? (
             <>
               Confirm on{" "}
               <a
                 className="underline"
-                href={t3Chat.linkUrl}
+                href={zainChat.linkUrl}
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -140,13 +144,16 @@ function T3ConnectTunnelUsage() {
             <>
               {tunnelUpgradeCopy(usage.upgrade)}{" "}
               {usage.upgrade === "link" ? (
-                <InlineButton disabled={t3Chat.pending !== null} onClick={() => void t3Chat.link()}>
-                  {t3Chat.pending === "link" ? "Opening…" : "Link Zain Chat"}
+                <InlineButton
+                  disabled={zainChat.pending !== null}
+                  onClick={() => void zainChat.link()}
+                >
+                  {zainChat.pending === "link" ? "Opening…" : "Link Zain Chat"}
                 </InlineButton>
               ) : (
                 <a
                   className="underline"
-                  href={T3CHAT_SUBSCRIPTION_URL}
+                  href={ZAIN_CHAT_SUBSCRIPTION_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                 >

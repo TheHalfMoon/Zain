@@ -508,7 +508,7 @@ function T3ConnectTunnelUsage({ tunnelLimit }: { readonly tunnelLimit: number | 
           {showLimitAlert ? (
             <TunnelLimitAlert
               upgrade={usage.upgrade}
-              onLinkT3Chat={openAccountPage ? () => openAccountPage("zain-chat") : null}
+              onLinkZainChat={openAccountPage ? () => openAccountPage("zain-chat") : null}
               onManageTunnels={openAccountPage ? () => openAccountPage("zain-connect") : null}
             />
           ) : null}

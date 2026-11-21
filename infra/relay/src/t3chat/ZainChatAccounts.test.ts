@@ -9,7 +9,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as RelayConfiguration from "../Config.ts";
-import * as T3ChatAccounts from "./T3ChatAccounts.ts";
+import * as ZainChatAccounts from "./ZainChatAccounts.ts";
 
 const clerk = vi.hoisted(() => ({
   getUser: async (): Promise<unknown> => ({ primaryEmailAddress: { emailAddress: "a@b.co" } }),
@@ -21,7 +21,7 @@ vi.mock("@clerk/backend", () => ({
 const SECRET = "shared-link-secret";
 
 const relaySettings = (
-  t3Chat: RelayConfiguration.T3ChatSettings | null,
+  zainChat: RelayConfiguration.ZainChatSettings | null,
 ): RelayConfiguration.RelayConfiguration["Service"] => ({
   relayIssuer: "https://relay.example.test",
   apns: null,
@@ -33,10 +33,10 @@ const relaySettings = (
   cloudMintPublicKey: "cloud-mint-public-key",
   managedEndpointBaseDomain: undefined,
   managedEndpointNamespace: undefined,
-  ...(t3Chat ? { t3Chat } : {}),
+  ...(zainChat ? { zainChat } : {}),
 });
 
-const fakeT3Chat = (body: unknown, status = 200) => {
+const fakeZainChat = (body: unknown, status = 200) => {
   const requests: Array<{ url: string; authorization: string | undefined; body: unknown }> = [];
   const client = HttpClient.make((request) =>
     Effect.gen(function* () {
@@ -62,27 +62,27 @@ const fakeT3Chat = (body: unknown, status = 200) => {
 
 const provide = (
   client: HttpClient.HttpClient,
-  t3Chat: RelayConfiguration.T3ChatSettings | null = {
+  zainChat: RelayConfiguration.ZainChatSettings | null = {
     baseUrl: "https://chat.example.test",
     linkSecret: Redacted.make(SECRET),
   },
 ) =>
   Effect.provide(
-    T3ChatAccounts.layer.pipe(
-      Layer.provide(RelayConfiguration.layer(relaySettings(t3Chat))),
+    ZainChatAccounts.layer.pipe(
+      Layer.provide(RelayConfiguration.layer(relaySettings(zainChat))),
       Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
     ),
   );
 
-describe("T3ChatAccounts", () => {
-  it.effect("signs link tokens in the format T3 Chat verifies", () =>
+describe("ZainChatAccounts", () => {
+  it.effect("signs link tokens in the format Zain Chat verifies", () =>
     Effect.gen(function* () {
-      const accounts = yield* T3ChatAccounts.T3ChatAccounts;
+      const accounts = yield* ZainChatAccounts.ZainChatAccounts;
       const url = new URL(yield* accounts.createLinkUrl({ userId: "user_1" }));
       expect(`${url.origin}${url.pathname}`).toBe("https://chat.example.test/link/zain");
 
       const [payload = "", signature = ""] = (url.searchParams.get("token") ?? "").split(".");
-      // Verify with Web Crypto, as T3 Chat does, rather than the signing library.
+      // Verify with Web Crypto, as Zain Chat does, rather than the signing library.
       const verified = yield* Effect.promise(async () => {
         const encoder = new TextEncoder();
         const key = await crypto.subtle.importKey(
@@ -106,34 +106,36 @@ describe("T3ChatAccounts", () => {
         email: "a@b.co",
         exp: 600,
       });
-    }).pipe(provide(fakeT3Chat({}).client)),
+    }).pipe(provide(fakeZainChat({}).client)),
   );
 
-  it.effect("asks T3 Chat for the link with the shared secret", () => {
-    const t3Chat = fakeT3Chat({ link: { email: "theo@t3.chat", plan: "premier", linkedAt: 1 } });
+  it.effect("asks Zain Chat for the link with the shared secret", () => {
+    const zainChat = fakeZainChat({
+      link: { email: "theo@t3.chat", plan: "premier", linkedAt: 1 },
+    });
     return Effect.gen(function* () {
-      const accounts = yield* T3ChatAccounts.T3ChatAccounts;
+      const accounts = yield* ZainChatAccounts.ZainChatAccounts;
       const link = yield* accounts.getLink({ userId: "user_1" });
       expect(link).toEqual({ email: "theo@t3.chat", plan: "premier" });
-      expect(t3Chat.requests).toEqual([
+      expect(zainChat.requests).toEqual([
         {
           url: "https://chat.example.test/api/zain/link",
           authorization: `Bearer ${SECRET}`,
           body: { clerkUserId: "user_1" },
         },
       ]);
-    }).pipe(provide(t3Chat.client));
+    }).pipe(provide(zainChat.client));
   });
 
-  it.effect("fails instead of guessing when T3 Chat errors", () =>
+  it.effect("fails instead of guessing when Zain Chat errors", () =>
     Effect.gen(function* () {
-      const accounts = yield* T3ChatAccounts.T3ChatAccounts;
+      const accounts = yield* ZainChatAccounts.ZainChatAccounts;
       const error = yield* Effect.flip(accounts.getLink({ userId: "user_1" }));
-      expect(error._tag).toBe("T3ChatRequestFailed");
-    }).pipe(provide(fakeT3Chat({ error: "nope" }, 401).client)),
+      expect(error._tag).toBe("ZainChatRequestFailed");
+    }).pipe(provide(fakeZainChat({ error: "nope" }, 401).client)),
   );
 
-  it.effect("times out when T3 Chat stalls while sending the body", () => {
+  it.effect("times out when Zain Chat stalls while sending the body", () => {
     const client = HttpClient.make((request) =>
       Effect.succeed(
         HttpClientResponse.fromWeb(
@@ -143,11 +145,11 @@ describe("T3ChatAccounts", () => {
       ),
     );
     return Effect.gen(function* () {
-      const accounts = yield* T3ChatAccounts.T3ChatAccounts;
+      const accounts = yield* ZainChatAccounts.ZainChatAccounts;
       const fiber = yield* Effect.forkChild(Effect.flip(accounts.getLink({ userId: "user_1" })));
       yield* TestClock.adjust("5 seconds");
       const error = yield* Fiber.join(fiber);
-      expect(error._tag).toBe("T3ChatRequestFailed");
+      expect(error._tag).toBe("ZainChatRequestFailed");
     }).pipe(provide(client));
   });
 
@@ -155,22 +157,22 @@ describe("T3ChatAccounts", () => {
     Effect.gen(function* () {
       const getUser = clerk.getUser;
       clerk.getUser = () => new Promise(() => {});
-      const accounts = yield* T3ChatAccounts.T3ChatAccounts;
+      const accounts = yield* ZainChatAccounts.ZainChatAccounts;
       const fiber = yield* Effect.forkChild(Effect.flip(accounts.createLinkUrl({ userId: "u" })));
       yield* TestClock.adjust("5 seconds");
       const error = yield* Fiber.join(fiber).pipe(
         Effect.ensuring(Effect.sync(() => (clerk.getUser = getUser))),
       );
       expect(error._tag).toBe("ClerkUserLookupFailed");
-    }).pipe(provide(fakeT3Chat({}).client)),
+    }).pipe(provide(fakeZainChat({}).client)),
   );
 
   it.effect("reports itself unavailable without a shared secret", () =>
     Effect.gen(function* () {
-      const accounts = yield* T3ChatAccounts.T3ChatAccounts;
+      const accounts = yield* ZainChatAccounts.ZainChatAccounts;
       expect(accounts.available).toBe(false);
       const error = yield* Effect.flip(accounts.getLink({ userId: "user_1" }));
-      expect(error._tag).toBe("T3ChatNotConfigured");
-    }).pipe(provide(fakeT3Chat({}).client, null)),
+      expect(error._tag).toBe("ZainChatNotConfigured");
+    }).pipe(provide(fakeZainChat({}).client, null)),
   );
 });

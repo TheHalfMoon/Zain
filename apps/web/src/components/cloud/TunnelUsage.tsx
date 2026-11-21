@@ -1,4 +1,4 @@
-import { T3CHAT_PLAN_TUNNEL_LIMITS } from "@thehalfmoon/contracts/relay";
+import { ZAIN_CHAT_PLAN_TUNNEL_LIMITS } from "@thehalfmoon/contracts/relay";
 import { TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -10,10 +10,11 @@ import { Button } from "../ui/button";
 // Above this, one slot per tunnel is too thin to read, so the bar fills instead.
 const MAX_SEGMENTS = 10;
 
-export const T3CHAT_SUBSCRIPTION_URL = "https://t3.chat/settings/subscription";
+// External subscription UI still hosted at t3.chat; keep the URL for interoperability.
+export const ZAIN_CHAT_SUBSCRIPTION_URL = "https://t3.chat/settings/subscription";
 
 export function tunnelUpgradeCopy(upgrade: Exclude<ManagedTunnelUpgrade, null>): string {
-  const { pro, premier } = T3CHAT_PLAN_TUNNEL_LIMITS;
+  const { pro, premier } = ZAIN_CHAT_PLAN_TUNNEL_LIMITS;
   switch (upgrade) {
     case "link":
       return `Link Zain Chat Pro for up to ${pro} tunnels, or Premier for up to ${premier}.`;
@@ -77,22 +78,22 @@ export function TunnelUsageMeter({
 /** Shown when the relay refuses a new tunnel because the account is at its cap. */
 export function TunnelLimitAlert({
   upgrade,
-  onLinkT3Chat,
+  onLinkZainChat,
   onManageTunnels,
 }: {
   readonly upgrade: ManagedTunnelUpgrade;
-  readonly onLinkT3Chat: (() => void) | null;
+  readonly onLinkZainChat: (() => void) | null;
   readonly onManageTunnels: (() => void) | null;
 }) {
   const action =
-    upgrade === "link" && onLinkT3Chat ? (
-      <Button size="sm" onClick={onLinkT3Chat}>
+    upgrade === "link" && onLinkZainChat ? (
+      <Button size="sm" onClick={onLinkZainChat}>
         Link Zain Chat
       </Button>
     ) : upgrade === "pro" || upgrade === "premier" ? (
       <Button
         size="sm"
-        render={<a href={T3CHAT_SUBSCRIPTION_URL} target="_blank" rel="noopener noreferrer" />}
+        render={<a href={ZAIN_CHAT_SUBSCRIPTION_URL} target="_blank" rel="noopener noreferrer" />}
       >
         Upgrade on Zain Chat
       </Button>

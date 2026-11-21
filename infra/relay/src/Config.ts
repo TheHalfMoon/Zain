@@ -48,9 +48,9 @@ export interface ApnsCredentials {
   readonly environment: ApnsEnvironment;
 }
 
-export interface T3ChatSettings {
+export interface ZainChatSettings {
   readonly baseUrl: string;
-  // Shared with T3 Chat: signs link tokens and authenticates relay calls.
+  // Shared with Zain Chat (deployed at T3CHAT_URL): signs link tokens and authenticates relay calls.
   readonly linkSecret: Redacted.Redacted<string>;
 }
 
@@ -71,7 +71,7 @@ export class RelayConfiguration extends Context.Service<
     readonly managedEndpointCleanupMode?: ManagedEndpointCleanupMode;
     readonly legacyManagedEndpointCleanupMode?: ManagedEndpointCleanupMode;
     readonly legacyTunnelGraceMinutes?: number;
-    readonly t3Chat?: T3ChatSettings;
+    readonly zainChat?: ZainChatSettings;
   }
 >()("zain-relay/Config/RelayConfiguration") {}
 

@@ -1,9 +1,9 @@
-import { T3CHAT_PLAN_TUNNEL_LIMITS, type RelayT3ChatLink } from "@thehalfmoon/contracts/relay";
+import { ZAIN_CHAT_PLAN_TUNNEL_LIMITS, type RelayZainChatLink } from "@thehalfmoon/contracts/relay";
 import { MessageSquareIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useManagedTunnelUsage } from "../../cloud/managedRelayState";
-import { T3CHAT_SUBSCRIPTION_URL, TunnelUsageMeter } from "../cloud/TunnelUsage";
+import { ZAIN_CHAT_SUBSCRIPTION_URL, TunnelUsageMeter } from "../cloud/TunnelUsage";
 import { Button } from "../ui/button";
 import {
   ClerkUserProfilePage,
@@ -13,20 +13,25 @@ import {
 import { useZainChatLink } from "./useZainChatLink";
 
 const upgradeLink = (
-  <a className="underline" href={T3CHAT_SUBSCRIPTION_URL} target="_blank" rel="noopener noreferrer">
+  <a
+    className="underline"
+    href={ZAIN_CHAT_SUBSCRIPTION_URL}
+    target="_blank"
+    rel="noopener noreferrer"
+  >
     Upgrade on Zain Chat
   </a>
 );
 
-function planLabel(link: RelayT3ChatLink): ReactNode {
+function planLabel(link: RelayZainChatLink): ReactNode {
   switch (link.plan) {
     case "premier":
-      return `Premier · up to ${T3CHAT_PLAN_TUNNEL_LIMITS.premier} tunnels`;
+      return `Premier · up to ${ZAIN_CHAT_PLAN_TUNNEL_LIMITS.premier} tunnels`;
     case "pro":
       return (
         <>
-          Pro · up to {T3CHAT_PLAN_TUNNEL_LIMITS.pro} tunnels. {upgradeLink} to Premier for{" "}
-          {T3CHAT_PLAN_TUNNEL_LIMITS.premier}.
+          Pro · up to {ZAIN_CHAT_PLAN_TUNNEL_LIMITS.pro} tunnels. {upgradeLink} to Premier for{" "}
+          {ZAIN_CHAT_PLAN_TUNNEL_LIMITS.premier}.
         </>
       );
     case "free":
@@ -45,7 +50,7 @@ export function ZainChatUserProfilePage() {
   return (
     <ClerkUserProfilePage
       title="Zain Chat"
-      description={`Link a paid Zain Chat account for more Zain Connect tunnels: up to ${T3CHAT_PLAN_TUNNEL_LIMITS.pro} with Pro, ${T3CHAT_PLAN_TUNNEL_LIMITS.premier} with Premier.`}
+      description={`Link a paid Zain Chat account for more Zain Connect tunnels: up to ${ZAIN_CHAT_PLAN_TUNNEL_LIMITS.pro} with Pro, ${ZAIN_CHAT_PLAN_TUNNEL_LIMITS.premier} with Premier.`}
       action={
         <ClerkUserProfileRefreshButton
           disabled={pending !== null}

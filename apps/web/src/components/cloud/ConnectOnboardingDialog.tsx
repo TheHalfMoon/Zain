@@ -366,7 +366,7 @@ function OnboardingTunnelLimitAlert({
   return (
     <TunnelLimitAlert
       upgrade={upgrade}
-      onLinkT3Chat={onOpenAccountPage ? () => onOpenAccountPage("zain-chat") : null}
+      onLinkZainChat={onOpenAccountPage ? () => onOpenAccountPage("zain-chat") : null}
       onManageTunnels={onOpenAccountPage ? () => onOpenAccountPage("zain-connect") : null}
     />
   );

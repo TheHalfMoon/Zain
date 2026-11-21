@@ -963,33 +963,37 @@ export const RelayOkResponse = Schema.Struct({
 });
 export type RelayOkResponse = typeof RelayOkResponse.Type;
 
-export const RelayT3ChatPlan = Schema.Literals(["free", "pro", "premier"]);
-export type RelayT3ChatPlan = typeof RelayT3ChatPlan.Type;
+export const RelayZainChatPlan = Schema.Literals(["free", "pro", "premier"]);
+export type RelayZainChatPlan = typeof RelayZainChatPlan.Type;
 
 export const DEFAULT_MANAGED_TUNNEL_LIMIT = 3;
 
-// A linked paid T3 Chat plan raises the default managed tunnel cap.
-export const T3CHAT_PLAN_TUNNEL_LIMITS = { pro: 10, premier: 100 } as const;
+// A linked paid Zain Chat plan raises the default managed tunnel cap.
+export const ZAIN_CHAT_PLAN_TUNNEL_LIMITS = { pro: 10, premier: 100 } as const;
 
-export const RelayT3ChatLink = Schema.Struct({
+// Wire JSON keys (`email`, `plan`) are stable for the relay ↔ Zain Chat bridge;
+// only the TypeScript identifiers were renamed from RelayT3Chat*.
+export const RelayZainChatLink = Schema.Struct({
   email: Schema.String,
-  plan: RelayT3ChatPlan,
+  plan: RelayZainChatPlan,
 });
-export type RelayT3ChatLink = typeof RelayT3ChatLink.Type;
+export type RelayZainChatLink = typeof RelayZainChatLink.Type;
 
-export const RelayT3ChatLinkResponse = Schema.Struct({
-  // False when this relay has no T3 Chat secret, so clients hide the feature.
+// Wire JSON keys (`available`, `link`, `maxTunnelsOverride`) stay as contracted
+// with the managed-relay client; TypeScript symbols use Zain naming (DEC-17).
+export const RelayZainChatLinkResponse = Schema.Struct({
+  // False when this relay has no Zain Chat secret, so clients hide the feature.
   available: Schema.Boolean,
-  link: Schema.NullOr(RelayT3ChatLink),
-  // A manual cap that replaces the plan's; T3 Chat upgrades do not raise it.
+  link: Schema.NullOr(RelayZainChatLink),
+  // A manual cap that replaces the plan's; Zain Chat upgrades do not raise it.
   maxTunnelsOverride: Schema.optionalKey(Schema.Number),
 });
-export type RelayT3ChatLinkResponse = typeof RelayT3ChatLinkResponse.Type;
+export type RelayZainChatLinkResponse = typeof RelayZainChatLinkResponse.Type;
 
-export const RelayT3ChatLinkRequestResponse = Schema.Struct({
+export const RelayZainChatLinkRequestResponse = Schema.Struct({
   url: TrimmedNonEmptyString,
 });
-export type RelayT3ChatLinkRequestResponse = typeof RelayT3ChatLinkRequestResponse.Type;
+export type RelayZainChatLinkRequestResponse = typeof RelayZainChatLinkRequestResponse.Type;
 
 export const RelayPublishResponse = Schema.Struct({
   ok: Schema.Boolean,
@@ -1135,21 +1139,23 @@ const RelayClientGroup = HttpApiGroup.make("client")
         OpenApi.Description,
         "Deletes the provisioned Cloudflare tunnel while keeping the environment link and its hostname reservation, so a later link re-provisions the tunnel under the same URL. Environments call this when they shut down; Cloudflare bills per provisioned tunnel, so idle tunnels should not outlive their environment.",
       ),
-    HttpApiEndpoint.get("getT3ChatLink", "/v1/client/zainchat-link", {
+    // Endpoint ids are Effect HttpApi client method names (not URL paths).
+    // Paths `/v1/client/zainchat-link*` are the stable wire contract.
+    HttpApiEndpoint.get("getZainChatLink", "/v1/client/zainchat-link", {
       headers: RelayBearerRequestHeaders,
-      success: RelayT3ChatLinkResponse,
+      success: RelayZainChatLinkResponse,
       error: RelayAuthAndInternalErrors,
-    }).annotate(OpenApi.Summary, "Get the linked T3 Chat account"),
-    HttpApiEndpoint.post("createT3ChatLinkRequest", "/v1/client/zainchat-link-requests", {
+    }).annotate(OpenApi.Summary, "Get the linked Zain Chat account"),
+    HttpApiEndpoint.post("createZainChatLinkRequest", "/v1/client/zainchat-link-requests", {
       headers: RelayBearerRequestHeaders,
-      success: RelayT3ChatLinkRequestResponse,
+      success: RelayZainChatLinkRequestResponse,
       error: RelayAuthAndInternalErrors,
-    }).annotate(OpenApi.Summary, "Start linking a T3 Chat account"),
-    HttpApiEndpoint.delete("unlinkT3Chat", "/v1/client/zainchat-link", {
+    }).annotate(OpenApi.Summary, "Start linking a Zain Chat account"),
+    HttpApiEndpoint.delete("unlinkZainChat", "/v1/client/zainchat-link", {
       headers: RelayBearerRequestHeaders,
       success: RelayOkResponse,
       error: RelayAuthAndInternalErrors,
-    }).annotate(OpenApi.Summary, "Unlink the T3 Chat account"),
+    }).annotate(OpenApi.Summary, "Unlink the Zain Chat account"),
   )
   .annotate(OpenApi.Description, "Cloud-user environment links and registered devices.")
   .middleware(RelayClientAuth);

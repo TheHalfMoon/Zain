@@ -6,9 +6,9 @@ import {
 import { useState } from "react";
 
 import {
-  createManagedRelayT3ChatLinkRequestCommand,
-  unlinkManagedRelayT3ChatCommand,
-  useManagedRelayT3ChatLink,
+  createManagedRelayZainChatLinkRequestCommand,
+  unlinkManagedRelayZainChatCommand,
+  useManagedRelayZainChatLink,
 } from "../../cloud/managedRelayState";
 import { readLocalApi } from "../../localApi";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -33,11 +33,11 @@ function reportFailure(title: string, cause: unknown) {
 
 /** Starts and removes the Zain Chat link that raises the Zain Connect tunnel cap. */
 export function useZainChatLink() {
-  const linkState = useManagedRelayT3ChatLink();
-  const createLinkRequest = useAtomCommand(createManagedRelayT3ChatLinkRequestCommand, {
+  const linkState = useManagedRelayZainChatLink();
+  const createLinkRequest = useAtomCommand(createManagedRelayZainChatLinkRequestCommand, {
     reportFailure: false,
   });
-  const unlinkCommand = useAtomCommand(unlinkManagedRelayT3ChatCommand, { reportFailure: false });
+  const unlinkCommand = useAtomCommand(unlinkManagedRelayZainChatCommand, { reportFailure: false });
   const [pending, setPending] = useState<"link" | "unlink" | null>(null);
   // Kept so a blocked popup still leaves the user a link to open.
   const [linkUrl, setLinkUrl] = useState<string | null>(null);

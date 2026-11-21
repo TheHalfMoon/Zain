@@ -11,23 +11,23 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import { RelayT3ChatLink } from "@thehalfmoon/contracts/relay";
+import { RelayZainChatLink } from "@thehalfmoon/contracts/relay";
 
 import * as RelayConfiguration from "../Config.ts";
 
 const LINK_TOKEN_TTL_SECONDS = 10 * 60;
-const T3CHAT_REQUEST_TIMEOUT = "5 seconds";
+const ZAIN_CHAT_REQUEST_TIMEOUT = "5 seconds";
 
 const decodeLinkResponse = Schema.decodeUnknownEffect(
-  Schema.Struct({ link: Schema.NullOr(RelayT3ChatLink) }),
+  Schema.Struct({ link: Schema.NullOr(RelayZainChatLink) }),
 );
 
-export class T3ChatNotConfigured extends Schema.TaggedError<T3ChatNotConfigured>()(
-  "T3ChatNotConfigured",
+export class ZainChatNotConfigured extends Schema.TaggedError<ZainChatNotConfigured>()(
+  "ZainChatNotConfigured",
   {},
 ) {
   override get message(): string {
-    return "T3 Chat linking is not configured on this relay";
+    return "Zain Chat linking is not configured on this relay";
   }
 }
 
@@ -40,39 +40,40 @@ export class ClerkUserLookupFailed extends Schema.TaggedError<ClerkUserLookupFai
   }
 }
 
-export class T3ChatRequestFailed extends Schema.TaggedError<T3ChatRequestFailed>()(
-  "T3ChatRequestFailed",
+export class ZainChatRequestFailed extends Schema.TaggedError<ZainChatRequestFailed>()(
+  "ZainChatRequestFailed",
   {
     operation: Schema.Literals(["get-link", "unlink"]),
     cause: Schema.Defect(),
   },
 ) {
   override get message(): string {
-    return `T3 Chat '${this.operation}' request failed`;
+    return `Zain Chat '${this.operation}' request failed`;
   }
 }
 
 /**
- * Bridge to T3 Chat. T3 Chat owns the account link; the relay
- * signs link requests and asks T3 Chat for the linked account's plan.
+ * Bridge to Zain Chat. Zain Chat owns the account link; the relay
+ * signs link requests and asks Zain Chat for the linked account's plan.
+ * External base URL / secret still come from T3CHAT_URL and T3CHAT_LINK_SECRET.
  */
-export class T3ChatAccounts extends Context.Service<
-  T3ChatAccounts,
+export class ZainChatAccounts extends Context.Service<
+  ZainChatAccounts,
   {
     readonly available: boolean;
     readonly createLinkUrl: (input: {
       readonly userId: string;
-    }) => Effect.Effect<string, T3ChatNotConfigured | ClerkUserLookupFailed>;
+    }) => Effect.Effect<string, ZainChatNotConfigured | ClerkUserLookupFailed>;
     readonly getLink: (input: {
       readonly userId: string;
-    }) => Effect.Effect<RelayT3ChatLink | null, T3ChatNotConfigured | T3ChatRequestFailed>;
+    }) => Effect.Effect<RelayZainChatLink | null, ZainChatNotConfigured | ZainChatRequestFailed>;
     readonly unlink: (input: {
       readonly userId: string;
-    }) => Effect.Effect<void, T3ChatNotConfigured | T3ChatRequestFailed>;
+    }) => Effect.Effect<void, ZainChatNotConfigured | ZainChatRequestFailed>;
   }
->()("zain-relay/t3chat/T3ChatAccounts") {}
+>()("zain-relay/t3chat/ZainChatAccounts") {}
 
-/** Token format shared with T3 Chat: `<base64url JSON payload>.<base64url HMAC-SHA256>`. */
+/** Token format shared with Zain Chat: `<base64url JSON payload>.<base64url HMAC-SHA256>`. */
 export const signLinkToken = (
   secret: string,
   payload: { readonly sub: string; readonly email: string; readonly exp: number },
@@ -89,15 +90,15 @@ export const signLinkToken = (
 export const make = Effect.gen(function* () {
   const config = yield* RelayConfiguration.RelayConfiguration;
   const client = yield* HttpClient.HttpClient;
-  const settings = config.t3Chat;
+  const settings = config.zainChat;
 
   const requireSettings = settings
     ? Effect.succeed(settings)
-    : Effect.fail(new T3ChatNotConfigured());
+    : Effect.fail(new ZainChatNotConfigured());
 
   // The timeout covers the body read so a stalled response still fails fast.
   const post = Effect.fn("relay.t3chat.post")(function* (
-    operation: T3ChatRequestFailed["operation"],
+    operation: ZainChatRequestFailed["operation"],
     path: string,
     userId: string,
   ) {
@@ -108,8 +109,8 @@ export const make = Effect.gen(function* () {
       client.execute,
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.flatMap((response) => response.json),
-      Effect.timeout(T3CHAT_REQUEST_TIMEOUT),
-      Effect.mapError((cause) => new T3ChatRequestFailed({ operation, cause })),
+      Effect.timeout(ZAIN_CHAT_REQUEST_TIMEOUT),
+      Effect.mapError((cause) => new ZainChatRequestFailed({ operation, cause })),
     );
   });
 
@@ -129,13 +130,13 @@ export const make = Effect.gen(function* () {
       catch: (cause) => new ClerkUserLookupFailed({ cause }),
     }).pipe(
       Effect.timeoutOrElse({
-        duration: T3CHAT_REQUEST_TIMEOUT,
+        duration: ZAIN_CHAT_REQUEST_TIMEOUT,
         orElse: () => Effect.fail(new ClerkUserLookupFailed({ cause: "timed out" })),
       }),
     );
   });
 
-  return T3ChatAccounts.of({
+  return ZainChatAccounts.of({
     available: settings !== undefined,
     createLinkUrl: Effect.fn("relay.t3chat.create_link_url")(function* (input) {
       const { baseUrl, linkSecret } = yield* requireSettings;
@@ -153,7 +154,7 @@ export const make = Effect.gen(function* () {
     getLink: Effect.fn("relay.t3chat.get_link")(function* (input) {
       const body = yield* post("get-link", "/api/zain/link", input.userId);
       const decoded = yield* decodeLinkResponse(body).pipe(
-        Effect.mapError((cause) => new T3ChatRequestFailed({ operation: "get-link", cause })),
+        Effect.mapError((cause) => new ZainChatRequestFailed({ operation: "get-link", cause })),
       );
       return decoded.link;
     }),
@@ -163,4 +164,4 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(T3ChatAccounts, make);
+export const layer = Layer.effect(ZainChatAccounts, make);
