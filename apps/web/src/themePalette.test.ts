@@ -17,10 +17,13 @@ import {
   parseThemeFile,
   removeCustomTheme,
   replaceCustomThemeCollection,
+  canonicalThemePreference,
+  getThemeDefinition,
+  isKnownThemePreference,
   resolveDesktopTheme,
   resolveThemeAppearance,
   serializeThemeFile,
-  T3_CHAT_THEME,
+  ZAIN_CHAT_THEME,
   GROVE_THEME,
   updateCustomTheme,
   updateThemeColorFamily,
@@ -278,15 +281,28 @@ describe("theme files", () => {
       canvas: canonical("#101827"),
       text: canonical("#eef5ff"),
     });
-    expect(getThemeModes(T3_CHAT_THEME)).toEqual(["light", "dark"]);
-    expect(resolveThemeAppearance(T3_CHAT_THEME.id, true, true)).toBe("dark");
-    expect(resolveDesktopTheme(T3_CHAT_THEME.id, true)).toBe("system");
-    expect(resolveThemeAppearance(T3_CHAT_THEME.id, false, false, "dark")).toBe("dark");
-    expect(resolveDesktopTheme(T3_CHAT_THEME.id, false, "dark")).toBe("dark");
+    expect(getThemeModes(ZAIN_CHAT_THEME)).toEqual(["light", "dark"]);
+    expect(resolveThemeAppearance(ZAIN_CHAT_THEME.id, true, true)).toBe("dark");
+    expect(resolveDesktopTheme(ZAIN_CHAT_THEME.id, true)).toBe("system");
+    expect(resolveThemeAppearance(ZAIN_CHAT_THEME.id, false, false, "dark")).toBe("dark");
+    expect(resolveDesktopTheme(ZAIN_CHAT_THEME.id, false, "dark")).toBe("dark");
     expect(JSON.parse(serializeThemeFile(theme)).variants.dark).toMatchObject({
       canvas: canonical("#101827"),
       text: canonical("#eef5ff"),
     });
+  });
+
+  it("migrates legacy t3-chat storage ids to zain-chat while preserving dark alias mode", () => {
+    expect(ZAIN_CHAT_THEME.id).toBe("zain-chat");
+    expect(ZAIN_CHAT_THEME.label).toBe("Zain Chat");
+    expect(canonicalThemePreference("t3-chat")).toBe("zain-chat");
+    expect(canonicalThemePreference("zain-chat")).toBe("zain-chat");
+    expect(canonicalThemePreference("t3-chat-dark")).toBe("t3-chat-dark");
+    expect(isKnownThemePreference("t3-chat")).toBe(true);
+    expect(isKnownThemePreference("t3-chat-dark")).toBe(true);
+    expect(getThemeDefinition("t3-chat")?.id).toBe("zain-chat");
+    expect(getThemeDefinition("t3-chat-dark")?.id).toBe("zain-chat");
+    expect(resolveThemeAppearance("t3-chat-dark", false, false)).toBe("dark");
   });
 
   it("preserves valid imported-theme collections and drops malformed metadata", () => {

@@ -12,9 +12,9 @@ import {
   GROVE_THEME,
   IRIS_THEME,
   OCEAN_THEME,
-  T3_CHAT_THEME,
-  T3_CODE_LIGHT_THEME_COLORS,
-  T3_CODE_DARK_THEME_COLORS,
+  ZAIN_CHAT_THEME,
+  ZAIN_CODE_LIGHT_THEME_COLORS,
+  ZAIN_CODE_DARK_THEME_COLORS,
   RESERVED_THEME_IDS,
   THEME_COLOR_ROLES,
   type ThemeAppearance,
@@ -32,10 +32,10 @@ import {
 import { appAtomRegistry, subscribeAtomChanges } from "./rpc/atomRegistry";
 import { primaryServerEnvironmentThemesAtom } from "./state/server";
 
-export { EMBER_THEME, GROVE_THEME, IRIS_THEME, OCEAN_THEME, T3_CHAT_THEME, THEME_COLOR_ROLES };
+export { EMBER_THEME, GROVE_THEME, IRIS_THEME, OCEAN_THEME, ZAIN_CHAT_THEME, THEME_COLOR_ROLES };
 export type { ThemeAppearance, ThemeColorRole, ThemeColors, ThemeDefinition, ThemeVariants };
 
-const T3_CHAT_THEME_ID = "t3-chat" as const;
+const ZAIN_CHAT_THEME_ID = "zain-chat" as const;
 const GROVE_THEME_ID = "grove" as const;
 const OCEAN_THEME_ID = "ocean" as const;
 const EMBER_THEME_ID = "ember" as const;
@@ -46,6 +46,7 @@ export const THEME_FOLLOW_SYSTEM_STORAGE_KEY = "zain:theme-follow-system";
 export const THEME_APPEARANCE_MODE_STORAGE_KEY = "zain:theme-appearance-mode";
 export const THEME_HALVES_STORAGE_KEY = "zain:theme-halves:v1";
 
+const LEGACY_T3_CHAT_THEME_ID = "t3-chat";
 const LEGACY_T3_CHAT_DARK_THEME_ID = "t3-chat-dark";
 
 export const ThemePreference = Schema.String;
@@ -370,8 +371,11 @@ export function subscribeToCustomThemes(listener: () => void): () => void {
   };
 }
 
+// Legacy donor/storage theme ids: read-path aliases only. New writes use canonical ids
+// (zain-chat, grove, …). Keep t3-chat / t3-chat-dark here so older localStorage still resolves.
 const LEGACY_THEME_ID_ALIASES: Readonly<Record<string, string>> = {
-  [LEGACY_T3_CHAT_DARK_THEME_ID]: T3_CHAT_THEME_ID,
+  [LEGACY_T3_CHAT_THEME_ID]: ZAIN_CHAT_THEME_ID,
+  [LEGACY_T3_CHAT_DARK_THEME_ID]: ZAIN_CHAT_THEME_ID,
   "t3-grove": GROVE_THEME_ID,
   "t3-ocean": OCEAN_THEME_ID,
   "t3-ember": EMBER_THEME_ID,
@@ -397,11 +401,11 @@ function legacyThemeMode(theme: ThemePreference): ThemeAppearance | null {
 export function getStandardThemeColors(appearance: ThemeAppearance): ThemeColors {
   if (appearance === "dark") {
     return (standardDarkThemeColors ??= decodeThemeColors({
-      ...T3_CODE_DARK_THEME_COLORS,
+      ...ZAIN_CODE_DARK_THEME_COLORS,
       canvas: "#000000",
     }));
   }
-  return (standardLightThemeColors ??= decodeThemeColors(T3_CODE_LIGHT_THEME_COLORS));
+  return (standardLightThemeColors ??= decodeThemeColors(ZAIN_CODE_LIGHT_THEME_COLORS));
 }
 
 // index.css paints the light bubble a step darker than the shared palette mobile uses.
@@ -972,7 +976,7 @@ function standardMutedThemeText(
 }
 
 export function getDefaultThemeColors(appearance: ThemeAppearance): ThemeColors {
-  return appearance === "dark" ? T3_CHAT_THEME.variants!.dark! : T3_CHAT_THEME.colors;
+  return appearance === "dark" ? ZAIN_CHAT_THEME.variants!.dark! : ZAIN_CHAT_THEME.colors;
 }
 
 export function updateThemeColorFamily(

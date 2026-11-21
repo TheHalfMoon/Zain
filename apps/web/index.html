@@ -51,7 +51,7 @@
         // Keep this small boot-time copy in sync with the built-in palettes so
         // the selected theme is visible before the app has mounted.
         const BUILT_IN_THEME_PALETTES = {
-          "t3-chat": {
+          "zain-chat": {
             light: {
               background: "oklch(0.982446 0.010114 325.653)",
               foreground: "oklch(0.325698 0.116116 325.037)",
@@ -132,11 +132,13 @@
           "system",
           "light",
           "dark",
-          "t3-chat",
+          "zain-chat",
           "grove",
           "ocean",
           "ember",
           "iris",
+          // Legacy donor storage keys — reserved for migration aliases below.
+          "t3-chat",
           "t3-chat-dark",
           "t3-grove",
           "t3-ocean",
@@ -215,8 +217,10 @@
         try {
           const storedTheme = window.localStorage.getItem("zain:theme");
           const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          // Legacy donor/storage theme ids → canonical ids. New writes use zain-chat.
           const LEGACY_THEME_IDS = {
-            "t3-chat-dark": "t3-chat",
+            "t3-chat": "zain-chat",
+            "t3-chat-dark": "zain-chat",
             "t3-grove": "grove",
             "t3-ocean": "ocean",
             "t3-ember": "ember",
