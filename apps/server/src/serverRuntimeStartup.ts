@@ -30,6 +30,7 @@ import * as ServerConfig from "./config.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
+import { hydrateSharedModelRouteRegistry } from "./modelGateway/ModelRoutePersistence.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as LegacyV1ThreadImporter from "./orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -499,6 +500,26 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           }),
         ),
       ),
+    );
+
+    yield* Effect.logDebug("startup phase: hydrating model route registry");
+    yield* runStartupPhase(
+      "model-gateway.hydrate",
+      Effect.suspend(() => {
+        try {
+          const result = hydrateSharedModelRouteRegistry(serverConfig.stateDir);
+          return Effect.logDebug("model gateway routes hydrated", {
+            status: result.status,
+            routeCount: result.routes.length,
+            path: result.filePath,
+          });
+        } catch (cause) {
+          return Effect.logWarning("failed to hydrate model route registry", {
+            stateDir: serverConfig.stateDir,
+            cause,
+          });
+        }
+      }),
     );
 
     yield* Effect.logDebug("startup phase: starting server settings runtime");

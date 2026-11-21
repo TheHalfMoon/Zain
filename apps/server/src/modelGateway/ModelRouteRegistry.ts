@@ -162,12 +162,18 @@ export function authorizeRoute(
   return { ok: true, routeId: route.id };
 }
 
-/** In-memory registry sketch — founder-configured routes, not yet persisted. */
+/** In-memory registry; pair with ModelRoutePersistence for founder-configured durability. */
 export class ModelRouteRegistry {
   readonly #routes: Map<string, ModelRouteRecord>;
+  #onMutate: (() => void) | null = null;
 
   constructor(routes: ReadonlyArray<ModelRouteRecord> = []) {
     this.#routes = new Map(routes.map((route) => [route.id, route]));
+  }
+
+  /** Invoked after upsert / remove / replaceAll / recordProbe (not get/list/authorize). */
+  setOnMutate(handler: (() => void) | null): void {
+    this.#onMutate = handler;
   }
 
   list(): ReadonlyArray<ModelRouteRecord> {
@@ -180,6 +186,22 @@ export class ModelRouteRegistry {
 
   upsert(route: ModelRouteRecord): void {
     this.#routes.set(route.id, route);
+    this.#onMutate?.();
+  }
+
+  remove(id: string): boolean {
+    const deleted = this.#routes.delete(id);
+    if (deleted) this.#onMutate?.();
+    return deleted;
+  }
+
+  /** Replace all routes without per-entry mutate callbacks (single callback at end). */
+  replaceAll(routes: ReadonlyArray<ModelRouteRecord>): void {
+    this.#routes.clear();
+    for (const route of routes) {
+      this.#routes.set(route.id, route);
+    }
+    this.#onMutate?.();
   }
 
   /**
@@ -191,6 +213,7 @@ export class ModelRouteRegistry {
     if (!route) return null;
     const probe: RouteProbeResult = { ...route.probe, ...update };
     this.#routes.set(routeId, { ...route, probe });
+    this.#onMutate?.();
     return probe;
   }
 

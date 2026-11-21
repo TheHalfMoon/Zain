@@ -2,11 +2,11 @@
 
 DATE = 2026-11-21  
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (probe runner + session-start gate + Settings list + Settings Probe — not done)
+STATUS = **IN_PROGRESS** (probe runner + session-start gate + Settings list + Settings Probe + route persistence — not done)
 
 ## Verdict
 
-Typed route registry, pre-session authorization gate, local OpenAI-compatible capability probe runner, Settings list of routes via `modelGateway.listRoutes`, and a Settings **Probe** action via `modelGateway.probeRoute` (local routes only; hosted/unknown fail closed). Unauthorized routes fail closed before `providerSessions.open`. Probes fail closed on network/error. No paid services; unit tests use a mock HTTP server / stubbed fetch (Ollama not required). Process-image binding, budgets, founder edit of data classes, persistence, and GATE-MODEL evidence still outstanding. Do **not** treat Z-11 as complete.
+Typed route registry, pre-session authorization gate, local OpenAI-compatible capability probe runner, Settings list of routes via `modelGateway.listRoutes`, a Settings **Probe** action via `modelGateway.probeRoute` (local routes only; hosted/unknown fail closed), and **persisted** founder-configured routes under `<stateDir>/model-routes.json` (load on startup; save on mutate; empty → seed provisional defaults once; corrupt → fail closed / reset). Unauthorized routes fail closed before `providerSessions.open`. Probes fail closed on network/error. No paid services; unit tests use a mock HTTP server / stubbed fetch (Ollama not required). Process-image binding, budgets, founder edit UI for data classes, and GATE-MODEL evidence still outstanding. Do **not** treat Z-11 as complete.
 
 ## Inventory (existing provider / route / registry surfaces)
 
@@ -62,7 +62,7 @@ Typed route registry, pre-session authorization gate, local OpenAI-compatible ca
 | Client command `serverEnvironment.listModelGatewayRoutes`                                   | `packages/client-runtime/src/state/server.ts`                                 |
 | Focused tests (list display + RPC registration + settings format helpers)                   | `ModelRouteGate.test.ts`, `rpc.test.ts`, `ModelGatewaySettings.logic.test.ts` |
 
-### Increment 5 (this commit)
+### Increment 5 (4035ee86)
 
 | Item                                                                                                     | Path                                                                          |
 | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
@@ -73,12 +73,23 @@ Typed route registry, pre-session authorization gate, local OpenAI-compatible ca
 | Auth operate scope + instrumentation                                                                     | `RpcAuthorization.ts`, `RpcInstrumentation.ts`                                |
 | Tests: mock fetch handler + RPC registration + `canProbeModelRoute`                                      | `ModelRouteGate.test.ts`, `rpc.test.ts`, `ModelGatewaySettings.logic.test.ts` |
 
+### Increment 6 (this commit)
+
+| Item                                                                                        | Path                                                         |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Persist routes at `<stateDir>/model-routes.json` with Effect Schema validation              | `apps/server/src/modelGateway/ModelRoutePersistence.ts`      |
+| Empty/missing → seed provisional local + hosted:codex once; corrupt → fail closed / re-seed | same                                                         |
+| Load into `sharedModelRouteRegistry` on server startup (`model-gateway.hydrate`)            | `apps/server/src/serverRuntimeStartup.ts`                    |
+| Save on mutate (`upsert` / `remove` / `replaceAll` / `recordProbe` via `setOnMutate`)       | `ModelRouteRegistry.ts` + persistence binder                 |
+| Unit tests: load/save round-trip; corrupt JSON + schema-invalid reset                       | `apps/server/src/modelGateway/ModelRoutePersistence.test.ts` |
+
 ## Tests run
 
 ```text
 cd apps/server
 vp test run src/modelGateway/CapabilityProbeRunner.test.ts src/modelGateway/ModelRouteRegistry.test.ts
 vp test run src/modelGateway/ModelRouteGate.test.ts
+vp test run src/modelGateway/ModelRoutePersistence.test.ts
 vp test run src/orchestration-v2/ProviderTurnStartService.test.ts -t "Z-11 refuses"
 cd packages/contracts
 vp test run src/rpc.test.ts -t "modelGateway"
@@ -93,6 +104,6 @@ vp test run src/components/settings/ModelGatewaySettings.logic.test.ts
 - Hosted effective base URL authorization (refuse OpenCode third-party relay / unauthorized routes) with network capture
 - Localhost process-image / per-session token binding
 - Per-route token and time budgets
-- Founder edit of `data_classes_allowed` / persist routes
+- Founder edit UI of `data_classes_allowed` (persistence exists; Settings edit not yet)
 - Local-model capability report on 20 fixture tasks
 - GATE-MODEL-01, GATE-MODEL-02, GATE-J03 evidence

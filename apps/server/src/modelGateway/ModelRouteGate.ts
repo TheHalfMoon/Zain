@@ -22,8 +22,8 @@ import {
 } from "./ModelRouteRegistry.ts";
 
 /**
- * Process-wide in-memory registry shared by turn-start auth and Settings listRoutes.
- * Not persisted yet — founder-configured routes land in a later Z-11 increment.
+ * Process-wide registry shared by turn-start auth and Settings listRoutes.
+ * Hydrated from `<stateDir>/model-routes.json` at server startup (see ModelRoutePersistence).
  */
 export const sharedModelRouteRegistry = new ModelRouteRegistry();
 
