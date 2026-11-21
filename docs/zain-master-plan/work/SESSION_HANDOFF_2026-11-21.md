@@ -1,36 +1,36 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = `e9d552aa` (+ later agent-turn / worktree increments if tip advances)
+HEAD = tip after Jade NSIS evidence commit (see `git log -1`)
 
 ## Verdict
 
-**R0a complete.** Z-30 / Z-11 / Z-21 (GATE-J13) / Z-22 / Z-31 DONE_UNREVIEWED. Z-17 + F-14 IN_PROGRESS. Z-14 IN_PROGRESS (diff n=5 + terminal n=5 OK; agent-turn expanding; T3 compare blocked; 50k deferred). GATE-REC-01 still NOT_MET (supervised UI + worktrees UI + live mid-capture open; DB/unit proofs landed).
+**R0a complete. Z-14 DONE_UNREVIEWED** (T3/50k gaps honest). Z-30 / Z-11 / Z-21 (GATE-J13) / Z-22 / Z-31 DONE_UNREVIEWED. Z-17 + F-14 IN_PROGRESS. Jade NSIS rebuilt + **J01_PASSED**. GATE-REC-01 still NOT_MET (supervised UI + worktree UI chrome + live mid-capture).
 
-## Installer
+## Installer (current)
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
-SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`  
-Jade / Z-11 Settings need NSIS rebuild to ship to testers.
+SHA256 `0DD22EA38862E25D5EE673EA81C925B5EFA12CC515BE9287BD24CA12D8B09F20`  
+Evidence: `work/JADE_NSIS_REBUILD_2026-11-21.md` · smoke `journey-j01/jade-rebuild1`
 
-## Latest evidence
+## Latest metrics / gates
 
-| Task                    | Status      | Key evidence                                                         |
-| ----------------------- | ----------- | -------------------------------------------------------------------- |
-| Z-14 diff_render        | n=5 OK      | median 424 / p95 433 ms (`…T13-29-56-396Z.csv`)                      |
-| Z-14 terminal_open      | n=5 OK      | median 168 / p95 206 ms (`…T15-12-36-608Z.csv`)                      |
-| Z-21 GATE-J13           | MET         | consec×3 unclean-kill reopen                                         |
-| Z-21 supervised         | Partial     | Increment 4 unit/integration; UI journey open                        |
-| Z-21 checkpoint.capture | Partial     | Increment 5 outbox requeue unit PASS                                 |
-| Z-17                    | IN_PROGRESS | Jade wired; hex lint clean under allowlist; GATE-ID/A11Y not claimed |
-| F-14                    | IN_PROGRESS | keyboard inventory + source smoke 14/14                              |
+| Item                      | Result                     |
+| ------------------------- | -------------------------- |
+| Z-14 diff_render n=5      | median 424 / p95 433 ms    |
+| Z-14 terminal_open n=5    | median 168 / p95 206 ms    |
+| Z-14 agent_turn n=5       | median 9150 / p95 9530 ms  |
+| GATE-PERF-BASE            | not fully met (T3 blocked) |
+| GATE-J13                  | MET                        |
+| GATE-REC-01               | NOT_MET                    |
+| GATE-A11Y-01 / GATE-ID-01 | NOT_MET                    |
 
 ## Next eligible
 
-1. Z-14 agent-turn n=5; then reconsider DONE_UNREVIEWED vs remaining T3/50k blockers
-2. GATE-REC-01: worktrees UI + supervised UI journey + optional live mid-capture
-3. Z-17 Icon Composer / JetBrains Mono OFL; F-14 Electron keyboard walkthrough
-4. Rebuild NSIS for Jade + gateway Settings
-5. Z-11 expand to 20 fixtures OR founder accept SCALED
+1. GATE-REC-01: supervised UI journey + BranchToolbar after unclean kill
+2. Z-17 Icon Composer / JetBrains Mono OFL; F-14 Electron keyboard walkthrough
+3. Founder: T3 download for Z-14 compare; accept SCALED 10k/12-fixture or expand
+4. Rebuild again only if shipping F-14 focus-ring (`a27029ae`) is required in the private binary
+5. Continue R0 → R1 eligible tasks (C-* / Monaco deferred per roadmap)
 
 No publish without founder approval.

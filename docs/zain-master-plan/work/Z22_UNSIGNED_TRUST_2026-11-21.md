@@ -20,7 +20,8 @@ This private Zain build ships an **unsigned** NSIS installer on the zero-cost pa
 | Zain 0.1.6 x64 NSIS (Q-04 / Q-05 wordmark rebuild) | superseded — keep for provenance             | `F5087920554E3A00314F437A1DFF29FB14D594814300B22CE211B6DF4EBC4F19` | Replaced by R0b rebuild below.          |
 | Zain 0.1.6 x64 NSIS (R0b rebuild `4818e812`)       | superseded                                   | `AAEE2AD2A7839CD92E5ECA4A607365F5B48252E4C5864C21EC4EA5F144A5DCE1` | Replaced by later R0b rebuilds.         |
 | Zain 0.1.6 x64 NSIS (J18 Settings `f593fe87`)      | superseded                                   | `C16E2DB759479579B51AE3F07D3C1F35367164D2914A9C92851369341EE744DB` | Settings quarantine fix rebuild.        |
-| Zain 0.1.6 x64 NSIS (J21 Kill Terminal `4a4f26e5`) | `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` | `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E` | Unsigned. Current private tester build. |
+| Zain 0.1.6 x64 NSIS (J21 Kill Terminal `4a4f26e5`) | superseded                                   | `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E` | Replaced by Jade rebuild below.         |
+| Zain 0.1.6 x64 NSIS (Jade / gateway `5728de6f`±)   | `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` | `0DD22EA38862E25D5EE673EA81C925B5EFA12CC515BE9287BD24CA12D8B09F20` | Unsigned. Current private tester build. |
 
 Verify on Windows:
 
