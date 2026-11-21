@@ -821,6 +821,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     providerSettingsOnly: true,
   },
   {
+    id: "model-gateway-routes",
+    title: "Model gateway",
+    to: "/settings/providers",
+    searchTerms: [
+      "zain model gateway routes data class private-code probe tool_calls fim latency ollama openai-compatible",
+    ],
+    providerSettingsOnly: true,
+  },
+  {
     id: "cursor-keychain-usage",
     title: "Cursor account usage",
     to: "/settings/providers",

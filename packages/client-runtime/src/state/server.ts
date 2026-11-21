@@ -1393,6 +1393,10 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input]),
       },
     }),
+    listModelGatewayRoutes: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:model-gateway:list-routes",
+      tag: WS_METHODS.modelGatewayListRoutes,
+    }),
     refreshProviders: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:refresh-providers",
       tag: WS_METHODS.serverRefreshProviders,

@@ -1,0 +1,52 @@
+import * as Schema from "effect/Schema";
+
+/** Probe outcome for a measured capability (Z-11). */
+export const ModelRouteProbeOutcome = Schema.Literals(["pass", "fail", "unprobed"]);
+export type ModelRouteProbeOutcome = typeof ModelRouteProbeOutcome.Type;
+
+export const ModelRouteLocality = Schema.Literals(["local", "lan", "remote"]);
+export type ModelRouteLocality = typeof ModelRouteLocality.Type;
+
+export const ModelRouteAllowableDataClass = Schema.Literals([
+  "public",
+  "private-plan",
+  "private-code",
+]);
+export type ModelRouteAllowableDataClass = typeof ModelRouteAllowableDataClass.Type;
+
+export const ModelRouteKind = Schema.Literals(["local_openai_compatible", "hosted_agent"]);
+export type ModelRouteKind = typeof ModelRouteKind.Type;
+
+export const ModelRouteProbe = Schema.Struct({
+  tool_calls: ModelRouteProbeOutcome,
+  json_schema: ModelRouteProbeOutcome,
+  context_tokens: Schema.NullOr(Schema.Number),
+  fim: ModelRouteProbeOutcome,
+  latency_p50_ms: Schema.NullOr(Schema.Number),
+  locality: ModelRouteLocality,
+});
+export type ModelRouteProbe = typeof ModelRouteProbe.Type;
+
+/** Settings-facing route summary (founder-visible fields only). */
+export const ModelRouteSummary = Schema.Struct({
+  id: Schema.String,
+  kind: ModelRouteKind,
+  label: Schema.String,
+  data_classes_allowed: Schema.Array(ModelRouteAllowableDataClass),
+  probe: ModelRouteProbe,
+  baseUrl: Schema.optional(Schema.String),
+  driverKind: Schema.optional(Schema.String),
+});
+export type ModelRouteSummary = typeof ModelRouteSummary.Type;
+
+export const ModelGatewayListRoutesSource = Schema.Literals(["registry", "provisional"]);
+export type ModelGatewayListRoutesSource = typeof ModelGatewayListRoutesSource.Type;
+
+export const ModelGatewayListRoutesInput = Schema.Struct({});
+export type ModelGatewayListRoutesInput = typeof ModelGatewayListRoutesInput.Type;
+
+export const ModelGatewayListRoutesResult = Schema.Struct({
+  routes: Schema.Array(ModelRouteSummary),
+  source: ModelGatewayListRoutesSource,
+});
+export type ModelGatewayListRoutesResult = typeof ModelGatewayListRoutesResult.Type;

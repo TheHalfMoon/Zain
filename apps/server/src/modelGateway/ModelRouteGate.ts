@@ -15,9 +15,16 @@ import {
   unprobedResult,
   type AllowableDataClass,
   type HostedAgentRoute,
+  type LocalOpenAiCompatibleRoute,
   type ModelRouteRecord,
   type TaskCapabilityNeed,
 } from "./ModelRouteRegistry.ts";
+
+/**
+ * Process-wide in-memory registry shared by turn-start auth and Settings listRoutes.
+ * Not persisted yet — founder-configured routes land in a later Z-11 increment.
+ */
+export const sharedModelRouteRegistry = new ModelRouteRegistry();
 
 /** Workspace content is at least private-code (06-MODELS §2). */
 export const PROJECT_DATA_CLASS_FLOOR: AllowableDataClass = "private-code";
@@ -67,6 +74,56 @@ export function provisionalHostedRoute(driverKind: string): HostedAgentRoute {
   };
 }
 
+/** Sketch local OpenAI-compatible route shown in Settings until founder-configured endpoints land. */
+export function provisionalLocalOpenAiCompatibleRoute(): LocalOpenAiCompatibleRoute {
+  return {
+    id: "local:openai-compatible:default",
+    kind: "local_openai_compatible",
+    label: "Local OpenAI-compatible",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    processImage: null,
+    data_classes_allowed: ["public", "private-plan", "private-code"],
+    probe: unprobedResult("local"),
+  };
+}
+
+export type ListRoutesForDisplayResult = {
+  readonly routes: ReadonlyArray<ModelRouteRecord>;
+  readonly source: "registry" | "provisional";
+};
+
+/**
+ * Settings / RPC listing: registered routes when present; otherwise provisional sketches
+ * so the UI can show data_classes_allowed and probe status before persistence lands.
+ */
+export function listRoutesForDisplay(
+  registry: ModelRouteRegistry = sharedModelRouteRegistry,
+): ListRoutesForDisplayResult {
+  const listed = registry.list();
+  if (listed.length > 0) {
+    return { routes: listed, source: "registry" };
+  }
+  return {
+    routes: [provisionalLocalOpenAiCompatibleRoute(), provisionalHostedRoute("codex")],
+    source: "provisional",
+  };
+}
+
+/** Contract-shaped summary for Settings / modelGateway.listRoutes. */
+export function toModelRouteSummary(route: ModelRouteRecord) {
+  const base = {
+    id: route.id,
+    kind: route.kind,
+    label: route.label,
+    data_classes_allowed: [...route.data_classes_allowed],
+    probe: { ...route.probe },
+  };
+  if (route.kind === "local_openai_compatible") {
+    return { ...base, baseUrl: route.baseUrl };
+  }
+  return { ...base, driverKind: route.driverKind };
+}
+
 export type AuthorizeBeforeNetworkInput = {
   readonly driverKind: string;
   readonly providerInstanceId: string;
@@ -114,8 +171,8 @@ export const authorizeBeforeNetworkWithRegistry = Effect.fn(
   });
 });
 
-/** Production default: empty registry + provisional hosted routes (private-code allowed). */
-export const layer: Layer.Layer<ModelRouteGate> = layerFromRegistry(new ModelRouteRegistry());
+/** Production default: shared empty registry + provisional hosted routes (private-code allowed). */
+export const layer: Layer.Layer<ModelRouteGate> = layerFromRegistry(sharedModelRouteRegistry);
 
 export function layerFromRegistry(registry: ModelRouteRegistry): Layer.Layer<ModelRouteGate> {
   return Layer.succeed(

@@ -7,7 +7,9 @@ import {
   classifyProjectDataClass,
   hostedRouteId,
   isModelRouteAuthorizationError,
+  listRoutesForDisplay,
   provisionalHostedRoute,
+  toModelRouteSummary,
 } from "./ModelRouteGate.ts";
 import { ModelRouteRegistry, type HostedAgentRoute } from "./ModelRouteRegistry.ts";
 
@@ -49,3 +51,22 @@ effectIt.effect("allows a provisional hosted route for private-code when none is
     });
   }),
 );
+
+it("lists provisional routes for Settings when the registry is empty", () => {
+  const listed = listRoutesForDisplay(new ModelRouteRegistry());
+  expect(listed.source).toBe("provisional");
+  expect(listed.routes.map((route) => route.id)).toEqual([
+    "local:openai-compatible:default",
+    "hosted:codex",
+  ]);
+  const summary = toModelRouteSummary(listed.routes[0]!);
+  expect(summary.data_classes_allowed).toContain("private-code");
+  expect(summary.probe.tool_calls).toBe("unprobed");
+});
+
+it("lists registered routes when the registry is non-empty", () => {
+  const listed = listRoutesForDisplay(new ModelRouteRegistry([publicOnly]));
+  expect(listed.source).toBe("registry");
+  expect(listed.routes).toHaveLength(1);
+  expect(listed.routes[0]!.data_classes_allowed).toEqual(["public"]);
+});

@@ -70,6 +70,14 @@ describe("WebSocket RPC contracts", () => {
     expect(Exit.isFailure(decodeRestore({ cwd: "D:\\repo" }))).toBe(true);
   });
 
+  it("registers Z-11 modelGateway.listRoutes RPC", () => {
+    const list = WsRpcGroup.requests.get(WS_METHODS.modelGatewayListRoutes);
+    if (list === undefined) throw new Error("modelGateway.listRoutes is not registered");
+
+    const decode = Schema.decodeUnknownExit(list.payloadSchema);
+    expect(Exit.isSuccess(decode({}))).toBe(true);
+  });
+
   it("registers Z-31 checkpoint selection reject RPC", () => {
     const reject = WsRpcGroup.requests.get(WS_METHODS.vcsRejectCheckpointSelection);
     if (reject === undefined) throw new Error("vcs.rejectCheckpointSelection is not registered");
