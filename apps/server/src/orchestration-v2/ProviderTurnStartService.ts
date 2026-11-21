@@ -28,6 +28,7 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as ModelRouteGate from "../modelGateway/ModelRouteGate.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -145,6 +146,7 @@ export const layer: Layer.Layer<
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
   | RuntimePolicy.RuntimePolicyV2
+  | ModelRouteGate.ModelRouteGate
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
@@ -161,6 +163,7 @@ export const layer: Layer.Layer<
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
+    const modelRouteGate = yield* ModelRouteGate.ModelRouteGate;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
 
     const resolveRecreateBase = Effect.fn("ProviderTurnStartService.resolveRecreateBase")(
@@ -522,6 +525,7 @@ export const layer: Layer.Layer<
           readonly title: string;
           readonly error: Error;
           readonly message?: string;
+          readonly failureClass?: "provider_error" | "permission_error" | "validation_error";
         }) {
           const nestedCause = "cause" in failed.error ? failed.error.cause : undefined;
           yield* settleRunBeforeStart({
@@ -543,7 +547,7 @@ export const layer: Layer.Layer<
                     : typeof nestedCause === "string"
                       ? nestedCause
                       : failed.error.message),
-                class: "provider_error",
+                class: failed.failureClass ?? "provider_error",
               }),
             },
           });
@@ -792,6 +796,23 @@ export const layer: Layer.Layer<
           ),
         });
         if (!repaired.committed) return;
+      }
+      // Z-11: refuse unauthorized routes before any provider network / session open.
+      const routeAuth = yield* Effect.result(
+        modelRouteGate.authorizeBeforeNetwork({
+          driverKind: providerThread.driver,
+          providerInstanceId: run.providerInstanceId,
+        }),
+      );
+      if (routeAuth._tag === "Failure") {
+        yield* settleStartFailure({
+          signal: "model-route-unauthorized",
+          title: "Model route not authorized",
+          error: routeAuth.failure,
+          message: routeAuth.failure.message,
+          failureClass: "permission_error",
+        });
+        return;
       }
       const sessionResult = yield* Effect.result(
         providerSessions.open({

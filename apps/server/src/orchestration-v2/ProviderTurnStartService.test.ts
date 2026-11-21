@@ -54,6 +54,8 @@ import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import * as ModelRouteGate from "../modelGateway/ModelRouteGate.ts";
+import { ModelRouteRegistry, type HostedAgentRoute } from "../modelGateway/ModelRouteRegistry.ts";
 
 const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
 
@@ -193,6 +195,7 @@ function startWithMissingWorktree(
         }),
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({ startRootRun }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
+        ModelRouteGate.layer,
       ),
     ),
   );
@@ -303,6 +306,8 @@ function makeLocalCommandHarness(input: {
     readonly nativeForkFrom?: "idle" | "busy";
     readonly switchedProvider?: boolean;
   };
+  /** Override Z-11 model route gate (default allows provisional hosted routes). */
+  readonly modelRouteGateLayer?: Layer.Layer<ModelRouteGate.ModelRouteGate>;
 }) {
   const settledRuns: Array<string> = [];
   const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
@@ -1002,6 +1007,7 @@ function makeLocalCommandHarness(input: {
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({
           resolve: resolveRuntimePolicy,
         }),
+        input.modelRouteGateLayer ?? ModelRouteGate.layer,
       ),
     ),
   );
@@ -1650,6 +1656,53 @@ effectIt.effect("terminalizes a starting run when its provider session cannot op
       },
     ]);
   }),
+);
+
+effectIt.effect(
+  "Z-11 refuses a turn before session open when the route disallows the project data class",
+  () =>
+    Effect.gen(function* () {
+      const publicOnlyCodex: HostedAgentRoute = {
+        id: ModelRouteGate.hostedRouteId("codex"),
+        kind: "hosted_agent",
+        label: "Codex (public only)",
+        driverKind: "codex",
+        effectiveBaseUrl: "https://chatgpt.com/backend-api",
+        data_classes_allowed: ["public"],
+        probe: {
+          tool_calls: "pass",
+          json_schema: "pass",
+          context_tokens: 128_000,
+          fim: "fail",
+          latency_p50_ms: 400,
+          locality: "remote",
+        },
+      };
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        modelRouteGateLayer: ModelRouteGate.layerFromRegistry(
+          new ModelRouteRegistry([publicOnlyCodex]),
+        ),
+      });
+
+      yield* harness.start;
+
+      expect(harness.open).not.toHaveBeenCalled();
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+      const projection = harness.projection();
+      expect(projection.runs.at(-1)).toMatchObject({ status: "failed", startedAt: null });
+      expect(harness.settledRuns).toEqual(["failed"]);
+      expect(projection.turnItems).toMatchObject([
+        {
+          type: "error",
+          status: "failed",
+          failure: {
+            class: "permission_error",
+            message: expect.stringContaining("not authorized for data class private-code"),
+          },
+        },
+      ]);
+    }),
 );
 
 effectIt.effect("leaves the run starting when a session-open failure will be retried", () =>
