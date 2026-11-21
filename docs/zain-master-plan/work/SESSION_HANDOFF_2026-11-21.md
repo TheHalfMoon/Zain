@@ -1,7 +1,7 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = (Z-22 commit — fill after commit)
+HEAD = `09f57a60` (Z-22 unsigned trust / uninstall)
 
 ## Implementation ledger
 
@@ -23,7 +23,7 @@ HEAD = (Z-22 commit — fill after commit)
 
 ## Session commits (newest first)
 
-- (pending SHA) — Z-22 unsigned trust posture + uninstall diff harness (GATE-PKG-02 PASS run3)
+- `09f57a60` — Z-22 unsigned trust posture + uninstall diff harness (GATE-PKG-02 PASS run3)
 - `3b76d8c0` — Z-31 DiffPanel Accept/Reject UI + client `rejectCheckpointSelection`
 - `773e5240` — Z-31 `vcs.rejectCheckpointSelection` + hunk/file restore tests
 - `af3e2055` — Z-13 external-editor journey + fake `code.exe` argv recorder
