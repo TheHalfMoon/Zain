@@ -131,6 +131,155 @@ it.effect("preserves async questions across startup and shutdown", () => {
   }).pipe(Effect.provide(layer));
 });
 
+/**
+ * GATE-REC-01 residual (supervised / AskUserQuestion): a reconstructable live
+ * user_input_request must survive process-loss reconcile as message-capable so
+ * the UI can still show/answer the card after restart. Approvals without text
+ * expire; this path is for questions with non-empty question text.
+ */
+it.effect(
+  "converts reconstructable live user_input requests to message and keeps question cards pending",
+  () => {
+    const threadId = ThreadId.make("thread_supervised_question_recovery");
+    const runId = RunId.make("run_supervised_question_recovery");
+    const nodeId = NodeId.make("node_supervised_question_recovery");
+    const requestId = RuntimeRequestId.make("request_supervised_question_recovery");
+    const itemId = TurnItemId.make("item_supervised_question_recovery");
+    let committedInput: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null =
+      null;
+    const projection = {
+      thread: {
+        id: threadId,
+        creationSource: "web",
+        lineage: { parentThreadId: null, rootThreadId: threadId, relationshipToParent: "root" },
+      },
+      runtimeRequests: [
+        {
+          id: requestId,
+          nodeId,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("lost-session-supervised"),
+          },
+        },
+      ],
+      providerSessions: [],
+      providerThreads: [],
+      providerTurns: [],
+      runs: [
+        {
+          id: runId,
+          status: "waiting",
+          providerInstanceId: ProviderInstanceId.make("claude"),
+        },
+      ],
+      attempts: [],
+      nodes: [
+        {
+          id: nodeId,
+          threadId,
+          runId,
+          kind: "user_input_request",
+          status: "waiting",
+          runtimeRequestId: requestId,
+        },
+      ],
+      subagents: [],
+      messages: [],
+      turnItems: [
+        {
+          id: itemId,
+          type: "user_input_request",
+          threadId,
+          runId,
+          nodeId,
+          status: "waiting",
+          requestId,
+          questions: [
+            { id: "color", header: "Color", question: "Which color?", options: [] },
+            {
+              id: "note",
+              header: "Note",
+              question: "Anything else?",
+              options: [],
+              required: false,
+            },
+          ],
+        },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const layer = ProviderRuntimeRecovery.layer.pipe(
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getRecoveryThreadIds: () => Effect.succeed([threadId]),
+            getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+          }),
+          Layer.mock(EventSink.EventSinkV2)({
+            commitCommand: (input) => {
+              committedInput = input;
+              return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+            },
+          }),
+          IdAllocator.layer,
+          Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+            runRecoveryOnce: Effect.succeed(false),
+          }),
+          Layer.mock(EffectOutbox.EffectOutboxV2)({
+            listByCommandId: () => Effect.succeed([]),
+            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          }),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const summary =
+        yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+      assert.equal(summary.terminalizedRuns, 1);
+      assert.equal(summary.closedRequests, 0);
+
+      const events = committedInput?.events ?? [];
+      const requestUpdate = events.find(
+        (event) => event.type === "runtime-request.updated" && event.payload.id === requestId,
+      );
+      assert.isDefined(requestUpdate);
+      if (requestUpdate?.type === "runtime-request.updated") {
+        assert.equal(requestUpdate.payload.status, "pending");
+        assert.deepEqual(requestUpdate.payload.responseCapability, { type: "message" });
+      }
+
+      assert.isFalse(
+        events.some(
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.id === itemId &&
+            event.payload.status === "cancelled",
+        ),
+        "user_input_request turn item must stay pending/waiting for post-restart answer",
+      );
+      assert.isFalse(
+        events.some(
+          (event) =>
+            event.type === "node.updated" &&
+            event.payload.id === nodeId &&
+            event.payload.status === "cancelled",
+        ),
+        "question node must stay waiting so the card remains answerable",
+      );
+
+      const runUpdate = events.find((event) => event.type === "run.updated");
+      assert.equal(
+        runUpdate?.type === "run.updated" ? runUpdate.payload.status : null,
+        "cancelled",
+      );
+    }).pipe(Effect.provide(layer));
+  },
+);
+
 it.effect(
   "preserves a replayable waiting run while cancelling its process-bound background work",
   () => {

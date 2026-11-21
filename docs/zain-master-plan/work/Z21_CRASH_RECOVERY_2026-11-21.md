@@ -1,7 +1,7 @@
 # Z-21 — Session / workspace restore + crash-recovery (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **DONE_UNREVIEWED** (GATE-J13 Increment-1 reopen met: 3 consecutive installed unclean-kill passes; GATE-REC-01 still **NOT_MET** — supervised prompts, worktrees UI, mid-capture kill remain)
+STATUS = **DONE_UNREVIEWED** (GATE-J13 Increment-1 reopen met: 3 consecutive installed unclean-kill passes; GATE-REC-01 still **NOT_MET** — Increment 4 proved supervised **DB+recovery** preserve/answer path; UI re-show journey, worktrees UI, mid-capture kill remain)
 
 ## Contract (read)
 
@@ -78,20 +78,20 @@ vp test run src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts -t "canc
 
 ## Verified this increment
 
-| Check                                                            | Result                                                                                    |
-| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Donor recovery services + outbox reconcile present               | Yes (inventory)                                                                           |
-| Unit: `ProviderRuntimeRecoveryService` “cancels a stale waiting” | **PASS** (1 passed / 13 skipped, `vp test run`, ~45s)                                     |
-| Fixture projects/threads persist in `statev2.sqlite`             | Yes (fixture inspect + journey DB assert)                                                 |
-| Unclean kill + UI reopen on installed build                      | **PASS** `J13_PASSED_INCREMENT1` — `D:\zain-build\journey-j13\run5\j13-results.json`      |
-| Mid-turn kill → turn marked cancelled/interrupted                | **PASS** `J13_PASSED_INCREMENT2` — `D:\zain-build\journey-j13\mid-turn1\j13-results.json` |
-| Checkpoint `git fsck` after unclean kill (seeded hidden ref)     | **PASS** (same mid-turn1 run; seeded ref, not mid-capture kill)                           |
-| Three consecutive installed unclean-kill reopen runs (GATE-J13)  | **PASS** — `consec-1` / `consec-2` / `consec-3` all `J13_PASSED_INCREMENT1`               |
-| Supervised pending prompts re-shown                              | **Gap**                                                                                   |
-| Worktrees re-shown in UI                                         | **Gap** (fixture `worktree_path` null)                                                    |
-| Kill during live `checkpoint.capture` + outbox requeue           | **Gap** (fsck only covers seeded refs after kill, not capture-in-flight)                  |
-| GATE-J13                                                         | **MET** (Increment-1 reopen path; 3 consecutive installed runs)                           |
-| GATE-REC-01                                                      | Still **NOT_MET** (supervised / worktrees / mid-capture gaps)                             |
+| Check                                                            | Result                                                                                                                                                             |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Donor recovery services + outbox reconcile present               | Yes (inventory)                                                                                                                                                    |
+| Unit: `ProviderRuntimeRecoveryService` “cancels a stale waiting” | **PASS** (1 passed / 13 skipped, `vp test run`, ~45s)                                                                                                              |
+| Fixture projects/threads persist in `statev2.sqlite`             | Yes (fixture inspect + journey DB assert)                                                                                                                          |
+| Unclean kill + UI reopen on installed build                      | **PASS** `J13_PASSED_INCREMENT1` — `D:\zain-build\journey-j13\run5\j13-results.json`                                                                               |
+| Mid-turn kill → turn marked cancelled/interrupted                | **PASS** `J13_PASSED_INCREMENT2` — `D:\zain-build\journey-j13\mid-turn1\j13-results.json`                                                                          |
+| Checkpoint `git fsck` after unclean kill (seeded hidden ref)     | **PASS** (same mid-turn1 run; seeded ref, not mid-capture kill)                                                                                                    |
+| Three consecutive installed unclean-kill reopen runs (GATE-J13)  | **PASS** — `consec-1` / `consec-2` / `consec-3` all `J13_PASSED_INCREMENT1`                                                                                        |
+| Supervised pending prompts re-shown                              | **Partial** — Increment 4: recovery unit + runtimeLayer prove cards stay pending/answerable after reconcile; **Electron UI re-show after unclean kill still open** |
+| Worktrees re-shown in UI                                         | **Gap** (fixture `worktree_path` null)                                                                                                                             |
+| Kill during live `checkpoint.capture` + outbox requeue           | **Gap** (fsck only covers seeded refs after kill, not capture-in-flight)                                                                                           |
+| GATE-J13                                                         | **MET** (Increment-1 reopen path; 3 consecutive installed runs)                                                                                                    |
+| GATE-REC-01                                                      | Still **NOT_MET** (UI supervised re-show / worktrees / mid-capture gaps)                                                                                           |
 
 ### run5 results (Increment 1 — installed `Zain.exe`)
 
@@ -139,17 +139,56 @@ consec-3: JOURNEY_STATUS=J13_PASSED_INCREMENT1
 
 Shared step mask (all three): `fixtureSeed/checkpointSeed/launch/projectThreadVisible/uncleanKill/checkpointFsck/dbPersistence/relaunch/restoreProjectThread=PASS`; mid-turn steps `SKIP`.
 
+## Increment 4 deliverables (supervised prompts — DB+recovery proof)
+
+Honest scope: **no new Electron `--supervised` journey** this increment (j13 UI unclean-kill is heavy/flaky for prompt seeding). Prefer proving donor recovery already in tree.
+
+### Donor behavior (research)
+
+`ProviderRuntimeRecoveryService.reconcileProjection`:
+
+1. Pending `runtimeRequests` with `kind === "user_input"`, `responseCapability.type === "live"`, and a matching `user_input_request` turn item with non-empty question text are **reconstructable**.
+2. Reconcile rewrites those requests to `responseCapability: { type: "message" }` (lost live provider callback cannot resume; a new user message can answer).
+3. Nodes / turn items for those requests are excluded from process-loss cancel (`messageRequestNodeIds`), so cards stay **waiting/pending**.
+4. The in-flight run is still terminalized (`cancelled`). Approvals / empty-text / provider-native subagent questions expire or cancel.
+
+Already-message-capable async questions need no write (`preserves async questions across startup and shutdown`).
+
+### Proof runs (2026-11-21)
+
+```powershell
+cd D:\Zain-Dev\apps\server
+
+# Unit: live AskUserQuestion → message + cards not cancelled
+vp test run src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts `
+  -t "converts reconstructable live user_input|preserves async questions"
+# → 2 passed
+
+# Integration: reconcile keeps cards pending + answerable after startup/shutdown
+vp test run src/orchestration-v2/runtimeLayer.test.ts `
+  -t "recovers only reconstructable user questions|answers an async question after its provider exits"
+# → 3 passed
+```
+
+| Check                                                                                                                       | Result                           |
+| --------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| Unit: convert live `user_input` → `message`; do not cancel question node/item                                               | **PASS** (new focused test)      |
+| Unit: already-`message` async question needs no process-loss write                                                          | **PASS**                         |
+| Integration: reconstructable questions stay pending on startup/shutdown reconcile; answerable via `runtime-request.respond` | **PASS** (2× each + answer-once) |
+
+Not claimed: installed UI still shows the AskUserQuestion / supervised card after unclean kill + relaunch.
+
 ## Remaining GATE-REC-01 gaps (honest)
 
-1. Supervised / pending user-input prompts re-shown after crash.
+1. Supervised / pending user-input prompts **re-shown in installed UI** after unclean kill (DB+recovery path proven in Increment 4; Electron journey still open — optional `j13 --supervised`).
 2. Worktrees re-shown in UI (fixture has null `worktree_path`).
 3. Kill **during** `checkpoint.capture` (outbox requeue path) — current fsck only proves seeded hidden refs survive unclean kill.
 4. Wire status remains `cancelled` (not literal `interrupted`).
 
-GATE-J13 (3 consecutive installed unclean-kill reopen) is **MET**. GATE-REC-01 remains **NOT_MET** until the gaps above close.
+GATE-J13 (3 consecutive installed unclean-kill reopen) is **MET**. GATE-REC-01 remains **NOT_MET** until gaps 1–3 close (or gap 1 is accepted as recovery-only with an explicit contract note).
 
 ## Next increments (small)
 
 1. Kill during `checkpoint.capture`; assert outbox requeue + `git fsck` on checkpoint refs created mid-capture.
-2. Supervised / pending user-input preservation (recovery already keeps some async questions — cover with journey).
+2. Optional: `j13-resume-interrupted.ts --supervised` seeds pending `user_input_request` in statev2, unclean-kills, relaunches, asserts prompt visible/answerable in UI.
 3. Worktree fixture + UI restore assert.

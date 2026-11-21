@@ -15,7 +15,7 @@ SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`
 
 ## Session highlights (latest)
 
-- Z-21: mid-turn kill + seeded checkpoint fsck PASS; GATE-J13 MET (consec×3); GATE-REC-01 still open (supervised / worktrees / mid-capture)
+- Z-21: GATE-J13 MET; Inc-4 supervised DB+recovery PASS (live→message); GATE-REC-01 still open (UI supervised re-show / worktrees / mid-capture)
 - Z-17 Inc 3: `no-raw-theme-hex.ts` 0 unlisted / 311 excepted; T3 SVG marks quarantined; public favicons → Zain prod; GATE-ID-01 / GATE-A11Y-01 still NOT_MET
 - F-14: keyboard/focus inventory + `scripts/a11y/keyboard-smoke.ts` 14/14 source asserts
 - Z-14: `--diff-probe` Uncommitted path **185 ms OK** (`…T12-59-06-907Z.csv`); expand n=5 next
@@ -23,7 +23,7 @@ SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`
 ## Next eligible
 
 1. Z-14 expand diff/terminal/agent n=5; 50k fixture or founder accept SCALED; T3 compare needs founder download approval
-2. GATE-REC-01 residuals (supervised prompts, worktrees UI, mid-capture kill)
+2. GATE-REC-01 residuals (optional j13 `--supervised` UI, worktrees UI, mid-capture kill)
 3. Z-17 Icon Composer PNG/ICO redraw + shrink hex exceptions; F-14 Electron keyboard walkthrough; JetBrains Mono OFL vendor
 4. Rebuild NSIS when shipping Jade + gateway Settings
 5. Expand Z-11 fixtures to 20 OR founder accept SCALED
