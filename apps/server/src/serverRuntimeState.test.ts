@@ -38,7 +38,7 @@ const startBesideBootService = Effect.fn("test.startBesideBootService")(function
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "zain-owner-boot-service-" });
-  const zainHome = path.join(root, ".t3");
+  const zainHome = path.join(root, ".zain");
   const serviceHome = input.unitServesOtherHome ? path.join(root, "other") : zainHome;
   for (const home of [zainHome, serviceHome]) {
     yield* fs.makeDirectory(path.join(home, "userdata"), { recursive: true });
