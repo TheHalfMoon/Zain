@@ -1,11 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off
 /**
- * J13 / GATE-J13 (Z-21): unclean desktop kill + relaunch restores fixture project/thread.
- * Increment 2 (--mid-turn): replay provider + kill during assistant stream; assert run
- * terminalized (cancelled), thread re-openable, and git fsck on seeded checkpoint refs.
- * Increment 6 (--worktree, default on): real git worktree + fixture worktree_path; assert
- * DB + `git worktree list` survive kill/relaunch (UI branch chrome still optional).
- * Note: j13-external-editor.ts is Z-13; this file owns UX/registry J13.
+ * J13 / Z-21: unclean kill + relaunch restores project/thread (+ Inc-6 worktree_path).
+ * --mid-turn: cancel mid-stream + fsck. --no-worktree: skip worktree seed. Owns UX J13.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
