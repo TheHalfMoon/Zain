@@ -2454,9 +2454,17 @@ code {
   margin: 0;
 }
 
+/* Suppress the browser default on mouse focus; keyboard gets a Zain ring
+   (matches [data-workspace-area]:focus-visible) without a persistent caret halo. */
 .composer-tiptap:focus,
 .composer-tiptap .ProseMirror:focus {
   outline: none;
+}
+
+.composer-tiptap:focus-visible,
+.composer-tiptap .ProseMirror:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 .composer-tiptap :not(pre) > code {

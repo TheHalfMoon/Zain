@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
- * F-14 Increment 1: keyboard/focus source gate for kept UI surfaces.
- * Asserts critical aria-label / focus markers exist in apps/web source.
- * Optional --electron probe honestly SKIPs when Zain.exe is missing or busy.
+ * F-14 source gate: aria/focus markers + TipTap focus-visible ring.
+ * Optional --electron probe SKIPs when Zain.exe is missing or busy.
  * Does NOT claim GATE-A11Y-01.
  */
 import * as NodeChildProcess from "node:child_process";
@@ -51,6 +50,21 @@ const REQUIRED: ReadonlyArray<{
     file: "components/ComposerPromptEditorTiptap.tsx",
     pattern: /role:\s*"textbox"/,
     description: "TipTap editor role=textbox",
+  },
+  {
+    id: "composer-tiptap-focus-visible-css",
+    surface: "composer",
+    file: "index.css",
+    pattern: /\.composer-tiptap:focus-visible[\s\S]{0,160}?outline:\s*2px\s+solid\s+var\(--ring\)/,
+    description: "TipTap composer :focus-visible ring uses var(--ring)",
+  },
+  {
+    id: "composer-tiptap-focus-visible-class",
+    surface: "composer",
+    file: "components/ComposerPromptEditorTiptap.tsx",
+    pattern:
+      /composer-tiptap[\s\S]{0,280}?focus-visible:outline-2[\s\S]{0,80}?focus-visible:outline-ring/,
+    description: "TipTap editor className exposes focus-visible outline-ring",
   },
   {
     id: "diff-scope-label",
@@ -233,7 +247,7 @@ export function probeElectron(executable = defaultInstalledExe()): ElectronProbe
   return {
     status: "READY",
     reason:
-      "executable present and no Zain process detected — UI keyboard walkthrough not automated in Increment 1",
+      "executable present and no Zain process detected — UI keyboard walkthrough not automated in Increment 1–2",
     executable,
     runningCount,
   };
