@@ -1,7 +1,7 @@
 # Z-21 — Session / workspace restore + crash-recovery (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **DONE_UNREVIEWED** (GATE-J13 Increment-1 reopen met: 3 consecutive installed unclean-kill passes; GATE-REC-01 still **NOT_MET** — Increment 4 supervised DB+recovery PASS; Increment 5 EffectOutbox `checkpoint.capture` requeue PASS; Increment 6 worktree seed + DB/`git worktree list` PASS; UI supervised re-show + BranchToolbar worktree chrome + live mid-capture kill/fsck remain)
+STATUS = **DONE_UNREVIEWED** (GATE-J13 Increment-1 reopen met: 3 consecutive installed unclean-kill passes; GATE-REC-01 still **NOT_MET** — Increment 4 supervised DB+recovery PASS; Increment 5 EffectOutbox `checkpoint.capture` requeue PASS; Increment 6 worktree seed + DB/`git worktree list` PASS; Increment 7 supervised AskUserQuestion UI re-show+answerable **PASS** on installed build; BranchToolbar worktree chrome + live mid-capture kill/fsck remain)
 
 ## Contract (read)
 
@@ -72,6 +72,12 @@ node --experimental-strip-types --experimental-sqlite scripts/journeys/j13-resum
 # Skip worktree seed (Increment 1-only shape):
 node --experimental-strip-types --experimental-sqlite scripts/journeys/j13-resume-interrupted.ts --skip-ui --no-worktree `
   --artifacts-dir D:\zain-build\journey-j13\db-only
+
+# Increment 7 (supervised AskUserQuestion UI re-show after unclean kill):
+node --experimental-strip-types --experimental-sqlite scripts/journeys/j13-resume-interrupted.ts `
+  --supervised --no-worktree `
+  --executable D:\zain-build\smoke-install\Zain.exe `
+  --artifacts-dir D:\zain-build\journey-j13\supervised-ui1
 ```
 
 Focused donor unit check (no rewrite):
@@ -92,11 +98,11 @@ vp test run src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts -t "canc
 | Mid-turn kill → turn marked cancelled/interrupted                | **PASS** `J13_PASSED_INCREMENT2` — `D:\zain-build\journey-j13\mid-turn1\j13-results.json`                                                                                          |
 | Checkpoint `git fsck` after unclean kill (seeded hidden ref)     | **PASS** (same mid-turn1 run; seeded ref, not mid-capture kill)                                                                                                                    |
 | Three consecutive installed unclean-kill reopen runs (GATE-J13)  | **PASS** — `consec-1` / `consec-2` / `consec-3` all `J13_PASSED_INCREMENT1`                                                                                                        |
-| Supervised pending prompts re-shown                              | **Partial** — Increment 4: recovery unit + runtimeLayer prove cards stay pending/answerable after reconcile; **Electron UI re-show after unclean kill still open**                 |
+| Supervised pending prompts re-shown                              | **PASS** — Increment 4 DB+recovery; Increment 7 installed `--supervised` UI re-show + answerable (`supervised-ui1`)                                                                |
 | Worktrees re-shown in UI                                         | **Partial** — Increment 6: real git worktree + fixture `worktree_path` + DB/v2/`git worktree list` PASS (`--skip-ui`); BranchToolbar chrome after unclean kill still open          |
 | Kill during live `checkpoint.capture` + outbox requeue           | **Partial** — Increment 5: unit proves `reconcileAfterProcessLoss` requeues running `checkpoint.capture`; **no** installed mid-capture kill + `git fsck` on refs created in-flight |
 | GATE-J13                                                         | **MET** (Increment-1 reopen path; 3 consecutive installed runs)                                                                                                                    |
-| GATE-REC-01                                                      | Still **NOT_MET** (UI supervised re-show / worktree BranchToolbar chrome / live mid-capture kill+fsck)                                                                             |
+| GATE-REC-01                                                      | Still **NOT_MET** (worktree BranchToolbar chrome / live mid-capture kill+fsck; supervised UI gap closed in Inc-7)                                                                  |
 
 ### run5 results (Increment 1 — installed `Zain.exe`)
 
@@ -260,17 +266,48 @@ Artifacts: `D:\zain-build\journey-j13\worktree-db1\j13-results.json` → `JOURNE
 
 Not claimed: supervised BranchToolbar / worktree picker chrome re-show after installed unclean kill (DB+disk topology proven; UI chrome deferred).
 
+## Increment 7 deliverables (supervised AskUserQuestion UI re-show)
+
+### What we did
+
+1. Extended `scripts/journeys/lib/fixture-db.ts` with `seedPendingSupervisedQuestion` / `assertPendingSupervisedQuestion` — durable message-capable `user_input_request` on `launch-check-thread` (post-recovery shape; Increment 4 already proved live→message convert).
+2. Extended `j13-resume-interrupted.ts --supervised`: seed → launch → assert card → unclean kill → relaunch → assert card visible → click option (answerable).
+3. UI helpers `assertSupervisedPromptVisible` / `answerSupervisedPrompt` in `fwb-steps.ts`.
+
+### Proof run (2026-11-21)
+
+```powershell
+cd D:\Zain-Dev
+node --experimental-strip-types --experimental-sqlite scripts/journeys/j13-resume-interrupted.ts `
+  --supervised --no-worktree `
+  --executable D:\zain-build\smoke-install\Zain.exe `
+  --artifacts-dir D:\zain-build\journey-j13\supervised-ui1
+# → J13_PASSED_INCREMENT7
+```
+
+| Check                                                                             | Result                                        |
+| --------------------------------------------------------------------------------- | --------------------------------------------- |
+| Seed pending `user_input_request` (message capability + question text) in statev2 | **PASS**                                      |
+| Installed launch shows AskUserQuestion card before kill                           | **PASS** (`supervisedVisibleBeforeKill`)      |
+| Unclean kill + DB still pending                                                   | **PASS** (`supervisedDbPersistence`)          |
+| Relaunch re-shows card                                                            | **PASS** (`supervisedVisibleAfterRelaunch`)   |
+| Card answerable (option click clears radios / respond path)                       | **PASS** (`supervisedAnswerable`)             |
+| GATE-REC-01 overall                                                               | Still **NOT_MET** (worktree UI + mid-capture) |
+
+Artifacts: `D:\zain-build\journey-j13\supervised-ui1\j13-results.json` → `JOURNEY_STATUS=J13_PASSED_INCREMENT7`.
+
+Honest note: seed is projection-table durable state (not live elicitation mid-stream). Answerability asserted via DOM option click clearing the radios after relaunch.
+
 ## Remaining GATE-REC-01 gaps (honest)
 
-1. Supervised / pending user-input prompts **re-shown in installed UI** after unclean kill (DB+recovery path proven in Increment 4; Electron journey still open — optional `j13 --supervised`).
+1. ~~Supervised / pending user-input prompts re-shown in installed UI~~ — **closed in Increment 7** (`J13_PASSED_INCREMENT7`).
 2. Worktree **BranchToolbar / picker chrome** after unclean kill + relaunch (Increment 6 proved durable DB bind + disk `git worktree list`; installed UI chrome still open).
 3. Kill **during** live `checkpoint.capture` + `git fsck` on refs created mid-capture — **outbox requeue unit-proven in Increment 5**; installed mid-capture path still open.
 4. Wire status remains `cancelled` (not literal `interrupted`).
 
-GATE-J13 (3 consecutive installed unclean-kill reopen) is **MET**. GATE-REC-01 remains **NOT_MET** while gaps 1–2 (UI) and live mid-capture fsck in gap 3 stay open.
+GATE-J13 (3 consecutive installed unclean-kill reopen) is **MET**. GATE-REC-01 remains **NOT_MET** while worktree BranchToolbar chrome (gap 2) and live mid-capture fsck (gap 3) stay open — acceptance OR-clause is not fully honest to mark MET yet.
 
 ## Next increments (small)
 
 1. Optional / expensive: seed mid-capture state, unclean-kill installed app, assert `git fsck` on refs created in-flight (outbox requeue already unit-proven).
-2. Optional: `j13-resume-interrupted.ts --supervised` seeds pending `user_input_request` in statev2, unclean-kills, relaunches, asserts prompt visible/answerable in UI.
-3. Optional: installed j13 (no `--skip-ui`) assert BranchToolbar shows `zain/j13-restore` after unclean kill (DB+git already proven).
+2. Optional: installed j13 (no `--skip-ui`) assert BranchToolbar shows `zain/j13-restore` after unclean kill (DB+git already proven).

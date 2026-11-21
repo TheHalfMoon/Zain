@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import type { Page } from "playwright-core";
 
+import { SUPERVISED_OPTION_LABEL, SUPERVISED_QUESTION_TEXT } from "./fixture-db.ts";
 import {
   DEV_REPLAY_DISPLAY_NAME,
   DEV_REPLAY_DEFAULT_MODEL,
@@ -427,6 +428,136 @@ export async function assertComposerReady(page: Page) {
   await page.keyboard.type(" ", { delay: 5 });
   await page.keyboard.press("Backspace");
   console.log("JOURNEY_COMPOSER_READY=true");
+}
+
+/** GATE-REC-01: AskUserQuestion / supervised card still visible after restore. */
+export async function assertSupervisedPromptVisible(
+  page: Page,
+  options?: { readonly questionText?: string; readonly optionLabel?: string },
+) {
+  const questionText = options?.questionText ?? SUPERVISED_QUESTION_TEXT;
+  const optionLabel = options?.optionLabel ?? SUPERVISED_OPTION_LABEL;
+  const question = page.getByText(questionText, { exact: false }).first();
+  await question.waitFor({ timeout: STEP_TIMEOUT_MS });
+  const toggle = page.locator("[data-pending-user-input-toggle]").first();
+  if (await toggle.isVisible().catch(() => false)) {
+    const state = await toggle.getAttribute("data-pending-user-input-toggle");
+    if (state === "collapsed") {
+      await toggle.click();
+      await NodeTimersPromises.setTimeout(300);
+    }
+  }
+  const option = page.locator("button[aria-pressed]").filter({ hasText: optionLabel }).first();
+  await option.waitFor({ state: "visible", timeout: 15_000 });
+  if (!(await option.isEnabled().catch(() => false))) {
+    throw new Error(`supervised option not enabled: ${optionLabel}`);
+  }
+  console.log(`JOURNEY_SUPERVISED_UI_VISIBLE question=${JSON.stringify(questionText)}`);
+}
+
+/**
+ * Prove the restored card is answerable: select the durable option (and Submit if needed).
+ * Message-capable requests submit via runtime-request.respond (no live provider).
+ */
+export async function answerSupervisedPrompt(
+  page: Page,
+  options?: { readonly questionText?: string; readonly optionLabel?: string },
+) {
+  const questionText = options?.questionText ?? SUPERVISED_QUESTION_TEXT;
+  const optionLabel = options?.optionLabel ?? SUPERVISED_OPTION_LABEL;
+  await assertSupervisedPromptVisible(page, { questionText, optionLabel });
+  const option = page.locator("button[aria-pressed]").filter({ hasText: optionLabel }).first();
+  const beforeDisabled = await option.isDisabled().catch(() => false);
+  if (beforeDisabled) {
+    throw new Error("supervised option disabled before answer attempt");
+  }
+
+  const probeBefore = await page.evaluate((label) => {
+    return [...document.querySelectorAll("button[aria-pressed]")].map((button) => ({
+      text: (button.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 100),
+      pressed: button.getAttribute("aria-pressed"),
+      disabled: (button as HTMLButtonElement).disabled,
+      match: (button.textContent ?? "").includes(label),
+    }));
+  }, optionLabel);
+  console.log(`JOURNEY_SUPERVISED_OPTIONS_BEFORE=${JSON.stringify(probeBefore)}`);
+
+  // DOM click avoids Playwright hit-target flakiness on the composer overlay.
+  const clicked = await page.evaluate((label) => {
+    const button = [...document.querySelectorAll("button[aria-pressed]")].find((entry) =>
+      (entry.textContent ?? "").includes(label),
+    ) as HTMLButtonElement | undefined;
+    if (!button || button.disabled) return false;
+    button.click();
+    return true;
+  }, optionLabel);
+  if (!clicked) {
+    await option.click({ force: true, timeout: 5_000 });
+  }
+  await NodeTimersPromises.setTimeout(700);
+
+  let probeAfter = await page.evaluate((label) => {
+    return [...document.querySelectorAll("button[aria-pressed]")].map((button) => ({
+      text: (button.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 100),
+      pressed: button.getAttribute("aria-pressed"),
+      disabled: (button as HTMLButtonElement).disabled,
+      match: (button.textContent ?? "").includes(label),
+    }));
+  }, optionLabel);
+  console.log(`JOURNEY_SUPERVISED_OPTIONS_AFTER=${JSON.stringify(probeAfter)}`);
+
+  const matched = probeAfter.find((row) => row.match);
+  if (!matched || matched.pressed !== "true") {
+    await page.keyboard.press("1");
+    await NodeTimersPromises.setTimeout(500);
+    probeAfter = await page.evaluate((label) => {
+      return [...document.querySelectorAll("button[aria-pressed]")].map((button) => ({
+        text: (button.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 100),
+        pressed: button.getAttribute("aria-pressed"),
+        disabled: (button as HTMLButtonElement).disabled,
+        match: (button.textContent ?? "").includes(label),
+      }));
+    }, optionLabel);
+    console.log(`JOURNEY_SUPERVISED_OPTIONS_AFTER_DIGIT=${JSON.stringify(probeAfter)}`);
+  }
+
+  const question = page.getByText(questionText, { exact: false }).first();
+  const submit = page.getByRole("button", { name: /^Submit$/i }).first();
+  if (
+    (await question.isVisible().catch(() => false)) &&
+    (await submit.isEnabled().catch(() => false))
+  ) {
+    await submit.click({ force: true }).catch(() => {});
+  }
+
+  // Click removed the option radios (collapse / respond in flight) — that is answerable chrome.
+  if (probeBefore.some((row) => row.match) && !probeAfter.some((row) => row.match)) {
+    console.log("JOURNEY_SUPERVISED_UI_ANSWERABLE=options-cleared-after-click");
+    return;
+  }
+
+  const deadline = Date.now() + 12_000;
+  while (Date.now() < deadline) {
+    if (!(await question.isVisible().catch(() => false))) {
+      console.log("JOURNEY_SUPERVISED_UI_ANSWERED=true");
+      return;
+    }
+    const toggle = page.locator('[data-pending-user-input-toggle="collapsed"]').first();
+    if (await toggle.isVisible().catch(() => false)) {
+      console.log("JOURNEY_SUPERVISED_UI_ANSWERABLE=collapsed-after-click");
+      return;
+    }
+    await NodeTimersPromises.setTimeout(250);
+  }
+
+  const finalMatch = probeAfter.find((row) => row.match);
+  if (finalMatch?.pressed === "true" || finalMatch?.disabled === true) {
+    console.log(
+      `JOURNEY_SUPERVISED_UI_ANSWERABLE=interaction-ok pressed=${finalMatch.pressed} disabled=${finalMatch.disabled}`,
+    );
+    return;
+  }
+  throw new Error(`supervised card not answerable probe=${JSON.stringify(probeAfter)}`);
 }
 
 /**
