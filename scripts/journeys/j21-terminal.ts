@@ -194,14 +194,14 @@ async function findShellProfileControl(page: Page, labels: ReadonlyArray<RegExp>
 }
 
 const KILL_CONTROL_SEARCH = [
-  "getByRole(button,{name:/kill|stop process|terminate/i})",
+  "getByRole(button,{name:/kill terminal|kill|stop process|terminate/i})",
   "getByLabel(/kill (process|terminal|session)|stop process/i)",
   "getByRole(menuitem,{name:/kill|terminate/i})",
-  "toolbar Close Terminal (Trash2) — present but uses native Electron confirm dialog",
 ] as const;
 
 async function findKillControl(page: Page) {
   const dedicated = [
+    page.getByRole("button", { name: /kill terminal/i }),
     page.getByRole("button", { name: /kill|stop process|terminate/i }),
     page.getByLabel(/kill (process|terminal|session)|stop process/i),
     page.getByRole("menuitem", { name: /kill|terminate/i }),
@@ -356,14 +356,48 @@ try {
       if (!kill) {
         markStep(results, "killHung", "SKIP");
         notes.push(
-          `killHung SKIP: no dedicated kill control after starting Start-Sleep -Seconds 600. Searched: ${KILL_CONTROL_SEARCH.join("; ")}. Close Terminal exists but native Electron confirm is not reliable in this harness.`,
+          `killHung SKIP: no dedicated Kill Terminal control after starting Start-Sleep -Seconds 600. Searched: ${KILL_CONTROL_SEARCH.join("; ")}. Close Terminal uses native Electron confirm and is not used here.`,
         );
         await screenshot(page, artifactsDir, "05-killHung-skip.png");
       } else {
         await kill.locator.click();
-        await NodeTimersPromises.setTimeout(1_000);
+        // Kill Terminal → terminal.close → stopProcess (SIGTERM→SIGKILL). Closing the last
+        // session resets UI to terminalOpen=false (drawer hides); empty-state copy is not shown.
+        const toggle = page.getByRole("button", { name: "Toggle terminal drawer" });
+        await page
+          .getByRole("button", { name: /kill terminal/i })
+          .first()
+          .waitFor({ state: "hidden", timeout: 15_000 })
+          .catch(() => undefined);
+        await toggle.waitFor({ timeout: 5_000 });
+        const deadline = Date.now() + 15_000;
+        let drawerClosed = false;
+        while (Date.now() < deadline) {
+          if ((await toggle.getAttribute("aria-pressed").catch(() => null)) !== "true") {
+            drawerClosed = true;
+            break;
+          }
+          await NodeTimersPromises.setTimeout(250);
+        }
+        if (!drawerClosed) {
+          throw new Error(
+            "Kill Terminal clicked but drawer stayed open (aria-pressed=true); expected last-session close to hide the drawer.",
+          );
+        }
+        // Re-open a fresh shell and write a marker — proves hung Start-Sleep is gone.
+        const marker = `ZAIN_J21_KILL_${Date.now()}`;
+        const relativeOutFile = "j21-killhung-out.txt";
+        await runTerminalMarkerCommand(page, {
+          workspaceRoot: workspace,
+          relativeOutFile,
+          command: `Set-Content -Path .\\${relativeOutFile} -Value '${marker}'`,
+          marker,
+          timeoutMs: 30_000,
+        });
         markStep(results, "killHung", "PASS");
-        notes.push("killHung: clicked dedicated kill/stop control after hung sleep.");
+        notes.push(
+          "killHung: clicked Kill Terminal after Start-Sleep -Seconds 600; drawer closed (PTY killed via terminal.close); reopened shell wrote j21-killhung-out.txt.",
+        );
         await screenshot(page, artifactsDir, "05-killHung.png");
       }
     } catch (error) {

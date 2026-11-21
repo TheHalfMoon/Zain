@@ -12,6 +12,7 @@ import {
   type TerminalSessionState,
 } from "@thehalfmoon/client-runtime/state/terminal";
 import {
+  CircleStop,
   Plus,
   Square,
   SquareSplitHorizontal,
@@ -1625,6 +1626,9 @@ export default function ThreadTerminalDrawer({
   const closeTerminalActionLabel = closeShortcutLabel
     ? `Close Terminal (${closeShortcutLabel})`
     : "Close Terminal";
+  // Immediate PTY stop for hung shells — same terminal.close → stopProcess path as Close,
+  // without the native Electron confirm that automation cannot reliably drive.
+  const killTerminalActionLabel = "Kill Terminal";
   const onSplitTerminalAction = () => {
     if (!canOperateTerminal || hasReachedSplitLimit) return;
     onSplitTerminal();
@@ -1636,6 +1640,11 @@ export default function ThreadTerminalDrawer({
   const onNewTerminalAction = () => {
     if (!canOperateTerminal) return;
     onNewTerminal();
+  };
+  const killTerminal = (terminalId: string) => {
+    if (!canOperateTerminal) return;
+    if (!readEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope)) return;
+    onCloseTerminal(terminalId, threadRef);
   };
   const confirmCloseTerminal = (terminalId: string) => {
     if (!canOperateTerminal) return;
@@ -1841,6 +1850,15 @@ export default function ThreadTerminalDrawer({
             <TerminalActionButton
               disabled={!canOperateTerminal}
               className="p-1 text-foreground/90 transition-colors hover:bg-accent"
+              onClick={() => killTerminal(resolvedActiveTerminalId)}
+              label={killTerminalActionLabel}
+            >
+              <CircleStop className="size-3.25" />
+            </TerminalActionButton>
+            <div className="h-4 w-px bg-border/80" />
+            <TerminalActionButton
+              disabled={!canOperateTerminal}
+              className="p-1 text-foreground/90 transition-colors hover:bg-accent"
               onClick={() => confirmCloseTerminal(resolvedActiveTerminalId)}
               label={closeTerminalActionLabel}
             >
@@ -1910,6 +1928,14 @@ export default function ThreadTerminalDrawer({
                     label={newTerminalActionLabel}
                   >
                     <Plus className="size-3.25" />
+                  </TerminalActionButton>
+                  <TerminalActionButton
+                    disabled={!canOperateTerminal}
+                    className="inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70"
+                    onClick={() => killTerminal(resolvedActiveTerminalId)}
+                    label={killTerminalActionLabel}
+                  >
+                    <CircleStop className="size-3.25" />
                   </TerminalActionButton>
                   <TerminalActionButton
                     disabled={!canOperateTerminal}

@@ -1,7 +1,7 @@
 # Z-30 — Journey harness scaffold (2026-11-21)
 
 BRANCH = `build/first-working`
-STATUS = **IN_PROGRESS** (J01 + J06 + J18 full on installed build; J21 still partial)
+STATUS = **DONE_UNREVIEWED** (J01 + J06 + J18 + J21 full on installed build)
 
 ## Delivered this increment
 
@@ -13,7 +13,7 @@ STATUS = **IN_PROGRESS** (J01 + J06 + J18 full on installed build; J21 still par
 | Real Playwright network capture (opt-in `--capture-network`)  | `scripts/journeys/lib/network-capture.ts` → `{journey}-network.jsonl`                   |
 | J01 (FWB core steps)                                          | `scripts/journeys/j01-install-launch.ts`                                                |
 | J06 review/diff (full with `--replay`)                        | `scripts/journeys/j06-review-diff.ts` + `lib/z31-fixture.ts` + Multi-file writes replay |
-| J21 terminal matrix (partial)                                 | `scripts/journeys/j21-terminal.ts` (+ shared terminal helpers in `lib/fwb-steps.ts`)    |
+| J21 terminal matrix (full)                                    | `scripts/journeys/j21-terminal.ts` (+ Kill Terminal in `ThreadTerminalDrawer`)          |
 | J18 quarantine restore (full)                                 | `scripts/journeys/j18-restore-checkpoint.ts` + `lib/checkpoint-quarantine-steps.ts`     |
 
 `scripts/smoke-fwb01.ts` remains the original FWB gate; J01 adapts its steps via `lib/fwb-steps.ts` instead of duplicating large blobs.
@@ -121,16 +121,18 @@ Expect `J06_PASSED` with `--replay`: `replayTurn/fixtureTurn/checkpointActionsUi
 UI Reject `b.txt` restores pre-turn bytes). Without `--replay`, expect `J06_PARTIAL_RESTORE_PASSED`
 (UI actions SKIP).
 
-J21 (GATE-J21 partial):
+J21 (GATE-J21):
 
 ```powershell
 node --experimental-strip-types scripts/journeys/j21-terminal.ts `
-  --executable $exe --workspace $ws --artifacts-dir D:\zain-build\journey-j21\run1
+  --executable $exe --workspace $ws --artifacts-dir D:\zain-build\journey-j21\run3
 ```
 
-Expect `J21_PARTIAL` today: `launch/powershell/gitBash/wslShell=PASS`, `killHung=SKIP` (no dedicated
-Kill control in the terminal drawer; Close Terminal uses a native Electron confirm the harness cannot
-reliably drive). Full `J21_PASSED` needs a hung-process kill control in-panel.
+Expect **`J21_PASSED`**: `launch/powershell/gitBash/wslShell/killHung=PASS`. Hung kill uses the
+in-panel **Kill Terminal** control (CircleStop; no native confirm) → `terminal.close` →
+`stopProcess` / SIGTERM→SIGKILL. Drawer closes when the last session dies; journey reopens a shell
+and writes `j21-killhung-out.txt`. Packaged proof requires the Kill-control NSIS rebuild
+(SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`).
 
 J18 (GATE-J18):
 
@@ -158,7 +160,8 @@ falling back to the sole project / settings scope workspace.
 | j06 replay1  | `D:\zain-build\journey-j06\replay1`      | **`J06_PASSED`** (Multi-file writes + UI Reject) |
 | j18 run1     | `D:\zain-build\journey-j18\run1`         | `J18_PARTIAL` (pre-fix; Settings active null)    |
 | j18 run3     | `D:\zain-build\journey-j18\run3`         | **`J18_PASSED`** (List + Restore selected file)  |
-| j21 run1     | `D:\zain-build\journey-j21\run1`         | `J21_PARTIAL`                                    |
+| j21 run1     | `D:\zain-build\journey-j21\run1`         | `J21_PARTIAL` (pre–Kill Terminal)                |
+| j21 run3     | `D:\zain-build\journey-j21\run3`         | **`J21_PASSED`** (Kill Terminal + reopen marker) |
 | consec1      | `D:\zain-build\journey-j01\consec1`      | `J01_CORE_PASSED`                                |
 | consec2      | `D:\zain-build\journey-j01\consec2`      | `J01_CORE_PASSED`                                |
 | consec3      | `D:\zain-build\journey-j01\consec3`      | `J01_CORE_PASSED`                                |
@@ -173,7 +176,9 @@ J06 run1 (no `--replay`): Diff shows Z-31 multi-file fixture; hunk+file restore 
 
 J06 replay1 (`--replay`): Multi-file writes scenario writes `a.txt`/`b.txt`/`c.txt` on disk, creates a real turn checkpoint; Diff Latest turn shows `CheckpointDiffFileActions`; UI Reject `b.txt` + hunk reject on `a.txt` **PASS** → **`J06_PASSED`**.
 
-J21 run1: PowerShell / Git Bash / `wsl.exe` markers **PASS** (no shell-profile picker — nested via default PowerShell); `killHung` **SKIP** (control search documented in `j21-results.json` notes).
+J21 run1: PowerShell / Git Bash / `wsl.exe` markers **PASS** (no shell-profile picker — nested via default PowerShell); `killHung` **SKIP** (pre–Kill Terminal).
+
+J21 run3 (Kill Terminal rebuild): shell matrix **PASS**; `Start-Sleep -Seconds 600` then **Kill Terminal** → drawer closes; reopen writes `j21-killhung-out.txt` → **`J21_PASSED`**.
 
 J18 run1: GitVcsDriver round-trip **PASS**; Settings section visible but List unavailable (`useActiveProjectTarget` null on `/settings`) → `quarantineUi=SKIP` / `J18_PARTIAL`.
 
@@ -184,18 +189,18 @@ J18 run3 (rebuilt install): same workspace for fixture DB + stamp; Settings fall
 - [x] Three consecutive J01 core passes recorded under `D:\zain-build\journey-j01\`
 - [x] Replay provider turn green on the **installed** build (ACP picker + showcase) — `replay2` `J01_PASSED`; markers `clamp helper` + `This turn is a replay`
 - [x] J06 beyond stub — full **`J06_PASSED`** via `--replay` Multi-file writes (`journey-j06/replay1`)
-- [x] J21 beyond stub (partial — shell matrix green; killHung SKIP until dedicated kill control)
+- [x] J21 beyond stub — full **`J21_PASSED`** (`journey-j21/run3`; Kill Terminal + reopen marker)
 - [x] J18 beyond stub — full **`J18_PASSED`** (`journey-j18/run3`; Settings List + Restore)
 - [x] Real network capture hook — Playwright `BrowserContext` listeners in `lib/network-capture.ts`; opt-in `--capture-network` on J01/J21; example: `D:\zain-build\journey-j01\netcap1\j01-network.jsonl` (**327** rows; fields `url`/`method`/`resourceType`/`status`; secrets redacted)
 - [x] Electron fuses check documented against the packaged app — see § Electron automation posture below
 - [x] One live-provider smoke recorded separately — cite Q-05 `FIRST_WORKING_BUILD_PASSED` (`fwb01-artifacts-provider2`)
 - [x] J06 full `J06_PASSED` (turn-scoped CheckpointDiffFileActions + UI Reject) — `replay1`
 - [x] J18 full `J18_PASSED` (Settings Checkpoint quarantine list + Restore selected file) — `run3`
-- [ ] J21 full `J21_PASSED` (dedicated hung-process kill control)
+- [x] J21 full `J21_PASSED` (dedicated Kill Terminal → PTY kill) — `run3`
 
 ## Electron automation posture (packaged app)
 
-Checked against `apps/desktop/src/window/DesktopWindow.ts`, backend/CLI spawn paths, and the J18 rebuilt installer (`Zain-0.1.6-x64.exe` SHA256 `C16E2DB759479579B51AE3F07D3C1F35367164D2914A9C92851369341EE744DB`).
+Checked against `apps/desktop/src/window/DesktopWindow.ts`, backend/CLI spawn paths, and the J21 Kill Terminal rebuild (`Zain-0.1.6-x64.exe` SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`; prior J18 build was `C16E2DB7…`).
 
 Stack: Electron `44.10.1`, electron-builder `26.16.1` (ships `@electron/fuses` `^1.8.0` and first-class `build.electronFuses` / `FuseOptionsV1` — flips after pack, before sign).
 
