@@ -92,7 +92,7 @@ Typed route registry, pre-session authorization gate, local OpenAI-compatible ca
 | Wire into `authorizeBeforeNetworkWithRegistry` after data-class check (optional `providerConfig` on gate input)       | `apps/server/src/modelGateway/ModelRouteGate.ts`            |
 | Unit tests: fake OpenCode relay / Zen configs refused with `fetchCalls === 0`; localhost + founder remote allowed     | `HostedEffectiveEndpoint.test.ts`, `ModelRouteGate.test.ts` |
 
-### Increment 8 (pending commit)
+### Increment 8 (a456352c)
 
 | Item                                                                                                                    | Path                                                                   |
 | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
