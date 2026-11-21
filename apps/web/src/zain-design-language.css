@@ -1,0 +1,94 @@
+/*
+ * Z-17 design language v1 — thin proposal layer (Increment 1).
+ *
+ * These --zain-* variables mirror scripts/a11y/zain-design-tokens.ts.
+ * They are NOT yet wired to --primary / theme roles / Tailwind color
+ * utilities. Increment 2 replaces donor blues / pink accents with these.
+ *
+ * Do not treat presence of this file as GATE-A11Y-01 or GATE-ID-01.
+ */
+
+:root {
+  /* Brand — Zain Jade (never used as status) */
+  --zain-brand: #0d6b5c;
+  --zain-brand-foreground: #ffffff;
+  /* Attention — warm amber only */
+  --zain-attention: #9a5b00;
+  --zain-attention-foreground: #ffffff;
+  /* Neutrals (cool gray-green; not cream, not purple) */
+  --zain-canvas: #f4f7f6;
+  --zain-surface: #ffffff;
+  --zain-surface-raised: #f7f9f8;
+  --zain-text: #1a2421;
+  --zain-text-muted: #55635e;
+  --zain-border: #7a8b85;
+  --zain-focus: #0d6b5c;
+  /* Status */
+  --zain-success: #1f7a4d;
+  --zain-success-foreground: #145c3a;
+  --zain-success-surface: #e6f3ec;
+  --zain-warning: #9a5b00;
+  --zain-warning-foreground: #7a4800;
+  --zain-warning-surface: #f7eedf;
+  --zain-danger: #c0392b;
+  --zain-danger-foreground: #8b1e1e;
+  --zain-danger-surface: #f8eaea;
+  --zain-info: #2b6a8a;
+  --zain-info-foreground: #1a4f6b;
+  --zain-info-surface: #e7f1f6;
+  --zain-unknown: #6b6570;
+  --zain-unknown-foreground: #4a4552;
+  --zain-unknown-surface: #eeebf0;
+  /* Geometry + motion (08 §3) */
+  --zain-radius-sm: 4px;
+  --zain-radius-md: 6px;
+  --zain-radius-lg: 10px;
+  --zain-space-1: 4px;
+  --zain-space-2: 8px;
+  --zain-space-3: 12px;
+  --zain-space-4: 16px;
+  --zain-space-5: 24px;
+  --zain-space-6: 32px;
+  --zain-space-7: 48px;
+  --zain-motion-micro: 120ms;
+  --zain-motion-panel: 200ms;
+  --zain-ease-out: cubic-bezier(0, 0, 0.2, 1);
+  --zain-focus-ring-width: 2px;
+  --zain-focus-ring-offset: 2px;
+}
+
+.dark {
+  --zain-brand: #3fa894;
+  --zain-brand-foreground: #06241f;
+  --zain-attention: #e0a84a;
+  --zain-attention-foreground: #1a1205;
+  --zain-canvas: #0b1210;
+  --zain-surface: #121a17;
+  --zain-surface-raised: #1a2421;
+  --zain-text: #e6eeec;
+  --zain-text-muted: #9aaba4;
+  --zain-border: #5a6b65;
+  --zain-focus: #3fa894;
+  --zain-success: #3db87a;
+  --zain-success-foreground: #b8e8cf;
+  --zain-success-surface: #143528;
+  --zain-warning: #e0a84a;
+  --zain-warning-foreground: #f5d9a0;
+  --zain-warning-surface: #2a2110;
+  --zain-danger: #e06a5c;
+  --zain-danger-foreground: #f5c4be;
+  --zain-danger-surface: #2a1412;
+  --zain-info: #6aa8c8;
+  --zain-info-foreground: #c5dce8;
+  --zain-info-surface: #122430;
+  --zain-unknown: #a39aad;
+  --zain-unknown-foreground: #ddd7e4;
+  --zain-unknown-surface: #221f28;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --zain-motion-micro: 0ms;
+    --zain-motion-panel: 0ms;
+  }
+}
