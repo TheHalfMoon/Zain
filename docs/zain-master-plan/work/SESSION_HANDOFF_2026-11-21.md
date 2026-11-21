@@ -1,16 +1,16 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = (see git log; includes C-01 Inc3 after Inc2)
+HEAD = `9c45574e` (+ NSIS rebuild for KF-15)
 
 ## Verdict
 
-**R0a complete.** **F-16 = DONE_UNREVIEWED.** **C-01 = IN_PROGRESS (inventory + Inc1–3)** — `EffectSpikeCore` S3+S2 receipts + Inc3 process-loss harness (`reconcile_after_process_loss` → `EFFECT_OUTCOME_UNKNOWN`); go/no-go **DRAFT** (library CONDITIONAL GO / product NO-GO); det tests PASS (13); not full G3 / not founder-final. Full product spike still gated on C-00/F-10/F-13 + adapter wire. Residuals on F-16: optional Claude (DEC-14); V1-01 continue-in-flight; A9→Y-00; founder Z-09. V1-06 PASS; Z-30 consec×3 PASS; Z-22 PASS; TERM-01 PASS. GATE-ID-01 / GATE-A11Y-01 founder-adjacent.
+**R0a complete · F-16 DONE_UNREVIEWED.** C-01 G3 spike Inc1–3 IN_PROGRESS (library S2+S3 receipts + UNKNOWN; product NO-GO until C-00/F-10/F-13). GATE-A11Y-01 NOT_MET — KF-15 source fixed with scheduled shadow enhance; packaged Electron pending NSIS. Current private NSIS may lag tip until rebuild finishes.
 
 ## Installer
 
-`D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
-SHA256 `609C7683942629DAECEBAA4D257224CEBC8FA7AE2183AF834DFADCA9703A6D13`
+Prior Y-00: SHA `609C7683…`  
+Rebuild in flight for KF-15 scheduler (`9c45574e`) — update SHA when done.
 
 ## Founder blockers
 
@@ -18,14 +18,12 @@ SHA256 `609C7683942629DAECEBAA4D257224CEBC8FA7AE2183AF834DFADCA9703A6D13`
 2. JetBrains Mono OFL
 3. T3 pin for Z-14
 4. DEC-17 wire allowlist → GATE-ID-01
-5. DONE_UNREVIEWED review (incl. F-16)
+5. DONE_UNREVIEWED review (F-16 + many)
 
 ## Next agent-eligible
 
-1. C-01: founder review of Inc3 go/no-go DRAFT; and/or live adapter wire stub (C-08/C-09)
-2. F-13 seam walkthrough and/or F-10 `zain-core` packaging (unblock full C-01 productization)
-3. C-00 Windows feasibility GO/NO-GO (or documented weaker claim)
-4. Y-00 remaining (closes A9 residual toward PASS)
-5. GATE-A11Y-01: NSIS rebuild + Electron KF-15 re-run (shadow-pierce fix in-tree; still NOT_MET)
+1. Finish KF-15 NSIS + Electron verify → closer to GATE-A11Y-01
+2. C-01 / C-00 / F-10 / F-13 R1 chain
+3. Y-00 remaining
 
 No publish without founder approval.
