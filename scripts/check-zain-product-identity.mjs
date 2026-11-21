@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
- * Permanent product-identity gate (founder directive expanding DEC-17).
- * Fails when unauthorized donor product branding appears outside the allowlist.
+ * Permanent product-identity gate (DEC-17). Unauthorized donor branding fails.
+ * Wire/MCP/env tokens require REVIEWED_WIRE_ALLOWLIST; GATE-ID-01 stays NOT_MET.
  */
-import * as fs from "node:fs";
-import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 
+/** Hard product-branding tokens — never product-surface. */
 const FORBIDDEN = [
   { id: "t3code", re: /\bt3code\b/i },
   { id: "T3CODE_", re: /\bT3CODE_/ },
@@ -18,6 +19,125 @@ const FORBIDDEN = [
   { id: "wepld-core", re: /\bwepld-core\b/ },
   { id: "wepld-contracts", re: /\bwepld-contracts\b/ },
   { id: "bin/wepld", re: /\bwepld\.rs\b|\bbin\/wepld\b/ },
+  // Wire / MCP / env coexistence (allowlisted only via REVIEWED_WIRE_ALLOWLIST)
+  { id: "T3_CODE_", re: /\bT3_CODE_/ },
+  { id: "t3_code", re: /\bt3_code(?:_|\b)/ },
+  { id: "T3+CODE_concat", re: /["']T3["']\s*\+\s*["']CODE_/ },
+];
+
+const WIRE_RULE_IDS = new Set(["T3_CODE_", "t3_code", "T3+CODE_concat"]);
+
+/**
+ * Reviewed DEC-17 wire/MCP/env coexistence exceptions.
+ * Each entry cites why the residue must remain for interoperability.
+ * Founder disposition still required before GATE-ID-01 can claim MET.
+ */
+const REVIEWED_WIRE_ALLOWLIST = [
+  {
+    path: "apps/desktop/src/app/DesktopConfig.ts",
+    rules: ["T3+CODE_concat"],
+    reason:
+      "Q-02 coexistence: DONOR_ENV_PREFIXES strip-list must match ambient donor env names (T3CODE_/T3_/ORCA_) without embedding a contiguous T3CODE_ product token in source.",
+  },
+  {
+    path: "packages/provider-core/src/server/orchestrationInstructions.ts",
+    rules: ["T3_CODE_", "t3_code"],
+    reason:
+      "Provider-wire instruction symbols and XML/context tags (`T3_CODE_*`, `<t3_code_*>`) keep orchestration adapters interoperable with donor protocol contracts until a coordinated rename tranche.",
+  },
+  {
+    path: "packages/provider-core/src/server/orchestrationInstructions.test.ts",
+    rules: ["T3_CODE_", "t3_code"],
+    reason: "Unit coverage for allowlisted orchestration wire instruction exports.",
+  },
+  {
+    path: "packages/provider-pi/src/server/mcpExtensionSource.ts",
+    rules: ["T3_CODE_", "t3_code"],
+    reason:
+      "Embeds allowlisted T3_CODE_* orchestration instructions and `t3_code_*` context section keys into the Pi MCP extension source for provider wire parity.",
+  },
+  {
+    path: "packages/provider-grok/src/server/acpSupport.ts",
+    rules: ["T3_CODE_"],
+    reason:
+      "Legacy T3_CODE_* OAuth referrer symbol name; value is already Zain — rename deferred with wire tranche.",
+  },
+  {
+    path: "packages/provider-muse/src/server/sdk.ts",
+    rules: ["t3_code"],
+    reason:
+      "MCP clientInfo.name must remain `t3_code` for Muse/ACP provider handshake interoperability with donor-registered clients.",
+  },
+  {
+    path: "packages/shared/src/zainMcpToolPresentation.ts",
+    rules: ["t3_code"],
+    reason:
+      "MCP server-id aliases (`t3_code`, `t3_code_direct`) keep tool presentation matching donor-registered MCP server names alongside Zain ids.",
+  },
+  {
+    path: "packages/shared/src/zainMcpToolPresentation.test.ts",
+    rules: ["t3_code"],
+    reason: "Asserts allowlisted MCP server-id alias parsing.",
+  },
+  {
+    path: "packages/client-runtime/src/work-log/presentation.test.ts",
+    rules: ["t3_code"],
+    reason: "Work-log presentation fixture covers allowlisted MCP `t3_code/` tool path alias.",
+  },
+  {
+    path: "apps/server/src/provider/CodexDeveloperInstructions.ts",
+    rules: ["T3_CODE_", "t3_code"],
+    reason:
+      "Codex additionalContext keys (`t3_code_orchestration_*`, `t3_code_runtime`, `t3_code_tools`) and T3_CODE_* instruction imports are provider wire contracts.",
+  },
+  {
+    path: "apps/server/src/provider/CodexDeveloperInstructions.test.ts",
+    rules: ["T3_CODE_", "t3_code"],
+    reason: "Unit coverage for allowlisted Codex wire context keys / instruction imports.",
+  },
+  {
+    path: "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+    rules: ["T3_CODE_"],
+    reason:
+      "Claude adapter injects allowlisted T3_CODE_* orchestration / device instruction constants onto the provider wire.",
+  },
+  {
+    path: "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+    rules: ["T3_CODE_"],
+    reason: "Unit coverage for allowlisted Claude adapter wire instruction injection.",
+  },
+  {
+    path: "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
+    rules: ["t3_code"],
+    reason: "Asserts allowlisted Codex additionalContext `t3_code_*` wire keys.",
+  },
+  {
+    path: "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts",
+    rules: ["t3_code"],
+    reason:
+      "Asserts ACP prompts do not leak `<t3_code_instructions>` except via allowlisted wire paths.",
+  },
+  {
+    pathPrefix: "apps/server/src/orchestration-v2/testkit/fixtures/",
+    rules: ["T3_CODE_", "t3_code"],
+    reason:
+      "Intentional provider-wire replay fixtures mirroring donor protocol tags (`<t3_code_instructions>`, context keys) for orchestration-v2 testkit.",
+  },
+  {
+    path: "apps/server/scripts/record-kiro-acp-replay-fixture.ts",
+    rules: ["t3_code"],
+    reason: "Replay-fixture recorder normalizes allowlisted `<t3_code_instructions>` wire bodies.",
+  },
+  {
+    path: "apps/server/scripts/record-grok-acp-replay-fixture.ts",
+    rules: ["t3_code"],
+    reason: "Replay-fixture recorder normalizes allowlisted `<t3_code_instructions>` wire bodies.",
+  },
+  {
+    path: "apps/server/scripts/record-fx-acp-replay-fixture.ts",
+    rules: ["t3_code"],
+    reason: "Replay-fixture recorder normalizes allowlisted `<t3_code_instructions>` wire bodies.",
+  },
 ];
 
 const SKIP_DIR = new Set([
@@ -63,6 +183,7 @@ const TEXT_EXT = new Set([
   ".cjs",
   ".json",
   ".jsonc",
+  ".ndjson",
   ".md",
   ".yml",
   ".yaml",
@@ -84,12 +205,27 @@ function allowed(rel) {
   return ALLOW_PATH_PREFIXES.some((p) => n === p || n.startsWith(p));
 }
 
+function wireAllowlisted(rel, ruleId) {
+  if (!WIRE_RULE_IDS.has(ruleId)) return false;
+  const n = rel.replaceAll("\\", "/");
+  return REVIEWED_WIRE_ALLOWLIST.some((entry) => {
+    if (!entry.rules.includes(ruleId)) return false;
+    if (entry.pathPrefix) return n.startsWith(entry.pathPrefix);
+    return n === entry.path;
+  });
+}
+
 const hits = [];
+function considerHit(hit) {
+  if (wireAllowlisted(hit.file, hit.rule)) return;
+  hits.push(hit);
+}
+
 function walk(dir) {
-  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+  for (const ent of NodeFS.readdirSync(dir, { withFileTypes: true })) {
     if (SKIP_DIR.has(ent.name)) continue;
-    const full = path.join(dir, ent.name);
-    const rel = path.relative(ROOT, full).replaceAll("\\", "/");
+    const full = NodePath.join(dir, ent.name);
+    const rel = NodePath.relative(ROOT, full).replaceAll("\\", "/");
     if (allowed(rel)) continue;
     if (ent.isDirectory()) {
       walk(full);
@@ -97,14 +233,19 @@ function walk(dir) {
     }
     // filename checks
     for (const rule of FORBIDDEN) {
-      if (rule.re.test(ent.name)) hits.push({ file: rel, rule: rule.id, line: 0, excerpt: ent.name });
+      if (rule.re.test(ent.name)) {
+        considerHit({ file: rel, rule: rule.id, line: 0, excerpt: ent.name });
+      }
     }
-    if (!TEXT_EXT.has(path.extname(ent.name).toLowerCase()) && !["LICENSE", "NOTICE", "Dockerfile"].includes(ent.name)) {
+    if (
+      !TEXT_EXT.has(NodePath.extname(ent.name).toLowerCase()) &&
+      !["LICENSE", "NOTICE", "Dockerfile"].includes(ent.name)
+    ) {
       continue;
     }
     let text;
     try {
-      text = fs.readFileSync(full, "utf8");
+      text = NodeFS.readFileSync(full, "utf8");
     } catch {
       continue;
     }
@@ -114,7 +255,7 @@ function walk(dir) {
       const line = lines[i];
       for (const rule of FORBIDDEN) {
         if (rule.re.test(line)) {
-          hits.push({
+          considerHit({
             file: rel,
             rule: rule.id,
             line: i + 1,
@@ -138,3 +279,6 @@ if (hits.length > 0) {
 }
 
 console.log("zain-product-identity: PASS");
+console.log(
+  `zain-product-identity: reviewed wire/MCP/env allowlist entries=${REVIEWED_WIRE_ALLOWLIST.length} (GATE-ID-01 still NOT_MET until founder accepts or burn-down)`,
+);

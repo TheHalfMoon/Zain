@@ -27,15 +27,21 @@ EXCLUDES = THIRD_PARTY/, NOTICE, docs/, vendor trees; intentional fixture allowl
 
 ## Intentional / deferred exceptions (still open for GATE-ID-01)
 
-| Class                                                                                                                                                                              | Why kept this sweep                                                                                                     |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `DesktopConfig` `DONOR_ENV_PREFIXES` (`"T3"+"CODE_"`, `T3_`, `ORCA_`)                                                                                                              | Strip-list for coexistence; must match ambient donor env names without embedding contiguous forbidden tokens            |
-| `scripts/check-zain-product-identity.{mjs,test.mjs}`                                                                                                                               | Gate self-allowlist                                                                                                     |
-| Orchestration / provider wire: `T3_CODE_*` symbols, `<t3_code_*>` / `t3_code_*` context keys, MCP `clientInfo.name: "t3_code"`, MCP server id aliases in `zainMcpToolPresentation` | Wire/protocol + instruction-tag rename tranche; not in exact search-token set; needs coordinated adapter/fixture update |
-| `apps/server/.../orchestration-v2/testkit/fixtures/**` + record scripts                                                                                                            | Intentional replay fixtures mirroring provider wire                                                                     |
-| CSS utility names like `font-t3-bold`                                                                                                                                              | **Cleared** in Z-17 Increment 5 → `font-zain-*` (`apps/mobile`); `apps/web` had no `font-t3-*` utilities                |
-| Donor **T3** in Android splash + blueprint/nightly tracked rasters                                                                                                                 | **Cleared** in Z-17 Increment 6 (provisional channel solids + `icons:export:android`); mac ictool fidelity still open   |
-| `dist-electron` maps                                                                                                                                                               | Build artifacts (not source); regenerate on next desktop build                                                          |
+Wire / MCP / env strip-list residues are now a **reviewed allowlist** in
+`scripts/check-zain-product-identity.mjs` (`REVIEWED_WIRE_ALLOWLIST`) with
+interop reasons and a negative test for new product-surface leaks. The
+allowlist is **intentional** — GATE-ID-01 stays **NOT_MET** until founder
+accepts it or burn-down removes entries.
+
+| Class                                                                                                                                                                              | Why kept this sweep                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `DesktopConfig` `DONOR_ENV_PREFIXES` (`"T3"+"CODE_"`, `T3_`, `ORCA_`)                                                                                                              | **Allowlisted** — Q-02 strip-list coexistence; must match ambient donor env names without embedding contiguous `T3CODE_` |
+| Orchestration / provider wire: `T3_CODE_*` symbols, `<t3_code_*>` / `t3_code_*` context keys, MCP `clientInfo.name: "t3_code"`, MCP server id aliases in `zainMcpToolPresentation` | **Allowlisted** — provider-wire / MCP handshake interoperability until coordinated rename tranche                        |
+| `apps/server/.../orchestration-v2/testkit/fixtures/**` + record scripts                                                                                                            | **Allowlisted** — intentional replay fixtures mirroring provider wire                                                    |
+| `scripts/check-zain-product-identity.{mjs,test.mjs}`                                                                                                                               | Gate self-allowlist                                                                                                      |
+| CSS utility names like `font-t3-bold`                                                                                                                                              | **Cleared** in Z-17 Increment 5 → `font-zain-*` (`apps/mobile`); `apps/web` had no `font-t3-*` utilities                 |
+| Donor **T3** in Android splash + blueprint/nightly tracked rasters                                                                                                                 | **Cleared** in Z-17 Increment 6 (provisional channel solids + `icons:export:android`); mac ictool fidelity still open    |
+| `dist-electron` maps                                                                                                                                                               | Build artifacts (not source); regenerate on next desktop build                                                           |
 
 No `wepld` / `WePLD` / product `t3://` hits in apps|packages|scripts source after this sweep.
 No NSIS rebuild in this slice.

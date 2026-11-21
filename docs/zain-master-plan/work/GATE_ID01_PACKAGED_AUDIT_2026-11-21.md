@@ -9,7 +9,8 @@ METHOD     = Registry + PE FileVersionInfo + Start Menu AUMID PropertyStore
              (no unsafe reverse engineering / no disassembly)
 BRANCH     = build/first-working
 VERDICT    = PACKAGED_SURFACES_PASS after publisher rebuild; GATE-ID-01 still NOT_MET
-             (source wire/MCP/env strip-list exceptions + Mono OFL + optional UI residue)
+             (reviewed wire/MCP/env allowlist is intentional but founder-unaccepted;
+              Mono OFL + mac icon fidelity + optional UI residue remain)
 ```
 
 ## Artifacts under test (current)
@@ -36,9 +37,9 @@ Prior FAIL audit was against hunk-a11y SHA `3C8EDDE2…` (author still `T3 Tools
 
 ## Gate claim
 
-| Gate           | Claim                                                                                                                                                                                                                                                                                                                                  |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **GATE-ID-01** | **NOT_MET** — packaged product-surface metadata checks 1–6 **PASS** on SHA `7A479DF9…`. Remaining blockers: documented wire/MCP/`DONOR_ENV_PREFIXES` coexistence exceptions, JetBrains Mono OFL founder fetch, macOS icon fidelity, optional iris legacy path (demoted). Do not mark acceptance CSV MET until those are dispositioned. |
+| Gate           | Claim                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **GATE-ID-01** | **NOT_MET** — packaged product-surface metadata checks 1–6 **PASS** on SHA `7A479DF9…`. Wire/MCP/`DONOR_ENV_PREFIXES` residue is now a **reviewed allowlist** in `scripts/check-zain-product-identity.mjs` (interop reasons + negative test for new product-surface leaks). Allowlist is **intentional**, not accidental — gate stays **NOT_MET** until founder **accepts** the allowlist **or** further burn-down removes entries. Other blockers: JetBrains Mono OFL founder fetch, macOS icon fidelity, optional iris legacy path (demoted). Do not mark acceptance CSV MET until dispositioned. |
 
 ## Remediation landed
 
