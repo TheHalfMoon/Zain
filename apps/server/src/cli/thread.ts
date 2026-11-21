@@ -262,7 +262,7 @@ const listAllProjects = Effect.fn("cli.thread.listAllProjects")(function* (tools
   let cursor: number | null = 0;
   while (cursor !== null) {
     const page: typeof ProjectListResult.Type = yield* tools.call(
-      "t3_project_list",
+      "zain_project_list",
       { cursor, limit: 100 },
       ProjectListResult,
     );

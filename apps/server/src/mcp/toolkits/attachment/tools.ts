@@ -31,14 +31,14 @@ const shared = {
     SecureRandom.SecureRandom,
   ],
 };
-const AttachmentUploadTool = Tool.make("t3_attachment_prepare_upload", {
+const AttachmentUploadTool = Tool.make("zain_attachment_prepare_upload", {
   ...shared,
   description:
     "Get an upload URL. POST the file's exact bytes to `relativeUrl` on this MCP server's HTTP origin, then send via `zain_thread_send_attachments` with the returned `attachmentId`.",
   parameters: Schema.Struct({ upload: AttachmentCreateUploadUrlInput }),
   success: AttachmentCreateUploadUrlResult,
 }).annotate(Tool.Destructive, true);
-const AttachmentDiscardTool = Tool.make("t3_attachment_discard", {
+const AttachmentDiscardTool = Tool.make("zain_attachment_discard", {
   ...shared,
   description: "Discard a pending upload (not a sent attachment).",
   parameters: AttachmentDeleteInput,

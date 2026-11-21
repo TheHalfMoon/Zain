@@ -370,7 +370,7 @@ it.effect("an agent here works on a linked environment's threads within its own 
       yield* linkTo(a.links, b, "auto");
       yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
 
-      const listed = yield* a.call("thread:laptop-full", "t3_environment_links", {});
+      const listed = yield* a.call("thread:laptop-full", "zain_environment_links", {});
       expect(listed.structuredContent).toMatchObject({
         environmentId: laptop.environmentId,
         links: [
@@ -545,12 +545,12 @@ it.effect("brings a repository to a linked environment, only through full access
       const register = { title: "zain", workspaceRoot: "/home/box/zain" };
 
       yield* linkTo(a.links, b, "full-access");
-      const cloned = yield* a.call("thread:laptop-full", "t3_project_clone", {
+      const cloned = yield* a.call("thread:laptop-full", "zain_project_clone", {
         environmentId: box.environmentId,
         ...clone,
       });
       expect(cloned.structuredContent).toMatchObject({ cwd: clone.destinationPath });
-      const created = yield* a.call("thread:laptop-full", "t3_project_create", {
+      const created = yield* a.call("thread:laptop-full", "zain_project_create", {
         environmentId: box.environmentId,
         ...register,
       });
@@ -560,7 +560,7 @@ it.effect("brings a repository to a linked environment, only through full access
 
       // A plan-mode agent here may not, and nothing leaves.
       yield* Ref.set(b.bearers, []);
-      const planned = yield* a.call("thread:laptop-plan", "t3_project_create", {
+      const planned = yield* a.call("thread:laptop-plan", "zain_project_create", {
         environmentId: box.environmentId,
         ...register,
       });
@@ -570,8 +570,8 @@ it.effect("brings a repository to a linked environment, only through full access
       // Nor may a full-access agent through a link with less: the box holds it.
       yield* linkTo(a.links, b, "auto");
       for (const [name, args] of [
-        ["t3_project_clone", clone],
-        ["t3_project_create", register],
+        ["zain_project_clone", clone],
+        ["zain_project_create", register],
       ] as const) {
         const refused = yield* a.call("thread:laptop-full", name, {
           environmentId: box.environmentId,
@@ -642,8 +642,8 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
       // threads here may not reach them there either.
       const previewOnly = new Set<McpInvocationContext.McpCapability>(["preview"]);
       for (const [name, args] of [
-        ["t3_environment_links", {}],
-        ["t3_project_list", { environmentId: box.environmentId }],
+        ["zain_environment_links", {}],
+        ["zain_project_list", { environmentId: box.environmentId }],
         ["zain_thread_list", { environmentId: box.environmentId, projectId: boxProject }],
         ["zain_thread_read", { environmentId: box.environmentId, threadId: boxThread }],
         ["zain_thread_wait", { environmentId: box.environmentId, threadId: boxThread }],

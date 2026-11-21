@@ -401,8 +401,8 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       });
       assert.equal(renamed.isError, false, JSON.stringify(renamed.content));
       for (const [name, args] of [
-        ["t3_project_update", { projectId, title: "The desk's now" }],
-        ["t3_project_create", { title: "zain", workspaceRoot: "/p/zain" }],
+        ["zain_project_update", { projectId, title: "The desk's now" }],
+        ["zain_project_create", { title: "zain", workspaceRoot: "/p/zain" }],
       ] as const) {
         const changed = yield* call(trusted, name, args);
         assert.equal(changed.isError, false, `${name}: ${JSON.stringify(changed.content)}`);
