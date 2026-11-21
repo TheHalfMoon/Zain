@@ -1,7 +1,7 @@
 # Z-21 — Session / workspace restore + crash-recovery (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (Increment 2 mid-turn + checkpoint fsck verified; GATE-REC-01 / full GATE-J13 still open)
+STATUS = **DONE_UNREVIEWED** (GATE-J13 Increment-1 reopen met: 3 consecutive installed unclean-kill passes; GATE-REC-01 still **NOT_MET** — supervised prompts, worktrees UI, mid-capture kill remain)
 
 ## Contract (read)
 
@@ -86,11 +86,12 @@ vp test run src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts -t "canc
 | Unclean kill + UI reopen on installed build                      | **PASS** `J13_PASSED_INCREMENT1` — `D:\zain-build\journey-j13\run5\j13-results.json`      |
 | Mid-turn kill → turn marked cancelled/interrupted                | **PASS** `J13_PASSED_INCREMENT2` — `D:\zain-build\journey-j13\mid-turn1\j13-results.json` |
 | Checkpoint `git fsck` after unclean kill (seeded hidden ref)     | **PASS** (same mid-turn1 run; seeded ref, not mid-capture kill)                           |
+| Three consecutive installed unclean-kill reopen runs (GATE-J13)  | **PASS** — `consec-1` / `consec-2` / `consec-3` all `J13_PASSED_INCREMENT1`               |
 | Supervised pending prompts re-shown                              | **Gap**                                                                                   |
 | Worktrees re-shown in UI                                         | **Gap** (fixture `worktree_path` null)                                                    |
 | Kill during live `checkpoint.capture` + outbox requeue           | **Gap** (fsck only covers seeded refs after kill, not capture-in-flight)                  |
-| Three consecutive installed runs (GATE-J13)                      | **Gap**                                                                                   |
-| GATE-REC-01 / GATE-J13                                           | Still **NOT_MET**                                                                         |
+| GATE-J13                                                         | **MET** (Increment-1 reopen path; 3 consecutive installed runs)                           |
+| GATE-REC-01                                                      | Still **NOT_MET** (supervised / worktrees / mid-capture gaps)                             |
 
 ### run5 results (Increment 1 — installed `Zain.exe`)
 
@@ -120,17 +121,35 @@ Observed runs after relaunch (DB read post-exit):
 
 Early stream signal used: plan text `Add a clamp helper` (before edit-permission pause). Composer re-focus after relaunch succeeded. Checkpoint ref `refs/zain/checkpoints/z21-j13-fixture/ordinal/0` survived unclean kill; `git fsck --no-dangling --connectivity-only` clean.
 
+### Three consecutive Increment-1 runs (GATE-J13 — 2026-11-21)
+
+Executable: `D:\zain-build\smoke-install\Zain.exe`. Mode: default (NOT `--mid-turn`). Stray `Zain.exe` killed between runs; one Electron at a time.
+
+| Slot     | Artifacts dir                        | JOURNEY_STATUS          |
+| -------- | ------------------------------------ | ----------------------- |
+| consec-1 | `D:\zain-build\journey-j13\consec-1` | `J13_PASSED_INCREMENT1` |
+| consec-2 | `D:\zain-build\journey-j13\consec-2` | `J13_PASSED_INCREMENT1` |
+| consec-3 | `D:\zain-build\journey-j13\consec-3` | `J13_PASSED_INCREMENT1` |
+
+```text
+consec-1: JOURNEY_STATUS=J13_PASSED_INCREMENT1
+consec-2: JOURNEY_STATUS=J13_PASSED_INCREMENT1
+consec-3: JOURNEY_STATUS=J13_PASSED_INCREMENT1
+```
+
+Shared step mask (all three): `fixtureSeed/checkpointSeed/launch/projectThreadVisible/uncleanKill/checkpointFsck/dbPersistence/relaunch/restoreProjectThread=PASS`; mid-turn steps `SKIP`.
+
 ## Remaining GATE-REC-01 gaps (honest)
 
 1. Supervised / pending user-input prompts re-shown after crash.
 2. Worktrees re-shown in UI (fixture has null `worktree_path`).
 3. Kill **during** `checkpoint.capture` (outbox requeue path) — current fsck only proves seeded hidden refs survive unclean kill.
-4. Three consecutive installed runs for full GATE-J13.
-5. Wire status remains `cancelled` (not literal `interrupted`).
+4. Wire status remains `cancelled` (not literal `interrupted`).
+
+GATE-J13 (3 consecutive installed unclean-kill reopen) is **MET**. GATE-REC-01 remains **NOT_MET** until the gaps above close.
 
 ## Next increments (small)
 
 1. Kill during `checkpoint.capture`; assert outbox requeue + `git fsck` on checkpoint refs created mid-capture.
 2. Supervised / pending user-input preservation (recovery already keeps some async questions — cover with journey).
 3. Worktree fixture + UI restore assert.
-4. Three consecutive installed runs for GATE-J13.
