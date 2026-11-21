@@ -1,7 +1,7 @@
 # Z-17 — Zain design language v1 (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (Increment 3 done; JetBrains Mono OFL **BLOCKED**; **GATE-A11Y-01 / GATE-ID-01 still NOT_MET**)
+STATUS = **IN_PROGRESS** (Increment 4 packaging icons done; JetBrains Mono OFL **BLOCKED**; **GATE-A11Y-01 / GATE-ID-01 still NOT_MET**)
 
 ## Contract (read)
 
@@ -70,16 +70,17 @@ node --experimental-strip-types scripts/a11y/no-raw-theme-hex.ts --all-src
 
 ### Identity gap (why Z-17)
 
-| Observation                                            | Impact                                                                   |
-| ------------------------------------------------------ | ------------------------------------------------------------------------ |
-| Default CSS `--primary` was blue (`oklch` hue ~264)    | **Fixed Increment 2** → `--zain-brand` Jade                              |
-| `ZAIN_CHAT_THEME` was pink/magenta                     | **Fixed Increment 2** → Jade hex from token file                         |
-| `iris` built-in is purple                              | Kept optional; **not** product default                                   |
-| Grove is nearest to Jade                               | Still available as built-in                                              |
-| No first-class **unknown** status token in CSS `:root` | **Fixed Increment 2** → `--unknown*` + guest mapped away from fuchsia    |
-| Font mono default ≠ JetBrains Mono                     | **BLOCKED** — OFL free, but download needs founder approval (see above)  |
-| Icon Composer `text.svg` was T3 letterforms            | **Increment 3** — quarantined; provisional Z mark; PNG redraw still open |
-| `apps/web/public` favicons matched blueprint/dev       | **Increment 3** — synced to `assets/prod/Zain-black-web-*`               |
+| Observation                                            | Impact                                                                  |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- |
+| Default CSS `--primary` was blue (`oklch` hue ~264)    | **Fixed Increment 2** → `--zain-brand` Jade                             |
+| `ZAIN_CHAT_THEME` was pink/magenta                     | **Fixed Increment 2** → Jade hex from token file                        |
+| `iris` built-in is purple                              | Kept optional; **not** product default                                  |
+| Grove is nearest to Jade                               | Still available as built-in                                             |
+| No first-class **unknown** status token in CSS `:root` | **Fixed Increment 2** → `--unknown*` + guest mapped away from fuchsia   |
+| Font mono default ≠ JetBrains Mono                     | **BLOCKED** — OFL free, but download needs founder approval (see above) |
+| Icon Composer `text.svg` was T3 letterforms            | **Increment 3** — quarantined; provisional Z mark                       |
+| Packaged Windows ICO still showed donor **T3**         | **Increment 4** — Jade + Z binaries promoted into packaging paths       |
+| `apps/web/public` favicons matched blueprint/dev       | **Increment 3–4** — synced to Jade `assets/prod/Zain-black-web-*`       |
 
 ## Proposed Zain tokens (Increment 1)
 
@@ -148,40 +149,63 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 | `components/chat/TraitsSpeed.tsx`             | Claude provider brand accent            |
 | `components/files/office/*` + `pdfViewer.css` | Office/PDF preview paints               |
 
+## Increment 4 deliverables (this slice)
+
+1. Inventory of electron-builder / desktop icon wiring (Windows stages `assets/prod/Zain-black-windows.ico` → `apps/desktop/resources/icon.ico`; Linux/mac stage `black-universal-1024.png` / `black-macos-1024.png`; unpackaged source-tree lookup via `DesktopAssets`).
+2. Confirmed Increment 3 SVG Z mark was live but **binaries still rendered donor T3** in `Zain-black-windows.ico` / web favicons / 1024 PNGs.
+3. Promoted Jade-branded provisional mark (`#0D6B5C` tile + white **Z** from `assets/prod/logo.svg`) into official packaging paths + `apps/desktop/resources/icon.{ico,png}` + `icons/256x256.png` / `512x512.png`; synced `apps/web/public` favicons.
+4. Fixed unpackaged prod ICO lookup: `DesktopAssets` `t3-black-windows.ico` → `Zain-black-windows.ico`.
+5. **GATE-ID-01 remains NOT_MET** — installer/AUMID/CLI identity scan still owns the gate; macOS Icon Composer `icons:export` / tray polish and remaining UI donor scrub still open. No NSIS rebuild in this slice (path wiring + assets only).
+
+### Packaging icon inventory (Increment 4)
+
+| Role                         | Path                                                       | After Increment 4                           |
+| ---------------------------- | ---------------------------------------------------------- | ------------------------------------------- |
+| electron-builder Windows ICO | `assets/prod/Zain-black-windows.ico` → staged `icon.ico`   | Jade + Z (no T3)                            |
+| Desktop resources (runtime)  | `apps/desktop/resources/icon.ico`, `icon.png`              | Same Jade + Z                               |
+| Linux hicolor source         | `apps/desktop/resources/icons/256x256.png` (+ 512)         | Jade + Z                                    |
+| Linux/AppImage PNG           | `assets/prod/black-universal-1024.png`                     | Jade + Z                                    |
+| macOS PNG (provisional)      | `assets/prod/black-macos-1024.png`                         | Jade + Z (safe-area inset; not ictool)      |
+| Web / public favicons        | `assets/prod/Zain-black-web-*`, `apps/web/public/favicon*` | Jade + Z                                    |
+| Icon Composer text layer     | `assets/prod/app-icon.icon/Assets/text.svg`                | Provisional Z (Inc 3); mac export still due |
+| Unpackaged DesktopAssets ICO | `assets/prod/Zain-black-windows.ico`                       | Wired (was stale `t3-black-windows.ico`)    |
+
 ### Donor brand residue still open
 
-| Item                                                                                          | Status                                        |
-| --------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| Icon Composer PNG/ICO/tray exports still show pre-Z letterforms until `icons:export` on macOS | **Gap** — SVG sources updated; binaries stale |
-| Built-in optional themes ocean/ember/iris donor hues                                          | Intentional optional; not product default     |
-| JetBrains Mono OFL vendor                                                                     | **BLOCKED** — founder download approval       |
-| Full component hex sweep beyond exceptions                                                    | Partial — lint enforces; exceptions budgeted  |
+| Item                                                                        | Status                                                             |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Production Windows/Linux/web packaged icon binaries                         | **Done Increment 4** — Jade + Z; donor T3 removed from those paths |
+| macOS Icon Composer `icons:export` / native shadow / tray polish            | **Gap** — provisional PNG only; full ictool pass still on macOS    |
+| Dev / nightly channel ICOs (`blueprint-windows.ico`, `nightly-windows.ico`) | **Gap** — may still carry donor marks until those channels redrawn |
+| Built-in optional themes ocean/ember/iris donor hues                        | Intentional optional; not product default                          |
+| JetBrains Mono OFL vendor                                                   | **BLOCKED** — founder download approval                            |
+| Full component hex sweep beyond exceptions                                  | Partial — lint enforces; exceptions budgeted                       |
 
 ## Verified this increment
 
-| Check                                              | Result                                                                         |
-| -------------------------------------------------- | ------------------------------------------------------------------------------ |
-| Inventory of web token sources                     | Done                                                                           |
-| Proposed tokens + AA pairings authored             | Done (`zain-design-tokens.ts`)                                                 |
-| `contrast-check.ts` on declared pairings           | **PASS** — 28/28 pairings (light+dark)                                         |
-| `--zain-*` mapped to `--primary` / theme roles     | Done (Increment 2)                                                             |
-| `ZAIN_CHAT_THEME` / `ZAIN_CODE_*` Jade default     | Done                                                                           |
-| Shell / sidebar / chat / diff / terminal recolored | Partial — semantic roles + chat preset; component hex sweep still open         |
-| Donor blue / pink accents removed from packaged UI | Partial — default + zain-chat; iris/ocean/ember intentional built-ins remain   |
-| Raw-hex lint outside token file                    | **Done Increment 3** — 0 unlisted / 311 excepted                               |
-| App icon / tray redraw                             | **Partial** — SVG Z mark + public favicon sync; PNG/ICO export still open      |
-| JetBrains Mono shipped + license notice            | **BLOCKED** (OFL free; download needs founder approval; SF Mono still default) |
-| F-14 keyboard / focus walkthrough                  | **Gap** (depends on Z-17 tokens)                                               |
-| GATE-A11Y-01 / GATE-ID-01                          | Still **NOT_MET** — not claimed                                                |
+| Check                                              | Result                                                                                        |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Inventory of web token sources                     | Done                                                                                          |
+| Proposed tokens + AA pairings authored             | Done (`zain-design-tokens.ts`)                                                                |
+| `contrast-check.ts` on declared pairings           | **PASS** — 28/28 pairings (light+dark)                                                        |
+| `--zain-*` mapped to `--primary` / theme roles     | Done (Increment 2)                                                                            |
+| `ZAIN_CHAT_THEME` / `ZAIN_CODE_*` Jade default     | Done                                                                                          |
+| Shell / sidebar / chat / diff / terminal recolored | Partial — semantic roles + chat preset; component hex sweep still open                        |
+| Donor blue / pink accents removed from packaged UI | Partial — default + zain-chat; iris/ocean/ember intentional built-ins remain                  |
+| Raw-hex lint outside token file                    | **Done Increment 3** — 0 unlisted / 311 excepted                                              |
+| App icon / tray redraw                             | **Partial** — Inc 4 Jade ICO/PNG in prod packaging paths; mac ictool + nightly/dev still open |
+| JetBrains Mono shipped + license notice            | **BLOCKED** (OFL free; download needs founder approval; SF Mono still default)                |
+| F-14 keyboard / focus walkthrough                  | **Gap** (depends on Z-17 tokens)                                                              |
+| GATE-A11Y-01 / GATE-ID-01                          | Still **NOT_MET** — not claimed                                                               |
 
 ## Next increments
 
-1. Regenerate Icon Composer PNG/ICO/tray from updated `text.svg` (macOS) + `icons:check`.
+1. macOS Icon Composer `icons:export` + `icons:check` for shadow-accurate mac/tray; redraw nightly/dev channel ICOs.
 2. Shrink exception budgets (Pierre/Icons catalogs → data files outside components or CSS vars).
 3. **Unblock JetBrains Mono:** founder approves OFL download → vendor + `DEFAULT_CODE_FONT_STACK` (see BLOCKED section).
 4. Evidence: light/dark screenshots + contrast-check + no-raw-theme-hex report attached to `status_evidence`.
 
 ## Honest gate status
 
-- **GATE-A11Y-01**: NOT_MET — token contrast report green; raw-hex lint green under exceptions; keyboard-only walkthrough + visible focus across kept UI remain F-14; donor PNG/ICO not fully redrawn.
-- **GATE-ID-01**: NOT_MET — identity scan still owns installer/AUMID/CLI; Z-17 quarantined T3 SVG marks and synced web favicons, but packaged icon binaries still need Icon Composer export before claiming clean identity.
+- **GATE-A11Y-01**: NOT_MET — token contrast report green; raw-hex lint green under exceptions; keyboard-only walkthrough + visible focus across kept UI remain F-14.
+- **GATE-ID-01**: NOT_MET — identity scan still owns installer/AUMID/CLI; Z-17 replaced donor T3 in production packaging icon binaries (Inc 4) and quarantined SVG marks (Inc 3), but packaging + UI are not yet claimed clean of all donor brand (nightly/dev icons, mac ictool pass, non-icon identity surfaces).

@@ -1,5 +1,5 @@
 <svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <path d="M0 10C0 4.47715 4.47715 0 10 0H118C123.523 0 128 4.47715 128 10V118C128 123.523 123.523 128 118 128H10C4.47715 128 0 123.523 0 118V10Z" fill="black"/>
-  <!-- Z-17 provisional Zain "Z" mark (replaces quarantined T3 letterforms). -->
-  <path d="M30 40H98V52H52L98 88V100H30V88H76L30 52V40Z" fill="white"/>
+  <!-- Z-17 Increment 4: Jade-branded provisional Zain mark (no donor T3 letterforms). -->
+  <path d="M0 10C0 4.47715 4.47715 0 10 0H118C123.523 0 128 4.47715 128 10V118C128 123.523 123.523 128 118 128H10C4.47715 128 0 123.523 0 118V10Z" fill="#0D6B5C"/>
+  <path d="M30 40H98V52H52L98 88V100H30V88H76L30 52V40Z" fill="#FFFFFF"/>
 </svg>

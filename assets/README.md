@@ -47,7 +47,9 @@ Do not resize, composite, or otherwise post-process the exported PNGs.
 Verify every result is 1024×1024 and has the classic macOS safe area: an 824×824 opaque body inset 100px on every side, with only Icon Composer's native shadow extending beyond it.
 ```
 
-Do not edit the generated PNG or ICO files directly.
+Do not edit the generated PNG or ICO files directly when Icon Composer is available.
+
+**Windows provisional exception (Z-17 Increment 4):** macOS Icon Composer is unavailable on the Windows build host, while production `Zain-black-windows.ico` / web favicons / 1024 PNGs still contained the donor **T3** tile. Those production binaries were replaced from `assets/prod/logo.svg` (Jade `#0D6B5C` + white **Z**) and mirrored into `apps/desktop/resources/icon.{ico,png}`. Re-run `vp run icons:export` on macOS when possible so tracked assets match Icon Composer output again.
 
 ## Android launcher and splash artwork
 
