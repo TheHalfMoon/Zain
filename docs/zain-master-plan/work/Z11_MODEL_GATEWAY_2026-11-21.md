@@ -83,7 +83,7 @@ Typed route registry, pre-session authorization gate, local OpenAI-compatible ca
 | Save on mutate (`upsert` / `remove` / `replaceAll` / `recordProbe` via `setOnMutate`)       | `ModelRouteRegistry.ts` + persistence binder                 |
 | Unit tests: load/save round-trip; corrupt JSON + schema-invalid reset                       | `apps/server/src/modelGateway/ModelRoutePersistence.test.ts` |
 
-### Increment 7 (this commit)
+### Increment 7 (31d4d030)
 
 | Item                                                                                                                  | Path                                                        |
 | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
