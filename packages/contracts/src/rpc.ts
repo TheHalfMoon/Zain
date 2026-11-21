@@ -112,7 +112,13 @@ import {
   PersistChatAttachmentsInput,
   PersistChatAttachmentsResult,
 } from "./chatAttachment.ts";
-import { ModelGatewayListRoutesInput, ModelGatewayListRoutesResult } from "./modelGateway.ts";
+import {
+  ModelGatewayListRoutesInput,
+  ModelGatewayListRoutesResult,
+  ModelGatewayProbeRouteError,
+  ModelGatewayProbeRouteInput,
+  ModelGatewayProbeRouteResult,
+} from "./modelGateway.ts";
 import {
   OrchestrationGetFullThreadDiffError,
   OrchestrationGetTurnDiffError,
@@ -442,6 +448,8 @@ export const WS_METHODS = {
 
   /** Z-11: list in-memory / provisional model routes for Settings. */
   modelGatewayListRoutes: "modelGateway.listRoutes",
+  /** Z-11: probe a local OpenAI-compatible route (Settings Probe action). */
+  modelGatewayProbeRoute: "modelGateway.probeRoute",
 
   providerUploadFeedback: "provider.uploadFeedback",
   providerAuthStart: "provider.auth.start",
@@ -1444,6 +1452,12 @@ const WsModelGatewayListRoutesRpc = Rpc.make(WS_METHODS.modelGatewayListRoutes, 
   error: EnvironmentAuthorizationError,
 });
 
+const WsModelGatewayProbeRouteRpc = Rpc.make(WS_METHODS.modelGatewayProbeRoute, {
+  payload: ModelGatewayProbeRouteInput,
+  success: ModelGatewayProbeRouteResult,
+  error: Schema.Union([ModelGatewayProbeRouteError, EnvironmentAuthorizationError]),
+});
+
 const WsMcpAppsUpdateModelContextRpc = Rpc.make(WS_METHODS.mcpAppsUpdateModelContext, {
   payload: McpAppUpdateModelContextInput,
   error: Schema.Union([McpAppRequestError, EnvironmentAuthorizationError]),
@@ -2167,6 +2181,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpAppsReadResourceRpc,
   WsMcpAppsUpdateModelContextRpc,
   WsModelGatewayListRoutesRpc,
+  WsModelGatewayProbeRouteRpc,
   WsProviderUploadFeedbackRpc,
   WsSubscribeVcsStatusRpc,
   WsSubscribeWorktreeSetupRpc,

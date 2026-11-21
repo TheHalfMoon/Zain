@@ -1397,6 +1397,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:model-gateway:list-routes",
       tag: WS_METHODS.modelGatewayListRoutes,
     }),
+    probeModelGatewayRoute: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:model-gateway:probe-route",
+      tag: WS_METHODS.modelGatewayProbeRoute,
+    }),
     refreshProviders: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:refresh-providers",
       tag: WS_METHODS.serverRefreshProviders,

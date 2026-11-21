@@ -50,3 +50,35 @@ export const ModelGatewayListRoutesResult = Schema.Struct({
   source: ModelGatewayListRoutesSource,
 });
 export type ModelGatewayListRoutesResult = typeof ModelGatewayListRoutesResult.Type;
+
+export const ModelGatewayProbeRouteInput = Schema.Struct({
+  routeId: Schema.String,
+});
+export type ModelGatewayProbeRouteInput = typeof ModelGatewayProbeRouteInput.Type;
+
+export const ModelGatewayProbeRouteResult = Schema.Struct({
+  route: ModelRouteSummary,
+});
+export type ModelGatewayProbeRouteResult = typeof ModelGatewayProbeRouteResult.Type;
+
+/** Fail-closed probe refusals: hosted / unknown never hit the network. */
+export class ModelGatewayProbeRouteError extends Schema.TaggedError<ModelGatewayProbeRouteError>()(
+  "ModelGatewayProbeRouteError",
+  {
+    reason: Schema.Literals(["unsupported_kind", "unknown_route"]),
+    routeId: Schema.String,
+    detail: Schema.optional(Schema.String),
+  },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "unsupported_kind":
+        return (
+          this.detail ??
+          `Capability probe is only supported for local OpenAI-compatible routes (refused ${this.routeId}).`
+        );
+      case "unknown_route":
+        return this.detail ?? `Unknown model route refused: ${this.routeId}`;
+    }
+  }
+}

@@ -50,3 +50,8 @@ export function formatModelRouteSourceNote(source: ModelGatewayListRoutesSource)
     ? "Loaded from the server in-memory route registry."
     : "Provisional in-memory defaults: founder-configured routes are not persisted yet.";
 }
+
+/** Settings Probe is local OpenAI-compatible only; hosted fails closed on the server. */
+export function canProbeModelRoute(route: Pick<ModelRouteSummary, "kind">): boolean {
+  return route.kind === "local_openai_compatible";
+}

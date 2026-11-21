@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  canProbeModelRoute,
   CLIENT_DEFAULT_MODEL_ROUTES,
   formatModelRouteProbeLine,
   formatModelRouteSourceNote,
@@ -17,5 +18,10 @@ describe("ModelGatewaySettings.logic", () => {
   it("documents provisional vs registry source", () => {
     expect(formatModelRouteSourceNote("provisional")).toContain("Provisional");
     expect(formatModelRouteSourceNote("registry")).toContain("registry");
+  });
+
+  it("allows Probe only for local OpenAI-compatible routes", () => {
+    expect(canProbeModelRoute(CLIENT_DEFAULT_MODEL_ROUTES[0]!)).toBe(true);
+    expect(canProbeModelRoute(CLIENT_DEFAULT_MODEL_ROUTES[1]!)).toBe(false);
   });
 });

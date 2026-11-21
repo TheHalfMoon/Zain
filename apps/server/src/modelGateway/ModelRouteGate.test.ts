@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
@@ -8,10 +8,17 @@ import {
   hostedRouteId,
   isModelRouteAuthorizationError,
   listRoutesForDisplay,
+  probeRouteForDisplay,
   provisionalHostedRoute,
+  provisionalLocalOpenAiCompatibleRoute,
   toModelRouteSummary,
 } from "./ModelRouteGate.ts";
-import { ModelRouteRegistry, type HostedAgentRoute } from "./ModelRouteRegistry.ts";
+import {
+  ModelRouteRegistry,
+  unprobedResult,
+  type HostedAgentRoute,
+  type LocalOpenAiCompatibleRoute,
+} from "./ModelRouteRegistry.ts";
 
 const publicOnly: HostedAgentRoute = {
   id: hostedRouteId("codex"),
@@ -69,4 +76,89 @@ it("lists registered routes when the registry is non-empty", () => {
   expect(listed.source).toBe("registry");
   expect(listed.routes).toHaveLength(1);
   expect(listed.routes[0]!.data_classes_allowed).toEqual(["public"]);
+});
+
+function toolCallPassResponse(): Response {
+  return new Response(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            tool_calls: [
+              {
+                id: "call_1",
+                type: "function",
+                function: { name: "probe_ping", arguments: '{"message":"hello"}' },
+              },
+            ],
+          },
+        },
+      ],
+    }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+}
+
+describe("Z-11 probeRouteForDisplay", () => {
+  it("probes a local route with mocked fetch and records the result", async () => {
+    const local: LocalOpenAiCompatibleRoute = {
+      id: "local-mock",
+      kind: "local_openai_compatible",
+      label: "Mock local",
+      baseUrl: "http://127.0.0.1:9/v1",
+      processImage: null,
+      data_classes_allowed: ["public", "private-plan", "private-code"],
+      probe: unprobedResult("local"),
+    };
+    const registry = new ModelRouteRegistry([local]);
+    const outcome = await probeRouteForDisplay("local-mock", {
+      registry,
+      timeoutMs: 500,
+      fetch: async () => toolCallPassResponse(),
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.route.probe.tool_calls).toBe("pass");
+    expect(registry.get("local-mock")?.probe.tool_calls).toBe("pass");
+  });
+
+  it("upserts a provisional local route before probing", async () => {
+    const registry = new ModelRouteRegistry();
+    const provisional = provisionalLocalOpenAiCompatibleRoute();
+    const outcome = await probeRouteForDisplay(provisional.id, {
+      registry,
+      timeoutMs: 500,
+      fetch: async () => toolCallPassResponse(),
+    });
+    expect(outcome.ok).toBe(true);
+    expect(registry.get(provisional.id)?.probe.tool_calls).toBe("pass");
+    expect(listRoutesForDisplay(registry).source).toBe("registry");
+  });
+
+  it("refuses hosted routes without calling fetch", async () => {
+    let fetchCalls = 0;
+    const outcome = await probeRouteForDisplay("hosted:codex", {
+      registry: new ModelRouteRegistry(),
+      fetch: async () => {
+        fetchCalls += 1;
+        return toolCallPassResponse();
+      },
+    });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.reason).toBe("unsupported_kind");
+    expect(outcome.message).toContain("local OpenAI-compatible");
+    expect(fetchCalls).toBe(0);
+  });
+
+  it("refuses unknown routes fail-closed", async () => {
+    const outcome = await probeRouteForDisplay("missing-route", {
+      registry: new ModelRouteRegistry(),
+      fetch: async () => toolCallPassResponse(),
+    });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.reason).toBe("unknown_route");
+  });
 });

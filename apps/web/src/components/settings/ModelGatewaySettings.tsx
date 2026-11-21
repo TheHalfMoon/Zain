@@ -12,6 +12,7 @@ import { Button } from "../ui/button";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
 import {
+  canProbeModelRoute,
   CLIENT_DEFAULT_MODEL_ROUTES,
   formatModelRouteProbeLine,
   formatModelRouteSourceNote,
@@ -19,10 +20,13 @@ import {
 
 /**
  * Z-11 sketch: list model gateway routes with probe status and data_classes_allowed.
- * Refresh calls modelGateway.listRoutes; until then (or on failure) shows client defaults.
+ * Refresh calls modelGateway.listRoutes; Probe runs modelGateway.probeRoute for locals.
  */
 export function ModelGatewaySettingsSection({ environmentId }: { environmentId: EnvironmentId }) {
   const listRoutes = useAtomCommand(serverEnvironment.listModelGatewayRoutes, {
+    reportFailure: false,
+  });
+  const probeRoute = useAtomCommand(serverEnvironment.probeModelGatewayRoute, {
     reportFailure: false,
   });
   const [routes, setRoutes] = useState<ReadonlyArray<ModelRouteSummary>>(
@@ -31,12 +35,13 @@ export function ModelGatewaySettingsSection({ environmentId }: { environmentId: 
   const [sourceNote, setSourceNote] = useState(
     `${formatModelRouteSourceNote("provisional")} Refresh to load from the connected environment.`,
   );
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"list" | "probe" | null>(null);
+  const [probingRouteId, setProbingRouteId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = async () => {
-    if (busy) return;
-    setBusy(true);
+    if (busy !== null) return;
+    setBusy("list");
     setError(null);
     try {
       const result = await listRoutes({ environmentId, input: {} });
@@ -53,7 +58,38 @@ export function ModelGatewaySettingsSection({ environmentId }: { environmentId: 
       setRoutes(result.value.routes);
       setSourceNote(formatModelRouteSourceNote(result.value.source));
     } finally {
-      setBusy(false);
+      setBusy(null);
+    }
+  };
+
+  const probe = async (routeId: string) => {
+    if (busy !== null) return;
+    setBusy("probe");
+    setProbingRouteId(routeId);
+    setError(null);
+    try {
+      const result = await probeRoute({ environmentId, input: { routeId } });
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          setError(String(squashAtomCommandFailure(result)));
+        }
+        return;
+      }
+      const listed = await listRoutes({ environmentId, input: {} });
+      if (listed._tag === "Failure") {
+        if (!isAtomCommandInterrupted(listed)) {
+          setRoutes((current) =>
+            current.map((route) => (route.id === routeId ? result.value.route : route)),
+          );
+          setError(String(squashAtomCommandFailure(listed)));
+        }
+        return;
+      }
+      setRoutes(listed.value.routes);
+      setSourceNote(formatModelRouteSourceNote(listed.value.source));
+    } finally {
+      setBusy(null);
+      setProbingRouteId(null);
     }
   };
 
@@ -66,18 +102,18 @@ export function ModelGatewaySettingsSection({ environmentId }: { environmentId: 
           size="icon-xs"
           variant="ghost-muted"
           onClick={() => void refresh()}
-          disabled={busy}
+          disabled={busy !== null}
           aria-label="Refresh model gateway routes"
         >
-          <RefreshIcon refreshing={busy} />
+          <RefreshIcon refreshing={busy === "list"} />
         </Button>
       }
     >
       <div className="grid gap-1 px-4 py-3">
         <p className="text-sm text-muted-foreground">
           Zain routes private code only to founder-authorized model endpoints. Probe results are
-          measured, never assumed from a model name. Editing data classes and live probes land in a
-          later increment.
+          measured, never assumed from a model name. Use Probe on a local OpenAI-compatible route;
+          hosted agents refuse probe.
         </p>
         <p className="text-xs text-muted-foreground">{sourceNote}</p>
         {error ? <p className="text-xs text-destructive">{error}</p> : null}
@@ -87,6 +123,19 @@ export function ModelGatewaySettingsSection({ environmentId }: { environmentId: 
           key={route.id}
           title={route.label}
           description={`${route.kind} · ${route.id} · data classes ${route.data_classes_allowed.join(", ")} · ${formatModelRouteProbeLine(route.probe)}`}
+          control={
+            canProbeModelRoute(route) ? (
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => void probe(route.id)}
+                disabled={busy !== null}
+                aria-label={`Probe ${route.label}`}
+              >
+                {probingRouteId === route.id ? "Probing…" : "Probe"}
+              </Button>
+            ) : undefined
+          }
         />
       ))}
     </SettingsSection>

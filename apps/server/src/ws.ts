@@ -93,6 +93,7 @@ import {
   PersistChatAttachmentsError,
   RpcClientId,
   EnvironmentAuthorizationError,
+  ModelGatewayProbeRouteError,
   type ProjectId,
   type ProviderDriverKind,
   type ProviderInstanceId,
@@ -2626,6 +2627,20 @@ export const layerWsRpc = (
               routes: listed.routes.map(ModelRouteGate.toModelRouteSummary),
             };
           }),
+        [WS_METHODS.modelGatewayProbeRoute]: (input) =>
+          Effect.promise(() => ModelRouteGate.probeRouteForDisplay(input.routeId)).pipe(
+            Effect.flatMap((outcome) =>
+              outcome.ok
+                ? Effect.succeed({ route: outcome.route })
+                : Effect.fail(
+                    new ModelGatewayProbeRouteError({
+                      reason: outcome.reason,
+                      routeId: input.routeId,
+                      detail: outcome.message,
+                    }),
+                  ),
+            ),
+          ),
         [WS_METHODS.peerLinksList]: (_input) =>
           peerLinks.list.pipe(Effect.map((links) => ({ links }))),
         [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),

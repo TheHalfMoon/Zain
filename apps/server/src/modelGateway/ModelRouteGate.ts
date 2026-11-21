@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { probeAndRecordLocalRoute, type CapabilityProbeOptions } from "./CapabilityProbeRunner.ts";
 import {
   authorizeRoute,
   ModelRouteRegistry,
@@ -122,6 +123,95 @@ export function toModelRouteSummary(route: ModelRouteRecord) {
     return { ...base, baseUrl: route.baseUrl };
   }
   return { ...base, driverKind: route.driverKind };
+}
+
+export type ProbeRouteForDisplayOk = {
+  readonly ok: true;
+  readonly route: ReturnType<typeof toModelRouteSummary>;
+};
+
+export type ProbeRouteForDisplayErr = {
+  readonly ok: false;
+  readonly reason: "unsupported_kind" | "unknown_route";
+  readonly message: string;
+};
+
+export type ProbeRouteForDisplayResult = ProbeRouteForDisplayOk | ProbeRouteForDisplayErr;
+
+/**
+ * Resolve a route for Settings probe: registry first, then provisional sketches.
+ * Hosted and unknown routes fail closed without network.
+ */
+export function resolveRouteForProbe(
+  routeId: string,
+  registry: ModelRouteRegistry = sharedModelRouteRegistry,
+): ModelRouteRecord | null {
+  const registered = registry.get(routeId);
+  if (registered) return registered;
+
+  const provisionalLocal = provisionalLocalOpenAiCompatibleRoute();
+  if (routeId === provisionalLocal.id) return provisionalLocal;
+
+  const provisionalHosted = provisionalHostedRoute("codex");
+  if (routeId === provisionalHosted.id) return provisionalHosted;
+
+  return null;
+}
+
+/**
+ * Settings / RPC probe: local OpenAI-compatible only. Upserts provisional locals into
+ * the registry so measured probe fields persist for listRoutes.
+ */
+export async function probeRouteForDisplay(
+  routeId: string,
+  options: CapabilityProbeOptions & {
+    readonly registry?: ModelRouteRegistry;
+  } = {},
+): Promise<ProbeRouteForDisplayResult> {
+  const registry = options.registry ?? sharedModelRouteRegistry;
+  const resolved = resolveRouteForProbe(routeId, registry);
+  if (!resolved) {
+    return {
+      ok: false,
+      reason: "unknown_route",
+      message: `Unknown model route refused: ${routeId}`,
+    };
+  }
+  if (resolved.kind !== "local_openai_compatible") {
+    return {
+      ok: false,
+      reason: "unsupported_kind",
+      message: `Capability probe is only supported for local OpenAI-compatible routes (refused ${routeId}).`,
+    };
+  }
+
+  if (!registry.get(resolved.id)) {
+    registry.upsert(resolved);
+  }
+
+  const measured = await probeAndRecordLocalRoute(registry, resolved.id, {
+    timeoutMs: options.timeoutMs,
+    fetch: options.fetch,
+    checkJsonSchema: options.checkJsonSchema,
+    model: options.model,
+  });
+  if (!measured) {
+    return {
+      ok: false,
+      reason: "unknown_route",
+      message: `Unknown model route refused: ${routeId}`,
+    };
+  }
+
+  const updated = registry.get(resolved.id);
+  if (!updated || updated.kind !== "local_openai_compatible") {
+    return {
+      ok: false,
+      reason: "unknown_route",
+      message: `Unknown model route refused: ${routeId}`,
+    };
+  }
+  return { ok: true, route: toModelRouteSummary(updated) };
 }
 
 export type AuthorizeBeforeNetworkInput = {

@@ -61,6 +61,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverGetDatabaseStorage]: "server",
   [WS_METHODS.peerLinksList]: "peerLinks",
   [WS_METHODS.modelGatewayListRoutes]: "modelGateway",
+  [WS_METHODS.modelGatewayProbeRoute]: "modelGateway",
   [WS_METHODS.peerLinksLink]: "peerLinks",
   [WS_METHODS.peerLinksUnlink]: "peerLinks",
   [WS_METHODS.peerLinksAnswerRequest]: "peerLinks",

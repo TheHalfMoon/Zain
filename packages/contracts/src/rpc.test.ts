@@ -78,6 +78,15 @@ describe("WebSocket RPC contracts", () => {
     expect(Exit.isSuccess(decode({}))).toBe(true);
   });
 
+  it("registers Z-11 modelGateway.probeRoute RPC", () => {
+    const probe = WsRpcGroup.requests.get(WS_METHODS.modelGatewayProbeRoute);
+    if (probe === undefined) throw new Error("modelGateway.probeRoute is not registered");
+
+    const decode = Schema.decodeUnknownExit(probe.payloadSchema);
+    expect(Exit.isSuccess(decode({ routeId: "local:openai-compatible:default" }))).toBe(true);
+    expect(Exit.isFailure(decode({}))).toBe(true);
+  });
+
   it("registers Z-31 checkpoint selection reject RPC", () => {
     const reject = WsRpcGroup.requests.get(WS_METHODS.vcsRejectCheckpointSelection);
     if (reject === undefined) throw new Error("vcs.rejectCheckpointSelection is not registered");
