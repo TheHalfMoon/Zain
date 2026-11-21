@@ -1,7 +1,7 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = (see git after Increment 10 commit)
+HEAD = `b495b099`
 
 ## Verdict
 
@@ -25,7 +25,7 @@ SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`
 | 7   | Hosted URL preflight          | `31d4d030` |
 | 8   | Per-route budgets             | `a456352c` |
 | 9   | Local process-image bind      | `a758c6b5` |
-| 10  | SCALED capability report (12) | (this)     |
+| 10  | SCALED capability report (12) | `b495b099` |
 
 ## Capability report
 

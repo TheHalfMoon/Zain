@@ -111,7 +111,7 @@ Typed route registry, pre-session authorization gate, local OpenAI-compatible ca
 | Wire binding into `authorizeBeforeNetworkWithRegistry` when effective URL is localhost and matches a local route  | `apps/server/src/modelGateway/ModelRouteGate.ts`                       |
 | Unit tests: wrong image refused; allowlisted image allowed; missing listener fail-closed; session token OR path   | `LocalEndpointBinding.test.ts`, `ModelRouteGate.test.ts`               |
 
-### Increment 10 (this commit)
+### Increment 10 (b495b099)
 
 | Item                                                                                                                     | Path                                                             |
 | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
