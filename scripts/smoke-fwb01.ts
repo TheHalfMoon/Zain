@@ -219,6 +219,20 @@ async function runDiffStep(page: Page, workspaceRoot: string, dirtyRel: string) 
   await hit.waitFor({ timeout: 20_000 });
 }
 
+async function closeModelPicker(page: Page) {
+  const pickerPanel = page
+    .locator('[role="listbox"], [data-chat-provider-model-menu], [cmdk-root]')
+    .first();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!(await pickerPanel.isVisible().catch(() => false))) return;
+    await page.keyboard.press("Escape");
+    await NodeTimersPromises.setTimeout(250);
+  }
+  // Click the composer to dismiss overlays that ignore Escape.
+  await focusChatComposer(page);
+  await NodeTimersPromises.setTimeout(200);
+}
+
 async function runProviderStep(page: Page) {
   await focusChatComposer(page);
 
@@ -236,9 +250,8 @@ async function runProviderStep(page: Page) {
     ) {
       await codexOption.first().click();
       await NodeTimersPromises.setTimeout(400);
-    } else {
-      await page.keyboard.press("Escape");
     }
+    await closeModelPicker(page);
   }
 
   if (
@@ -253,11 +266,18 @@ async function runProviderStep(page: Page) {
 
   const token = `ZAIN_FWB_PROVIDER_${Date.now()}`;
   const prompt = `Reply with exactly this token and nothing else: ${token}`;
-  await page.keyboard.type(prompt);
+  await focusChatComposer(page);
+  await page.keyboard.type(prompt, { delay: 5 });
+
   const send = page.getByRole("button", { name: /send|submit/i }).first();
-  if (await send.isVisible().catch(() => false)) {
+  const sendEnabled = await send
+    .waitFor({ state: "visible", timeout: 5_000 })
+    .then(() => send.isEnabled())
+    .catch(() => false);
+  if (sendEnabled) {
     await send.click();
   } else {
+    // Composer accepts Ctrl+Enter even when the button stays disabled briefly.
     await page.keyboard.press("Control+Enter");
   }
 
