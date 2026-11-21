@@ -733,6 +733,7 @@ export default function DiffPanel({
 
   // A file another view asked to reveal (a chat diff link): retried as the diff loads until it
   // holds the file, then not again until a new request, so it does not undo what the user did since.
+  const codeViewHostRef = useRef<HTMLDivElement | null>(null);
   const externalRevealRef = useRef<string | null>(null);
   // oxlint-disable-next-line zain/no-unreasoned-state-sync -- reveals an externally requested file in the diff viewer, retrying as the diff DOM loads
   useEffect(() => {
@@ -1477,6 +1478,7 @@ export default function DiffPanel({
             ) : lazySource || renderablePatch?.kind === "files" ? (
               <div className="flex min-h-0 flex-1 overflow-hidden">
                 <div
+                  ref={codeViewHostRef}
                   className="min-h-0 min-w-0 flex-1"
                   onClickCapture={(event) => {
                     const composedPath = event.nativeEvent.composedPath?.() ?? [];
@@ -1603,7 +1605,11 @@ export default function DiffPanel({
                       stickyHeaders: true,
                       onPostRender: (node: HTMLElement) => {
                         // Pierre may paint [data-expand-button] into shadow DOM after this tick.
+                        // Schedule on the post-render node and the stable host — Pierre sometimes
+                        // replaces the post-render subtree while expand buttons land under the host.
                         scheduleEnhanceHunkExpandKeyboard(node);
+                        const host = codeViewHostRef.current;
+                        if (host && host !== node) scheduleEnhanceHunkExpandKeyboard(host);
                         codeViewReveal.flush();
                       },
                       ...(currentLoadDiffFiles ? { loadDiffFiles } : {}),

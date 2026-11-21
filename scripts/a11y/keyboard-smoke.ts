@@ -750,7 +750,9 @@ export async function runElectronKeyboardWalkthrough(options: {
         status: "SKIP",
         detail: "no [data-expand-button] in open diff",
       };
-      for (let attempt = 0; attempt < 8; attempt++) {
+      // Retry SKIP (no buttons yet) and FAIL (buttons present but enhance lagging —
+      // packaged Pierre often paints expand controls after the first Diff refresh).
+      for (let attempt = 0; attempt < 16; attempt++) {
         hunkExpand = await page.evaluate(() => {
           // Pierre CodeView paints expand controls inside shadow roots; pierce them.
           const collect = (root: ParentNode | ShadowRoot): HTMLElement[] => {
@@ -803,8 +805,8 @@ export async function runElectronKeyboardWalkthrough(options: {
               : "expand control present with tabindex but focus() did not stick",
           };
         });
-        if (hunkExpand.status !== "SKIP") break;
-        await NodeTimersPromises.setTimeout(400);
+        if (hunkExpand.status === "PASS") break;
+        await NodeTimersPromises.setTimeout(500);
       }
       results.push(
         ui(

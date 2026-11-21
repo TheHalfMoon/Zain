@@ -1,18 +1,21 @@
 /**
- * Pierre expand controls lack tabindex/keydown; enhance after post-render.
- * Walk open shadow roots — Pierre CodeView nests `[data-expand-button]` there.
- *
- * Timing: onPostRender can fire before Pierre paints expand buttons into shadow
- * DOM. scheduleEnhanceHunkExpandKeyboard retries via rAF + MutationObserver.
+ * Make Pierre `[data-expand-button]` controls keyboard-focusable (shadow-piercing).
+ * `scheduleEnhanceHunkExpandKeyboard` keeps observing while the root stays connected
+ * (rAF settle + MutationObserver + interval; hard-capped) because onPostRender often races paint.
  */
 
 const ENHANCED_ATTR = "data-zain-hunk-expand-kb";
 
-/** Bounded post-render settle window (~1s at 60fps). */
+/** Fast rAF settle window (~1s at 60fps) before falling back to observer-only. */
 const SETTLE_FRAMES = 60;
+
+/** Hard cap so a leaked schedule cannot observe forever if disconnect is missed. */
+const OBSERVE_MAX_MS = 20_000;
 
 const pendingRaf = new WeakMap<ParentNode, number>();
 const pendingObservers = new WeakMap<ParentNode, MutationObserver>();
+const pendingIntervals = new WeakMap<ParentNode, number>();
+const pendingTimeouts = new WeakMap<ParentNode, number>();
 
 function expandLabel(el: HTMLElement): string {
   if (el.hasAttribute("data-expand-all-button")) return "Expand all unchanged lines";
@@ -41,7 +44,8 @@ export function enhanceHunkExpandKeyboard(root: ParentNode): number {
   for (const el of collectExpandButtons(root)) {
     if (el.hasAttribute(ENHANCED_ATTR)) continue;
     el.setAttribute(ENHANCED_ATTR, "");
-    if (!el.hasAttribute("tabindex")) el.tabIndex = 0;
+    // Pierre may stamp tabindex="-1"; force keyboard focusability.
+    el.tabIndex = 0;
     if (!el.getAttribute("aria-label")) el.setAttribute("aria-label", expandLabel(el));
     el.addEventListener("keydown", onExpandKeyDown);
     enhanced += 1;
@@ -57,11 +61,25 @@ function observeShadowRoots(observer: MutationObserver, root: ParentNode | Shado
   }
 }
 
+function isConnectedRoot(root: ParentNode): boolean {
+  return root instanceof Node ? root.isConnected : true;
+}
+
 function stopSchedule(root: ParentNode): void {
   const raf = pendingRaf.get(root);
   if (raf !== undefined) {
     cancelAnimationFrame(raf);
     pendingRaf.delete(root);
+  }
+  const interval = pendingIntervals.get(root);
+  if (interval !== undefined) {
+    clearInterval(interval);
+    pendingIntervals.delete(root);
+  }
+  const timeout = pendingTimeouts.get(root);
+  if (timeout !== undefined) {
+    clearTimeout(timeout);
+    pendingTimeouts.delete(root);
   }
   const observer = pendingObservers.get(root);
   if (observer) {
@@ -71,31 +89,44 @@ function stopSchedule(root: ParentNode): void {
 }
 
 /**
- * Enhance immediately, then keep retrying until Pierre settles expand buttons
- * into (shadow) DOM. Idempotent; replaces any prior schedule for the same root.
+ * Enhance immediately, then keep retrying until Pierre settles expand buttons.
+ * Idempotent; replaces any prior schedule for the same root. Observer stays alive
+ * while `root` is connected (up to OBSERVE_MAX_MS) past the short rAF settle window.
  */
 export function scheduleEnhanceHunkExpandKeyboard(root: ParentNode): void {
   stopSchedule(root);
   enhanceHunkExpandKeyboard(root);
 
-  const observer = new MutationObserver(() => {
+  const run = () => {
+    if (!isConnectedRoot(root)) {
+      stopSchedule(root);
+      return;
+    }
     enhanceHunkExpandKeyboard(root);
-    observeShadowRoots(observer, root);
-  });
+    const observer = pendingObservers.get(root);
+    if (observer) observeShadowRoots(observer, root);
+  };
+
+  const observer = new MutationObserver(run);
   observer.observe(root, { childList: true, subtree: true });
   observeShadowRoots(observer, root);
   pendingObservers.set(root, observer);
 
   let framesLeft = SETTLE_FRAMES;
   const tick = () => {
-    enhanceHunkExpandKeyboard(root);
-    observeShadowRoots(observer, root);
+    run();
     framesLeft -= 1;
     if (framesLeft <= 0) {
-      stopSchedule(root);
+      pendingRaf.delete(root);
       return;
     }
     pendingRaf.set(root, requestAnimationFrame(tick));
   };
   pendingRaf.set(root, requestAnimationFrame(tick));
+
+  pendingIntervals.set(root, window.setInterval(run, 250) as unknown as number);
+  pendingTimeouts.set(
+    root,
+    window.setTimeout(() => stopSchedule(root), OBSERVE_MAX_MS) as unknown as number,
+  );
 }
