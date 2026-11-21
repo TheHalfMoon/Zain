@@ -1,0 +1,204 @@
+/**
+ * Z-11: typed model routes with data_classes_allowed and probe fields.
+ * authorizeRoute fails closed for unknown classes or unmet probe needs.
+ */
+
+/** Founder-visible data classes (06-MODELS §2). `secrets` is never allowed on a route. */
+export const KNOWN_DATA_CLASSES = ["public", "private-plan", "private-code", "secrets"] as const;
+export type DataClass = (typeof KNOWN_DATA_CLASSES)[number];
+
+/** Classes a route may be marked for. Secrets are stripped / never routed. */
+export type AllowableDataClass = Exclude<DataClass, "secrets">;
+
+export const ALLOWABLE_DATA_CLASSES = ["public", "private-plan", "private-code"] as const;
+
+export type ProbeOutcome = "pass" | "fail" | "unprobed";
+
+/** Measured locality of the endpoint (06-MODELS §2). */
+export type RouteLocality = "local" | "lan" | "remote";
+
+/**
+ * Probe results filled by the probe runner — never assumed from the model name.
+ * Fields mirror the capability record in 06-MODELS §2 / Z-11 deliverables.
+ */
+export type RouteProbeResult = {
+  readonly tool_calls: ProbeOutcome;
+  readonly json_schema: ProbeOutcome;
+  readonly context_tokens: number | null;
+  readonly fim: ProbeOutcome;
+  readonly latency_p50_ms: number | null;
+  readonly locality: RouteLocality;
+};
+
+export type ModelRouteKind = "local_openai_compatible" | "hosted_agent";
+
+/** Raw OpenAI-compatible endpoint (Ollama, llama.cpp, LM Studio, authorized remote). */
+export type LocalOpenAiCompatibleRoute = {
+  readonly id: string;
+  readonly kind: "local_openai_compatible";
+  readonly label: string;
+  /** Base URL for chat/completions (tool loop still runs via OpenCode worker). */
+  readonly baseUrl: string;
+  /** Owning process image path when bound; null until process binding lands. */
+  readonly processImage: string | null;
+  readonly data_classes_allowed: ReadonlyArray<AllowableDataClass>;
+  readonly probe: RouteProbeResult;
+};
+
+/** Hosted agent CLI (Codex, ACP family) with its own T3 adapter. */
+export type HostedAgentRoute = {
+  readonly id: string;
+  readonly kind: "hosted_agent";
+  readonly label: string;
+  /** Provider driver id (e.g. codex, acpRegistry, opencode). */
+  readonly driverKind: string;
+  /** Effective base URL when known; checked pre-session against authorization. */
+  readonly effectiveBaseUrl: string | null;
+  readonly data_classes_allowed: ReadonlyArray<AllowableDataClass>;
+  readonly probe: RouteProbeResult;
+};
+
+export type ModelRouteRecord = LocalOpenAiCompatibleRoute | HostedAgentRoute;
+
+export type TaskCapabilityNeed = "tool_calls" | "json_schema" | "fim";
+
+export type RouteAuthorizationRequest = {
+  /** Caller-supplied class string; unknown values fail closed. */
+  readonly dataClass: string;
+  /** Capabilities the task requires (e.g. agent_edit → tool_calls). */
+  readonly requiredCapabilities: ReadonlyArray<TaskCapabilityNeed>;
+};
+
+export type RouteAuthorizationOk = {
+  readonly ok: true;
+  readonly routeId: string;
+};
+
+export type RouteAuthorizationErr = {
+  readonly ok: false;
+  readonly reason: string;
+};
+
+export type RouteAuthorizationResult = RouteAuthorizationOk | RouteAuthorizationErr;
+
+const KNOWN_DATA_CLASS_SET: ReadonlySet<string> = new Set(KNOWN_DATA_CLASSES);
+
+export function isKnownDataClass(value: string): value is DataClass {
+  return KNOWN_DATA_CLASS_SET.has(value);
+}
+
+/**
+ * Workspace content is at least private-code; callers may only raise the class.
+ * Unknown input fails closed (returns null — authorize refuses).
+ */
+export function raiseDataClass(
+  workspaceFloor: AllowableDataClass,
+  callerClass: string,
+): DataClass | null {
+  if (!isKnownDataClass(callerClass)) return null;
+  if (callerClass === "secrets") return "secrets";
+
+  const rank: Record<AllowableDataClass, number> = {
+    public: 0,
+    "private-plan": 1,
+    "private-code": 2,
+  };
+  const floorRank = rank[workspaceFloor];
+  const callerRank = rank[callerClass as AllowableDataClass];
+  if (callerRank === undefined) return null;
+  return callerRank >= floorRank ? callerClass : workspaceFloor;
+}
+
+function probeFor(probe: RouteProbeResult, need: TaskCapabilityNeed): ProbeOutcome {
+  switch (need) {
+    case "tool_calls":
+      return probe.tool_calls;
+    case "json_schema":
+      return probe.json_schema;
+    case "fim":
+      return probe.fim;
+  }
+}
+
+/**
+ * Fail-closed authorization against a single route record.
+ * Does not pick among candidates — that lands in a later Z-11 increment.
+ */
+export function authorizeRoute(
+  route: ModelRouteRecord,
+  request: RouteAuthorizationRequest,
+): RouteAuthorizationResult {
+  if (!isKnownDataClass(request.dataClass)) {
+    return {
+      ok: false,
+      reason: `Unknown data class refused: ${JSON.stringify(request.dataClass)}`,
+    };
+  }
+
+  if (request.dataClass === "secrets") {
+    return {
+      ok: false,
+      reason: "Data class secrets is never allowed on a model route",
+    };
+  }
+
+  if (!route.data_classes_allowed.includes(request.dataClass)) {
+    return {
+      ok: false,
+      reason: `Route ${route.id} is not authorized for data class ${request.dataClass}`,
+    };
+  }
+
+  for (const need of request.requiredCapabilities) {
+    const outcome = probeFor(route.probe, need);
+    if (outcome !== "pass") {
+      return {
+        ok: false,
+        reason: `Capability ${need} required but probe ${outcome} on route ${route.id}`,
+      };
+    }
+  }
+
+  return { ok: true, routeId: route.id };
+}
+
+/** In-memory registry sketch — founder-configured routes, not yet persisted. */
+export class ModelRouteRegistry {
+  readonly #routes: Map<string, ModelRouteRecord>;
+
+  constructor(routes: ReadonlyArray<ModelRouteRecord> = []) {
+    this.#routes = new Map(routes.map((route) => [route.id, route]));
+  }
+
+  list(): ReadonlyArray<ModelRouteRecord> {
+    return [...this.#routes.values()];
+  }
+
+  get(id: string): ModelRouteRecord | undefined {
+    return this.#routes.get(id);
+  }
+
+  upsert(route: ModelRouteRecord): void {
+    this.#routes.set(route.id, route);
+  }
+
+  authorize(routeId: string, request: RouteAuthorizationRequest): RouteAuthorizationResult {
+    const route = this.#routes.get(routeId);
+    if (!route) {
+      return { ok: false, reason: `Unknown route refused: ${routeId}` };
+    }
+    return authorizeRoute(route, request);
+  }
+}
+
+/** Default probe: unmeasured — must fail closed until probes run. */
+export function unprobedResult(locality: RouteLocality): RouteProbeResult {
+  return {
+    tool_calls: "unprobed",
+    json_schema: "unprobed",
+    context_tokens: null,
+    fim: "unprobed",
+    latency_p50_ms: null,
+    locality,
+  };
+}
