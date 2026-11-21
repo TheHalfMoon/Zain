@@ -390,6 +390,100 @@ async function beginReplayShowcaseTurn(page: Page) {
   }
 }
 
+/** Showcase ACP plan step text (sessionUpdate: plan → todo_list UI). */
+export const SHOWCASE_PLAN_STEP_MARKER = "Add a clamp helper";
+/** Quiet work-row label prefix for todo_list turn items (`Tasks N/M · …`). */
+export const SHOWCASE_PLAN_TASKS_LABEL = /Tasks\s+\d+\/\d+/i;
+
+/**
+ * Probe whether the ACP showcase plan/todo_list is visible in the thread chrome.
+ * Returns which marker matched (for journey logs).
+ */
+export async function probeShowcasePlanVisible(page: Page): Promise<string | null> {
+  const probe = await page.evaluate(
+    ({ stepMarker, tasksLabelSource }) => {
+      const body = (document.body?.innerText ?? "").replace(/\s+/g, " ");
+      const tasksRe = new RegExp(tasksLabelSource, "i");
+      const tasks = tasksRe.exec(body)?.[0] ?? null;
+      const hasStep = body.includes(stepMarker);
+      const hasPackage = /Read the package manifest/i.test(body);
+      return { tasks, hasStep, hasPackage, sample: body.slice(0, 1200) };
+    },
+    { stepMarker: SHOWCASE_PLAN_STEP_MARKER, tasksLabelSource: "Tasks\\s+\\d+\\/\\d+" },
+  );
+
+  if (probe.tasks && (probe.hasStep || probe.hasPackage)) {
+    return `tasks+step:${probe.tasks}`;
+  }
+  if (probe.tasks) return `tasks:${probe.tasks}`;
+  if (probe.hasStep) return `step:${SHOWCASE_PLAN_STEP_MARKER}`;
+  if (probe.hasPackage) return "step:Read the package manifest";
+
+  const stepLoc = page.getByText(SHOWCASE_PLAN_STEP_MARKER, { exact: false }).first();
+  if (await stepLoc.isVisible().catch(() => false)) {
+    return `locator:${SHOWCASE_PLAN_STEP_MARKER}`;
+  }
+  const tasksLoc = page.getByText(SHOWCASE_PLAN_TASKS_LABEL).first();
+  if (await tasksLoc.isVisible().catch(() => false)) {
+    return "locator:Tasks";
+  }
+  return null;
+}
+
+/** Hard assert: composer → ACP run produced a visible plan/todo_list (V1-01 left half). */
+export async function assertShowcasePlanVisible(page: Page): Promise<string> {
+  const deadline = Date.now() + STEP_TIMEOUT_MS;
+  let last: string | null = null;
+  while (Date.now() < deadline) {
+    last = await probeShowcasePlanVisible(page);
+    if (last) {
+      console.log(`JOURNEY_PLAN_VISIBLE=${last}`);
+      return last;
+    }
+    await NodeTimersPromises.setTimeout(300);
+  }
+  throw new Error(
+    `Showcase plan/todo_list not visible (expected "${SHOWCASE_PLAN_STEP_MARKER}" or Tasks N/M)`,
+  );
+}
+
+/**
+ * After unclean kill + relaunch: plan chrome still present, or lifecycle shows
+ * Stopped/cancelled/interrupted (donor recovery does not continue mid-flight runs).
+ */
+export async function assertPlanOrInterruptedAfterResume(page: Page): Promise<{
+  readonly via: "plan" | "interrupted";
+  readonly detail: string;
+}> {
+  const deadline = Date.now() + STEP_TIMEOUT_MS;
+  let lastPlan: string | null = null;
+  while (Date.now() < deadline) {
+    lastPlan = await probeShowcasePlanVisible(page);
+    if (lastPlan) {
+      console.log(`JOURNEY_PLAN_AFTER_RELAUNCH=${lastPlan}`);
+      return { via: "plan", detail: lastPlan };
+    }
+
+    const stopped = page.getByText(/\bStopped\b/i).first();
+    if (await stopped.isVisible().catch(() => false)) {
+      console.log("JOURNEY_PLAN_AFTER_RELAUNCH=interrupted:Stopped");
+      return { via: "interrupted", detail: "Stopped" };
+    }
+
+    const cancelled = page.getByText(/cancelled|interrupted/i).first();
+    if (await cancelled.isVisible().catch(() => false)) {
+      const text = ((await cancelled.textContent().catch(() => null)) ?? "cancelled").trim();
+      console.log(`JOURNEY_PLAN_AFTER_RELAUNCH=interrupted:${text.slice(0, 80)}`);
+      return { via: "interrupted", detail: text.slice(0, 120) };
+    }
+
+    await NodeTimersPromises.setTimeout(400);
+  }
+  throw new Error(
+    `After relaunch: neither plan chrome nor Stopped/cancelled/interrupted (lastPlan=${lastPlan ?? "null"})`,
+  );
+}
+
 /**
  * Z-21 mid-turn: start Showcase replay and return as soon as the early assistant
  * chunk is visible — leave the turn in-flight (do not approve edit permission).
@@ -402,7 +496,7 @@ export async function startReplayShowcaseUntilEarly(page: Page) {
     .filter({ hasText: SHOWCASE_ASSISTANT_EARLY_MARKER })
     .first();
   // Plan text also contains "clamp helper" before the assistant bubble; either proves stream.
-  const planEarly = page.getByText(/Add a clamp helper/i).first();
+  const planEarly = page.getByText(new RegExp(SHOWCASE_PLAN_STEP_MARKER, "i")).first();
 
   const deadline = Date.now() + PROVIDER_TIMEOUT_MS;
   while (Date.now() < deadline) {
@@ -411,7 +505,7 @@ export async function startReplayShowcaseUntilEarly(page: Page) {
       return;
     }
     if (await planEarly.isVisible().catch(() => false)) {
-      console.log("JOURNEY_REPLAY_ASSISTANT_EARLY=plan:Add a clamp helper");
+      console.log(`JOURNEY_REPLAY_ASSISTANT_EARLY=plan:${SHOWCASE_PLAN_STEP_MARKER}`);
       return;
     }
     await NodeTimersPromises.setTimeout(250);
@@ -419,6 +513,15 @@ export async function startReplayShowcaseUntilEarly(page: Page) {
   throw new Error(
     `Replay showcase early stream not observed (expected "${SHOWCASE_ASSISTANT_EARLY_MARKER}" mid-turn)`,
   );
+}
+
+/**
+ * V1-01: start Showcase and wait until ACP plan/todo_list chrome is visible,
+ * leaving the turn in-flight (do not approve edit permission).
+ */
+export async function startReplayShowcaseUntilPlan(page: Page): Promise<string> {
+  await beginReplayShowcaseTurn(page);
+  return assertShowcasePlanVisible(page);
 }
 
 /** Composer must accept input after crash restore (thread re-openable / re-sendable). */
