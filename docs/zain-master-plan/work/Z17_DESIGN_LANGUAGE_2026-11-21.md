@@ -1,7 +1,7 @@
 # Z-17 — Zain design language v1 (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (Increment 3: raw-hex lint + donor mark quarantine; **GATE-A11Y-01 / GATE-ID-01 still NOT_MET**)
+STATUS = **IN_PROGRESS** (Increment 3 done; JetBrains Mono OFL **BLOCKED**; **GATE-A11Y-01 / GATE-ID-01 still NOT_MET**)
 
 ## Contract (read)
 
@@ -46,9 +46,27 @@ node --experimental-strip-types scripts/a11y/no-raw-theme-hex.ts --all-src
 | Semantic light/dark CSS        | `apps/web/src/index.css` `:root` (~L1115+)                                     | `--background` / `--foreground` / `--primary` / `--ring` / status / unknown → `--zain-*` (Increment 2)     |
 | Runtime theme roles            | `packages/shared/src/themePalettes.ts`                                         | `THEME_COLOR_ROLES`, Jade `ZAIN_CODE_*` + `ZAIN_CHAT_THEME`; built-ins grove/ocean/ember/iris kept         |
 | Theme apply / contrast solvers | `apps/web/src/themePalette.ts`                                                 | Maps roles → `--app-theme-*`; applies custom themes; luminance helpers                                     |
-| Font preferences               | `apps/web/src/appearanceFonts.ts`                                              | `--font-sans` / `--font-mono` defaults (Inter Variable + SF Mono; JetBrains Mono OFL next)                 |
+| Font preferences               | `apps/web/src/appearanceFonts.ts`                                              | `--font-sans` / `--font-mono` defaults (Inter Variable + SF Mono; JetBrains Mono OFL **BLOCKED**)          |
 | Context chips                  | `apps/web/src/lib/contextChipAccents.ts`                                       | Extra CSS vars for chip accents                                                                            |
 | Tests with contrast asserts    | `apps/web/src/themePalette.test.ts`                                            | Built-in / standard palette pairings                                                                       |
+
+### JetBrains Mono OFL — BLOCKED (2026-11-21)
+
+| Check                                                            | Result                                                                                                                |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Already vendored under `apps/web` / `public/fonts` / source tree | **No** — only `JetBrainsIcons.tsx` (product glyphs) and terminal Nerd Font Symbols; no JetBrains Mono `.woff2`/`.ttf` |
+| Free OFL without paid services                                   | **Yes** — SIL OFL-1.1 (design tokens already declare `licenses["JetBrains Mono"] = "OFL-1.1"`)                        |
+| Can land without network download                                | **No** — not in lockfile / `node_modules` / checkout                                                                  |
+| Founder network download policy                                  | **Blocks** — `16-OPUS-IMPLEMENTATION-HANDOFF.md` §7: do not download files without founder approval                   |
+
+**BLOCKED.** Do not invent a substitute face or claim JetBrains Mono as the shipped default until files exist.
+
+**Exact next step (founder):** Approve one network fetch of JetBrains Mono OFL-1.1, then:
+
+1. Prefer pinned npm `@fontsource/jetbrains-mono` (mirrors Inter via `@fontsource-variable/inter`) **or** official `JetBrains/JetBrainsMono` release woff2 + `OFL.txt`.
+2. Vendor under `apps/web/public/fonts/jetbrains-mono/` (or fontsource import in `main.tsx`) + OFL notice in `third-party-licenses.config.json`.
+3. Set `DEFAULT_CODE_FONT_STACK` / `index.css` `--font-mono` to `"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace`.
+4. Re-check appearance settings probe + commit.
 
 ### Identity gap (why Z-17)
 
@@ -59,7 +77,7 @@ node --experimental-strip-types scripts/a11y/no-raw-theme-hex.ts --all-src
 | `iris` built-in is purple                              | Kept optional; **not** product default                                   |
 | Grove is nearest to Jade                               | Still available as built-in                                              |
 | No first-class **unknown** status token in CSS `:root` | **Fixed Increment 2** → `--unknown*` + guest mapped away from fuchsia    |
-| Font mono default ≠ JetBrains Mono                     | Still gap — Inter kept; OFL JetBrains Mono not vendored yet              |
+| Font mono default ≠ JetBrains Mono                     | **BLOCKED** — OFL free, but download needs founder approval (see above)  |
 | Icon Composer `text.svg` was T3 letterforms            | **Increment 3** — quarantined; provisional Z mark; PNG redraw still open |
 | `apps/web/public` favicons matched blueprint/dev       | **Increment 3** — synced to `assets/prod/Zain-black-web-*`               |
 
@@ -90,7 +108,7 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 2. `packages/shared/src/themePalettes.ts` — `ZAIN_CHAT_THEME` + `ZAIN_CODE_*` Jade; grove/ocean/ember/iris preserved; iris not default.
 3. `apps/web/src/themePalette.ts` — standard painted overrides use Jade canvases.
 4. Composer zain-chat dark hardcodes + stage art — pink → green-jade.
-5. Fonts — JetBrains Mono **not** vendored; Inter kept; OFL next step documented in `appearanceFonts.ts` + this evidence.
+5. Fonts — JetBrains Mono **BLOCKED** (founder network approval); Inter + SF Mono kept; see BLOCKED section above.
 6. Contrast-check re-run (declared pairings unchanged) — must stay green.
 
 ## Increment 3 deliverables (this slice)
@@ -136,31 +154,31 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 | --------------------------------------------------------------------------------------------- | --------------------------------------------- |
 | Icon Composer PNG/ICO/tray exports still show pre-Z letterforms until `icons:export` on macOS | **Gap** — SVG sources updated; binaries stale |
 | Built-in optional themes ocean/ember/iris donor hues                                          | Intentional optional; not product default     |
-| JetBrains Mono OFL vendor                                                                     | **Gap**                                       |
+| JetBrains Mono OFL vendor                                                                     | **BLOCKED** — founder download approval       |
 | Full component hex sweep beyond exceptions                                                    | Partial — lint enforces; exceptions budgeted  |
 
 ## Verified this increment
 
-| Check                                              | Result                                                                       |
-| -------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Inventory of web token sources                     | Done                                                                         |
-| Proposed tokens + AA pairings authored             | Done (`zain-design-tokens.ts`)                                               |
-| `contrast-check.ts` on declared pairings           | **PASS** — 28/28 pairings (light+dark)                                       |
-| `--zain-*` mapped to `--primary` / theme roles     | Done (Increment 2)                                                           |
-| `ZAIN_CHAT_THEME` / `ZAIN_CODE_*` Jade default     | Done                                                                         |
-| Shell / sidebar / chat / diff / terminal recolored | Partial — semantic roles + chat preset; component hex sweep still open       |
-| Donor blue / pink accents removed from packaged UI | Partial — default + zain-chat; iris/ocean/ember intentional built-ins remain |
-| Raw-hex lint outside token file                    | **Done Increment 3** — 0 unlisted / 311 excepted                             |
-| App icon / tray redraw                             | **Partial** — SVG Z mark + public favicon sync; PNG/ICO export still open    |
-| JetBrains Mono shipped + license notice            | **Gap** (OFL-1.1 next; Inter still default)                                  |
-| F-14 keyboard / focus walkthrough                  | **Gap** (depends on Z-17 tokens)                                             |
-| GATE-A11Y-01 / GATE-ID-01                          | Still **NOT_MET** — not claimed                                              |
+| Check                                              | Result                                                                         |
+| -------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Inventory of web token sources                     | Done                                                                           |
+| Proposed tokens + AA pairings authored             | Done (`zain-design-tokens.ts`)                                                 |
+| `contrast-check.ts` on declared pairings           | **PASS** — 28/28 pairings (light+dark)                                         |
+| `--zain-*` mapped to `--primary` / theme roles     | Done (Increment 2)                                                             |
+| `ZAIN_CHAT_THEME` / `ZAIN_CODE_*` Jade default     | Done                                                                           |
+| Shell / sidebar / chat / diff / terminal recolored | Partial — semantic roles + chat preset; component hex sweep still open         |
+| Donor blue / pink accents removed from packaged UI | Partial — default + zain-chat; iris/ocean/ember intentional built-ins remain   |
+| Raw-hex lint outside token file                    | **Done Increment 3** — 0 unlisted / 311 excepted                               |
+| App icon / tray redraw                             | **Partial** — SVG Z mark + public favicon sync; PNG/ICO export still open      |
+| JetBrains Mono shipped + license notice            | **BLOCKED** (OFL free; download needs founder approval; SF Mono still default) |
+| F-14 keyboard / focus walkthrough                  | **Gap** (depends on Z-17 tokens)                                               |
+| GATE-A11Y-01 / GATE-ID-01                          | Still **NOT_MET** — not claimed                                                |
 
 ## Next increments
 
 1. Regenerate Icon Composer PNG/ICO/tray from updated `text.svg` (macOS) + `icons:check`.
 2. Shrink exception budgets (Pierre/Icons catalogs → data files outside components or CSS vars).
-3. Vendor JetBrains Mono (OFL-1.1) + notices; set `DEFAULT_CODE_FONT_STACK`.
+3. **Unblock JetBrains Mono:** founder approves OFL download → vendor + `DEFAULT_CODE_FONT_STACK` (see BLOCKED section).
 4. Evidence: light/dark screenshots + contrast-check + no-raw-theme-hex report attached to `status_evidence`.
 
 ## Honest gate status

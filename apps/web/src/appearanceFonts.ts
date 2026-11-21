@@ -13,9 +13,9 @@ import {
 export const DEFAULT_SANS_FONT_STACK =
   '-apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif';
 
-// Z-17: prefer JetBrains Mono once OFL-1.1 font files are vendored under apps/web.
-// Not packaged yet (@fontsource-variable/inter only) — keep Inter + system mono.
-// Some engines map `ui-monospace` to a proportional font, so prefer concrete names.
+// Z-17 BLOCKED: JetBrains Mono OFL not in-tree — needs founder download approval
+// (see work/Z17_DESIGN_LANGUAGE_2026-11-21.md). Keep concrete system mono names;
+// some engines map `ui-monospace` to a proportional face.
 export const DEFAULT_CODE_FONT_STACK =
   '"SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace';
 
