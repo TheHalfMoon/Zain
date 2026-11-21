@@ -1,7 +1,10 @@
+allowUnusedPatches: true
+
 packages:
-  - apps/*
-  - evals
-  - infra/*
+  # R0a LOCAL_ONLY: desktop + server + shared packages only (mobile/marketing/relay STRIP deferred to F-02).
+  - apps/desktop
+  - apps/server
+  - apps/web
   - oxlint-plugin-zain
   - packages/*
   - scripts
@@ -23,7 +26,7 @@ allowBuilds:
   node-pty: true
   # Ships N-API prebuilds; its install script only rebuilds from source.
   objc-js: false
-  "react-native-enriched-markdown@file:apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.16-29ddd424.tgz": true
+  # Mobile local tarball retained on disk for later F-02; not part of R0a workspace.
   sharp: true
   "@tsc-rs/typescript": true
   utf-8-validate: false

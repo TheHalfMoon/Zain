@@ -529,7 +529,6 @@
     "@thehalfmoon/contracts": "workspace:*",
     "@thehalfmoon/provider-acp-registry": "workspace:*",
     "@thehalfmoon/provider-core": "workspace:*",
-    "@thehalfmoon/provider-cursor": "workspace:*",
     "@thehalfmoon/provider-fx": "workspace:*",
     "@thehalfmoon/provider-grok": "workspace:*",
     "@thehalfmoon/provider-kiro": "workspace:*",

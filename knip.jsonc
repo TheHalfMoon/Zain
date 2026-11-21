@@ -4,6 +4,9 @@
   "rules": { "types": "off", "nsTypes": "off" },
   // These executables are supplied by the OS or installed separately from npm.
   "ignoreBinaries": ["eas", "file", "mkfifo", "pkill", "pkg-config", "plutil", "sips"],
+  // R0a LOCAL_ONLY: mobile/marketing/relay remain on disk for F-02 but are outside the
+  // active pnpm workspace, so knip must not load their Expo/Astro configs.
+  "ignoreWorkspaces": ["apps/mobile", "apps/mobile/**", "apps/marketing", "infra/**"],
   "workspaces": {
     ".": {
       // Keep vendored reference repositories outside the root project.
@@ -71,6 +74,7 @@
       ],
     },
     "apps/desktop": {
+      "ignore": ["src/preview/PasskeyAttestation.ts"],
       // Electron loads these bundles by filename rather than importing them.
       "entry": [
         "gnome-extension/extension.js!",
@@ -95,7 +99,11 @@
     "apps/web": {
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
       // fixtures run under node.
-      "entry": ["scripts/warm-dep-cache.ts", "test/fixtures/**/*.mjs"],
+      "entry": [
+        "scripts/verify-built-boot.ts",
+        "scripts/warm-dep-cache.ts",
+        "test/fixtures/**/*.mjs",
+      ],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
