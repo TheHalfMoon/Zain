@@ -167,6 +167,25 @@ falling back to the sole project / settings scope workspace.
 | consec3      | `D:\zain-build\journey-j01\consec3`      | `J01_CORE_PASSED`                                |
 | netcap1      | `D:\zain-build\journey-j01\netcap1`      | `J01_CORE_PASSED` + network JSONL                |
 | replay2      | `D:\zain-build\journey-j01\replay2`      | `J01_PASSED` (provider=PASS, showcase markers)   |
+| j06 consec-1 | `D:\zain-build\journey-j06\consec-1`     | **`J06_PASSED`** (`--replay`)                    |
+| j06 consec-2 | `D:\zain-build\journey-j06\consec-2`     | **`J06_PASSED`** (`--replay`)                    |
+| j06 consec-3 | `D:\zain-build\journey-j06\consec-3`     | **`J06_PASSED`** (`--replay`)                    |
+| j18 consec-1 | `D:\zain-build\journey-j18\consec-1`     | **`J18_PASSED`** (no `--replay`; N/A)            |
+| j18 consec-2 | `D:\zain-build\journey-j18\consec-2`     | **`J18_PASSED`** (no `--replay`; N/A)            |
+| j18 consec-3 | `D:\zain-build\journey-j18\consec-3`     | **`J18_PASSED`** (no `--replay`; N/A)            |
+| j21 consec-1 | `D:\zain-build\journey-j21\consec-1`     | **`J21_PASSED`** (no `--replay`; N/A)            |
+| j21 consec-2 | `D:\zain-build\journey-j21\consec-2`     | **`J21_PASSED`** (no `--replay`; N/A)            |
+| j21 consec-3 | `D:\zain-build\journey-j21\consec-3`     | **`J21_PASSED`** (no `--replay`; N/A)            |
+
+### Three consecutive installed runs (GATE contract breadth — 2026-11-21)
+
+Against `D:\zain-build\smoke-install\Zain.exe` (Y-00 NSIS EXE SHA256 `81D6C56A…`); Zain killed between each run (one Electron at a time).
+
+| Journey | Mode                           | consec-1     | consec-2     | consec-3     | Verdict  |
+| ------- | ------------------------------ | ------------ | ------------ | ------------ | -------- |
+| J06     | `--replay` (Multi-file writes) | `J06_PASSED` | `J06_PASSED` | `J06_PASSED` | **PASS** |
+| J18     | no replay (quarantine UI N/A)  | `J18_PASSED` | `J18_PASSED` | `J18_PASSED` | **PASS** |
+| J21     | no replay (terminal matrix)    | `J21_PASSED` | `J21_PASSED` | `J21_PASSED` | **PASS** |
 
 Core steps: `launch/terminal/worktree/diff=PASS`, `provider=SKIP`, document title `Zain (Beta)`. Three consecutive runs: **PASS** (also reconfirmed `consec1`–`consec3` on rebuilt installer).
 
@@ -197,6 +216,8 @@ J18 run3 (rebuilt install): same workspace for fixture DB + stamp; Settings fall
 - [x] J06 full `J06_PASSED` (turn-scoped CheckpointDiffFileActions + UI Reject) — `replay1`
 - [x] J18 full `J18_PASSED` (Settings Checkpoint quarantine list + Restore selected file) — `run3`
 - [x] J21 full `J21_PASSED` (dedicated Kill Terminal → PTY kill) — `run3`
+- [x] Three consecutive installed runs per journey — J06 `--replay` + J18 + J21 under `journey-j{06,18,21}/consec-{1,2,3}` (Zain killed between runs)
+- [ ] Isolated-account scheduled-task path (Z-09) — founder admin still blocked; not required to claim consec evidence on this machine
 
 ## Electron automation posture (packaged app)
 
