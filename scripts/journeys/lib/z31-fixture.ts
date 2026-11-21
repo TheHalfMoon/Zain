@@ -51,6 +51,17 @@ function git(cwd: string, args: ReadonlyArray<string>) {
   });
 }
 
+/** Write Z-31 BEFORE bytes into an existing directory (no wipe / no git init). */
+export function seedZ31CleanFilesInto(root: string): {
+  readonly relativePaths: ReadonlyArray<string>;
+} {
+  NodeFS.mkdirSync(root, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(root, "a.txt"), FILE_A_BEFORE, "utf8");
+  NodeFS.writeFileSync(NodePath.join(root, "b.txt"), FILE_B_BEFORE, "utf8");
+  NodeFS.writeFileSync(NodePath.join(root, "c.txt"), FILE_C_BEFORE, "utf8");
+  return { relativePaths: [...Z31_RELATIVE_PATHS] };
+}
+
 /** Create a disposable git repo with committed BEFORE bytes only (for agent-turn write seed). */
 export function seedZ31CleanWorkspace(root: string): {
   readonly relativePaths: ReadonlyArray<string>;
@@ -64,9 +75,7 @@ export function seedZ31CleanWorkspace(root: string): {
   // Avoid surprise CRLF rewriting on Windows that breaks hunk restore asserts.
   git(root, ["config", "core.autocrlf", "false"]);
 
-  NodeFS.writeFileSync(NodePath.join(root, "a.txt"), FILE_A_BEFORE, "utf8");
-  NodeFS.writeFileSync(NodePath.join(root, "b.txt"), FILE_B_BEFORE, "utf8");
-  NodeFS.writeFileSync(NodePath.join(root, "c.txt"), FILE_C_BEFORE, "utf8");
+  seedZ31CleanFilesInto(root);
   git(root, ["add", "a.txt", "b.txt", "c.txt"]);
   git(root, ["commit", "-m", "j06 pre-turn clean"]);
 

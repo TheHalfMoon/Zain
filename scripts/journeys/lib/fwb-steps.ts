@@ -352,8 +352,8 @@ async function selectReplayMultiFileWrites(page: Page): Promise<boolean> {
   });
 }
 
-async function dismissReplayPermissionIfPresent(page: Page) {
-  // Showcase edit tool_call asks Yes/No; approve so the final assistant chunk can stream.
+export async function dismissReplayPermissionIfPresent(page: Page) {
+  // Showcase / Multi-file edit tool_call asks Yes / Allow once; approve so disk writes proceed.
   const yes = page
     .getByRole("button", { name: /^Yes$/i })
     .or(page.getByRole("button", { name: /allow once|allow/i }))
@@ -362,6 +362,20 @@ async function dismissReplayPermissionIfPresent(page: Page) {
     await yes.click().catch(() => {});
     console.log("JOURNEY_REPLAY_NOTE=approved showcase edit permission");
     await NodeTimersPromises.setTimeout(500);
+  }
+}
+
+/** One poll tick: dismiss permission if present; true when workspaceRoot/b.txt is AFTER. */
+export async function tickReplayMultiFileWritesDisk(
+  page: Page,
+  workspaceRoot: string,
+): Promise<boolean> {
+  await dismissReplayPermissionIfPresent(page);
+  try {
+    const body = NodeFS.readFileSync(NodePath.join(workspaceRoot, "b.txt"), "utf8");
+    return body === "bravo rewritten\n";
+  } catch {
+    return false;
   }
 }
 
@@ -888,11 +902,8 @@ export async function runReplayProviderStep(page: Page) {
   );
 }
 
-/**
- * Replay path for J06: select Replay (dev) → Multi-file writes, send a turn that writes
- * a.txt/b.txt/c.txt to disk (and creates a real turn checkpoint in the packaged app).
- */
-export async function runReplayMultiFileWritesStep(page: Page, workspaceRoot: string) {
+/** Select Multi-file writes + send; returns once the turn is in flight. */
+export async function beginReplayMultiFileWritesTurn(page: Page) {
   await focusChatComposer(page);
   const selected = await selectReplayMultiFileWrites(page);
   if (!selected) {
@@ -922,7 +933,38 @@ export async function runReplayMultiFileWritesStep(page: Page, workspaceRoot: st
   } else {
     await page.keyboard.press("Control+Enter");
   }
+}
 
+/**
+ * Start Multi-file writes and return as soon as the early assistant chunk is visible.
+ * Does not wait for/edit-approve permission — packaged runs may auto-resolve permissions
+ * in a few seconds, so callers that need overlap must switch threads immediately.
+ * Uses assistant-role bubbles only (avoids page-wide thought text from a background thread).
+ */
+export async function startReplayMultiFileWritesUntilEarly(page: Page) {
+  await beginReplayMultiFileWritesTurn(page);
+
+  const early = page
+    .locator('[data-message-role="assistant"]')
+    .filter({ hasText: MULTI_FILE_WRITES_ASSISTANT_EARLY_MARKER })
+    .first();
+
+  const deadline = Date.now() + PROVIDER_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    await dismissReplayPermissionIfPresent(page);
+    if (await early.isVisible().catch(() => false)) {
+      console.log(`JOURNEY_REPLAY_ASSISTANT_EARLY=${MULTI_FILE_WRITES_ASSISTANT_EARLY_MARKER}`);
+      return;
+    }
+    await NodeTimersPromises.setTimeout(200);
+  }
+  throw new Error(
+    `Replay multi-file early stream not observed (expected "${MULTI_FILE_WRITES_ASSISTANT_EARLY_MARKER}" mid-turn)`,
+  );
+}
+
+/** Approve edit permission(s) and wait until Multi-file writes land on disk under workspaceRoot. */
+export async function awaitReplayMultiFileWritesComplete(page: Page, workspaceRoot: string) {
   const early = page
     .locator('[data-message-role="assistant"]')
     .filter({ hasText: MULTI_FILE_WRITES_ASSISTANT_EARLY_MARKER })
@@ -949,7 +991,7 @@ export async function runReplayMultiFileWritesStep(page: Page, workspaceRoot: st
     try {
       const body = NodeFS.readFileSync(NodePath.join(workspaceRoot, "b.txt"), "utf8");
       if (body === "bravo rewritten\n" && (sawFinal || sawEarly)) {
-        console.log("JOURNEY_REPLAY_NOTE=multi-file disk writes observed");
+        console.log(`JOURNEY_REPLAY_NOTE=multi-file disk writes observed cwd=${workspaceRoot}`);
         return;
       }
     } catch {
@@ -959,8 +1001,17 @@ export async function runReplayMultiFileWritesStep(page: Page, workspaceRoot: st
   }
 
   throw new Error(
-    `Replay multi-file write turn not observed (expected markers + b.txt === "bravo rewritten\\n"; early=${sawEarly} final=${sawFinal})`,
+    `Replay multi-file write turn not observed (expected markers + b.txt === "bravo rewritten\\n"; early=${sawEarly} final=${sawFinal}; cwd=${workspaceRoot})`,
   );
+}
+
+/**
+ * Replay path for J06: select Replay (dev) → Multi-file writes, send a turn that writes
+ * a.txt/b.txt/c.txt to disk (and creates a real turn checkpoint in the packaged app).
+ */
+export async function runReplayMultiFileWritesStep(page: Page, workspaceRoot: string) {
+  await beginReplayMultiFileWritesTurn(page);
+  await awaitReplayMultiFileWritesComplete(page, workspaceRoot);
 }
 
 /** Select Diff panel scope "Latest turn" so CheckpointDiffFileActions can bind. */
