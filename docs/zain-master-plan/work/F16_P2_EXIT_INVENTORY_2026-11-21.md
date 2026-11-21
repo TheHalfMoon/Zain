@@ -79,13 +79,13 @@ Verdict vocabulary: **PASS** = acceptance item met with cited installed/scripted
 
 ### D. Catalog dependencies (honest readiness — not acceptance by themselves)
 
-| Dep                          | Backlog status (2026-11-21)                                                                        | Notes for P2 exit                                                                                                |
-| ---------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| F-01..F-09, F-11, F-12, N-02 | Mostly `NOT_STARTED` in CSV despite substantial fork/rebrand/install work on `build/first-working` | Status hygiene lag. F-16 cannot be marked DONE until each dep is dispositioned with evidence or explicit waiver. |
-| F-14                         | `IN_PROGRESS`                                                                                      | GATE-A11Y-01 **NOT_MET**.                                                                                        |
-| F-15                         | `NOT_STARTED`                                                                                      | Offline + B1–B3 vs P1 — no F-16 inventory evidence.                                                              |
-| Y-00                         | `NOT_STARTED`                                                                                      | Still blocks full **preview** exit (A9 PARTIAL only — surface open without hardening). Not started this pass.    |
-| F-06                         | `NOT_STARTED`                                                                                      | Blocks Claude path; optional for DEC-14 but still a dep of F-16 in catalog.                                      |
+| Dep                          | Backlog status (2026-11-21)                                                                        | Notes for P2 exit                                                                                                                |
+| ---------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| F-01..F-09, F-11, F-12, N-02 | Mostly `NOT_STARTED` in CSV despite substantial fork/rebrand/install work on `build/first-working` | Status hygiene lag. F-16 cannot be marked DONE until each dep is dispositioned with evidence or explicit waiver.                 |
+| F-14                         | `IN_PROGRESS`                                                                                      | GATE-A11Y-01 **NOT_MET**.                                                                                                        |
+| F-15                         | `NOT_STARTED`                                                                                      | Offline + B1–B3 vs P1 — no F-16 inventory evidence.                                                                              |
+| Y-00                         | `IN_PROGRESS`                                                                                      | Inventory in `work/Y00_PREVIEW_HARDENING_2026-11-21.md` (2026-11-21); still blocks full **preview** exit (A9 PARTIAL). Not DONE. |
+| F-06                         | `NOT_STARTED`                                                                                      | Blocks Claude path; optional for DEC-14 but still a dep of F-16 in catalog.                                                      |
 
 ## Top gaps blocking P2 exit (priority)
 
