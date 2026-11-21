@@ -37,6 +37,7 @@ export class DesktopClerk extends Context.Service<
   DesktopClerk,
   {
     readonly frontendApiHostname: Option.Option<string>;
+    readonly configure: Effect.Effect<void>;
     readonly handleDeepLink: (url: string) => Effect.Effect<boolean>;
     readonly clearSession: Effect.Effect<void>;
   }
@@ -47,6 +48,7 @@ export const desktopClerkFrontendApiHostname: Option.Option<string> = Option.non
 const make = Effect.succeed(
   DesktopClerk.of({
     frontendApiHostname: Option.none(),
+    configure: Effect.void,
     handleDeepLink: (_url: string) => Effect.succeed(false),
     clearSession: Effect.void,
   }),
