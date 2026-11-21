@@ -96,7 +96,7 @@ export class AnalyticsService extends Context.Service<
       observedBy: "server" | "client",
     ) => Effect.Effect<void>;
   }
->()("t3/telemetry/AnalyticsService") {}
+>()("zain/telemetry/AnalyticsService") {}
 
 function serverOsFromNodePlatform(platform: string): ClientOs {
   switch (platform) {
@@ -129,8 +129,7 @@ export const make = Effect.gen(function* () {
       return Effect.succeed(false);
     }
     if (!awaitingShellConsent) return Effect.succeed(true);
-    if (hostEnvironment.ZAIN_DESKTOP_SHELL_DISCOVERY_PENDING === "1")
-      return Effect.succeed(false);
+    if (hostEnvironment.ZAIN_DESKTOP_SHELL_DISCOVERY_PENDING === "1") return Effect.succeed(false);
     const preference = hostEnvironment.ZAIN_TELEMETRY_ENABLED;
     return Config.Boolean("ZAIN_TELEMETRY_ENABLED").pipe(
       Config.withDefault(false),

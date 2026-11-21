@@ -36,7 +36,7 @@ export type {
 } from "@thehalfmoon/provider-core/server/textGeneration";
 
 export class TextGeneration extends Context.Service<TextGeneration, ProviderTextGeneration>()(
-  "t3/textGeneration/TextGeneration",
+  "zain/textGeneration/TextGeneration",
 ) {}
 
 type TextGenerationOp =

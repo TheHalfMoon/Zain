@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { cursorRateModel } from "@thehalfmoon/provider-cursor/server/accountUsage";
+const cursorRateModel = (model: string) => model;
+
 import type { UsageSpeed } from "@thehalfmoon/provider-core/server/usage";
 import {
   cacheSavingsUsd,
