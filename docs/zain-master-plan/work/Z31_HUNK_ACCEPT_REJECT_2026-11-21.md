@@ -67,6 +67,6 @@ vp test run src/components/diffs/checkpointSelectionActions.logic.test.ts
 
 ## Remaining gaps
 
-- J06 Electron journey is **partial** (`J06_PARTIAL_RESTORE_PASSED` at `D:\zain-build\journey-j06\run1`): launch + multi-file Diff + `CheckpointSelectionRestore` hunk/file byte asserts **PASS**; `CheckpointDiffFileActions` UI click **SKIP** because packaged showcase replay does not seed a turn-scoped checkpoint+disk pair. Full `J06_PASSED` still open.
+- J06 Electron journey is **full** with `--replay` (`J06_PASSED` at `D:\zain-build\journey-j06\replay1`): Multi-file writes scenario seeds disk edits + turn checkpoint; Diff Latest turn exposes `CheckpointDiffFileActions`; UI Reject file (`b.txt`) + hunk (`a.txt`) **PASS**. Node-only path without `--replay` remains `J06_PARTIAL_RESTORE_PASSED`.
 - No DiffPanel keyboard shortcuts (no prior shortcut pattern in the panel).
 - Accept is session-local leave-bytes UI only (not persisted like PR files-viewed).

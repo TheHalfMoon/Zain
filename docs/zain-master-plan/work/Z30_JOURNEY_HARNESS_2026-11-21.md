@@ -1,20 +1,20 @@
 # Z-30 — Journey harness scaffold (2026-11-21)
 
 BRANCH = `build/first-working`
-STATUS = **IN_PROGRESS** (J01 wired; J06/J18/J21 partial beyond stub)
+STATUS = **IN_PROGRESS** (J01 + J06 full on installed build; J18/J21 still partial)
 
 ## Delivered this increment
 
-| Item                                                          | Path                                                                                             |
-| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Shared harness (launch, fixture DB, screenshots, result JSON) | `scripts/journeys/lib/`                                                                          |
-| Silent NSIS `/S` helper + SmartScreen note                    | `scripts/journeys/lib/nsis-install.ts`                                                           |
-| Replay provider seed (existing `dev-replay-agent.ts`)         | `scripts/journeys/lib/replay-provider.ts`                                                        |
-| Real Playwright network capture (opt-in `--capture-network`)  | `scripts/journeys/lib/network-capture.ts` → `{journey}-network.jsonl`                            |
-| J01 (FWB core steps)                                          | `scripts/journeys/j01-install-launch.ts`                                                         |
-| J06 review/diff (partial)                                     | `scripts/journeys/j06-review-diff.ts` + `lib/z31-fixture.ts` + `lib/checkpoint-restore-steps.ts` |
-| J21 terminal matrix (partial)                                 | `scripts/journeys/j21-terminal.ts` (+ shared terminal helpers in `lib/fwb-steps.ts`)             |
-| J18 quarantine restore (partial)                              | `scripts/journeys/j18-restore-checkpoint.ts` + `lib/checkpoint-quarantine-steps.ts`              |
+| Item                                                          | Path                                                                                    |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Shared harness (launch, fixture DB, screenshots, result JSON) | `scripts/journeys/lib/`                                                                 |
+| Silent NSIS `/S` helper + SmartScreen note                    | `scripts/journeys/lib/nsis-install.ts`                                                  |
+| Replay provider seed (existing `dev-replay-agent.ts`)         | `scripts/journeys/lib/replay-provider.ts`                                               |
+| Real Playwright network capture (opt-in `--capture-network`)  | `scripts/journeys/lib/network-capture.ts` → `{journey}-network.jsonl`                   |
+| J01 (FWB core steps)                                          | `scripts/journeys/j01-install-launch.ts`                                                |
+| J06 review/diff (full with `--replay`)                        | `scripts/journeys/j06-review-diff.ts` + `lib/z31-fixture.ts` + Multi-file writes replay |
+| J21 terminal matrix (partial)                                 | `scripts/journeys/j21-terminal.ts` (+ shared terminal helpers in `lib/fwb-steps.ts`)    |
+| J18 quarantine restore (partial)                              | `scripts/journeys/j18-restore-checkpoint.ts` + `lib/checkpoint-quarantine-steps.ts`     |
 
 `scripts/smoke-fwb01.ts` remains the original FWB gate; J01 adapts its steps via `lib/fwb-steps.ts` instead of duplicating large blobs.
 
@@ -23,8 +23,9 @@ STATUS = **IN_PROGRESS** (J01 wired; J06/J18/J21 partial beyond stub)
 **Reuse the in-tree Replay (dev) ACP agent** — do not invent a packaged production provider.
 
 - Agent: `apps/server/scripts/dev-replay-agent.ts` (same agent `vp run dev` registers)
-- Scenarios / models: `showcase`, `todo-list`, `approval`, `question`, `multi-turn`
+- Scenarios / models: `showcase`, `multi-file-writes` (disk edits + turn checkpoint), `todo-list`, `approval`, `question`, `multi-turn`
 - Fixtures: `apps/server/scripts/dev-replay/` + orchestration-v2 testkit NDJSON (no secrets)
+- `multi-file-writes` is the only scenario that materializes completed edit diffs onto the session cwd (needed for DiffPanel `CheckpointDiffFileActions`)
 - Packaged builds do not auto-seed the agent (no checkout path). `--replay` writes `ZAIN_HOME/userdata/settings.json` with an `acpRegistry` instance (`devReplay`) whose `commandPath` is `node` and `commandArgs` point at the absolute agent path in this checkout.
 - `--live` keeps the FWB Codex ambient-login path for a separate live smoke.
 - Unit/integration replay helpers in `packages/provider-testing` stay for server tests; journeys do not reimplement them.
@@ -103,18 +104,22 @@ node --experimental-strip-types scripts/journeys/j01-install-launch.ts `
   --executable $exe --workspace $ws --artifacts-dir D:\zain-build\journey-j01\live1 --live
 ```
 
-J06 (GATE-J06 partial):
+J06 (GATE-J06):
 
 ```powershell
+# Full pass — Multi-file writes replay seeds turn checkpoint + DiffPanel Reject UI
+node --experimental-strip-types scripts/journeys/j06-review-diff.ts `
+  --executable $exe --artifacts-dir D:\zain-build\journey-j06\replay1 --replay
+
+# Node restore-only path (no UI Reject) still exits 0 as J06_PARTIAL_RESTORE_PASSED
 node --experimental-strip-types scripts/journeys/j06-review-diff.ts `
   --executable $exe --artifacts-dir D:\zain-build\journey-j06\run1
-# optional: --replay (showcase turn probe; does not seed multi-file checkpoint UI)
 ```
 
-Expect `J06_PARTIAL_RESTORE_PASSED` today: `launch/fixtureTurn/perHunkReject/perFileReject=PASS`,
-`checkpointActionsUi/uiFileReject/uiHunkReject=SKIP` (turn-scoped DiffPanel actions need a
-checkpointed agent turn; packaged showcase replay does not write that pair). Full `J06_PASSED`
-requires visible `CheckpointDiffFileActions` + UI Reject click.
+Expect `J06_PASSED` with `--replay`: `replayTurn/fixtureTurn/checkpointActionsUi/uiFileReject/uiHunkReject/perHunkReject/perFileReject=PASS`
+(ACP picker → Multi-file writes; disk writes to `a.txt`/`b.txt`/`c.txt`; Diff scope Latest turn;
+UI Reject `b.txt` restores pre-turn bytes). Without `--replay`, expect `J06_PARTIAL_RESTORE_PASSED`
+(UI actions SKIP).
 
 J21 (GATE-J21 partial):
 
@@ -144,26 +149,29 @@ needs the UI list+Restore selected file path green against a live quarantine sta
 
 ## Verification (this increment)
 
-| Run          | Dir                                      | Status                                         |
-| ------------ | ---------------------------------------- | ---------------------------------------------- |
-| smoke-verify | `D:\zain-build\journey-j01\smoke-verify` | `J01_CORE_PASSED`                              |
-| run1         | `D:\zain-build\journey-j01\run1`         | `J01_CORE_PASSED`                              |
-| run2         | `D:\zain-build\journey-j01\run2`         | `J01_CORE_PASSED`                              |
-| run3         | `D:\zain-build\journey-j01\run3`         | `J01_CORE_PASSED`                              |
-| j06 run1     | `D:\zain-build\journey-j06\run1`         | `J06_PARTIAL_RESTORE_PASSED`                   |
-| j18 run1     | `D:\zain-build\journey-j18\run1`         | `J18_PARTIAL`                                  |
-| j21 run1     | `D:\zain-build\journey-j21\run1`         | `J21_PARTIAL`                                  |
-| consec1      | `D:\zain-build\journey-j01\consec1`      | `J01_CORE_PASSED`                              |
-| consec2      | `D:\zain-build\journey-j01\consec2`      | `J01_CORE_PASSED`                              |
-| consec3      | `D:\zain-build\journey-j01\consec3`      | `J01_CORE_PASSED`                              |
-| netcap1      | `D:\zain-build\journey-j01\netcap1`      | `J01_CORE_PASSED` + network JSONL              |
-| replay2      | `D:\zain-build\journey-j01\replay2`      | `J01_PASSED` (provider=PASS, showcase markers) |
+| Run          | Dir                                      | Status                                           |
+| ------------ | ---------------------------------------- | ------------------------------------------------ |
+| smoke-verify | `D:\zain-build\journey-j01\smoke-verify` | `J01_CORE_PASSED`                                |
+| run1         | `D:\zain-build\journey-j01\run1`         | `J01_CORE_PASSED`                                |
+| run2         | `D:\zain-build\journey-j01\run2`         | `J01_CORE_PASSED`                                |
+| run3         | `D:\zain-build\journey-j01\run3`         | `J01_CORE_PASSED`                                |
+| j06 run1     | `D:\zain-build\journey-j06\run1`         | `J06_PARTIAL_RESTORE_PASSED` (no `--replay`)     |
+| j06 replay1  | `D:\zain-build\journey-j06\replay1`      | **`J06_PASSED`** (Multi-file writes + UI Reject) |
+| j18 run1     | `D:\zain-build\journey-j18\run1`         | `J18_PARTIAL`                                    |
+| j21 run1     | `D:\zain-build\journey-j21\run1`         | `J21_PARTIAL`                                    |
+| consec1      | `D:\zain-build\journey-j01\consec1`      | `J01_CORE_PASSED`                                |
+| consec2      | `D:\zain-build\journey-j01\consec2`      | `J01_CORE_PASSED`                                |
+| consec3      | `D:\zain-build\journey-j01\consec3`      | `J01_CORE_PASSED`                                |
+| netcap1      | `D:\zain-build\journey-j01\netcap1`      | `J01_CORE_PASSED` + network JSONL                |
+| replay2      | `D:\zain-build\journey-j01\replay2`      | `J01_PASSED` (provider=PASS, showcase markers)   |
 
 Core steps: `launch/terminal/worktree/diff=PASS`, `provider=SKIP`, document title `Zain (Beta)`. Three consecutive runs: **PASS** (also reconfirmed `consec1`–`consec3` on rebuilt installer).
 
 Replay (`--replay`, `replay2`): ACP picker selects sidebar `devReplay` → Showcase; assistant turn verified with transcript markers `clamp helper` and `This turn is a replay` (not the fixture bubble). Picker label `Showcase`. Earlier `replay1` matched the seeded fixture assistant while still on Codex — not counted.
 
-J06 run1: Diff shows Z-31 multi-file fixture; hunk+file restore via `CheckpointSelectionRestore` **PASS**; turn-scoped Accept/Reject UI **SKIP** (documented limit).
+J06 run1 (no `--replay`): Diff shows Z-31 multi-file fixture; hunk+file restore via `CheckpointSelectionRestore` **PASS**; turn-scoped Accept/Reject UI **SKIP**.
+
+J06 replay1 (`--replay`): Multi-file writes scenario writes `a.txt`/`b.txt`/`c.txt` on disk, creates a real turn checkpoint; Diff Latest turn shows `CheckpointDiffFileActions`; UI Reject `b.txt` + hunk reject on `a.txt` **PASS** → **`J06_PASSED`**.
 
 J21 run1: PowerShell / Git Bash / `wsl.exe` markers **PASS** (no shell-profile picker — nested via default PowerShell); `killHung` **SKIP** (control search documented in `j21-results.json` notes).
 
@@ -173,13 +181,13 @@ J18 run1: GitVcsDriver restore quarantines untracked `j18-keep-me.txt`; list + r
 
 - [x] Three consecutive J01 core passes recorded under `D:\zain-build\journey-j01\`
 - [x] Replay provider turn green on the **installed** build (ACP picker + showcase) — `replay2` `J01_PASSED`; markers `clamp helper` + `This turn is a replay`
-- [x] J06 beyond stub (partial — restore green; UI Reject click still blocked on missing turn checkpoint seed)
+- [x] J06 beyond stub — full **`J06_PASSED`** via `--replay` Multi-file writes (`journey-j06/replay1`)
 - [x] J21 beyond stub (partial — shell matrix green; killHung SKIP until dedicated kill control)
 - [x] J18 beyond stub (partial — GitVcsDriver+CheckpointQuarantine green; UI list/restore SKIP)
 - [x] Real network capture hook — Playwright `BrowserContext` listeners in `lib/network-capture.ts`; opt-in `--capture-network` on J01/J21; example: `D:\zain-build\journey-j01\netcap1\j01-network.jsonl` (**327** rows; fields `url`/`method`/`resourceType`/`status`; secrets redacted)
 - [x] Electron fuses check documented against the packaged app — see § Electron automation posture below
 - [x] One live-provider smoke recorded separately — cite Q-05 `FIRST_WORKING_BUILD_PASSED` (`fwb01-artifacts-provider2`)
-- [ ] J06 full `J06_PASSED` (turn-scoped CheckpointDiffFileActions + UI Reject)
+- [x] J06 full `J06_PASSED` (turn-scoped CheckpointDiffFileActions + UI Reject) — `replay1`
 - [ ] J18 full `J18_PASSED` (Settings Checkpoint quarantine list + Restore selected file)
 - [ ] J21 full `J21_PASSED` (dedicated hung-process kill control)
 

@@ -8,6 +8,7 @@
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 
 interface LogicalFrame {
@@ -45,6 +46,11 @@ const FIXTURES = "../src/orchestration-v2/testkit/fixtures";
 export const SCENARIOS = [
   { id: "showcase", name: "Showcase", file: "./dev-replay/showcase_transcript.ndjson" },
   {
+    id: "multi-file-writes",
+    name: "Multi-file writes",
+    file: "./dev-replay/multi_file_writes_transcript.ndjson",
+  },
+  {
     id: "todo-list",
     name: "Plan and reads",
     file: `${FIXTURES}/todo_list/registry_transcript.ndjson`,
@@ -65,6 +71,9 @@ export const SCENARIOS = [
     file: `${FIXTURES}/multi_turn/registry_transcript.ndjson`,
   },
 ] as const;
+
+/** Scenarios that materialize edit diffs onto the session cwd (real ACP agents write; showcase stays UI-only). */
+const DISK_WRITE_SCENARIO_IDS = new Set<string>(["multi-file-writes"]);
 
 // Session setup and vendor state stay out: they would replace the replay agent's own models.
 const REPLAYED_UPDATES = new Set([
@@ -157,6 +166,29 @@ function materialize(
   );
 }
 
+/** Apply completed edit diffs to disk so packaged journeys can seed real turn checkpoints. */
+function applyEditDiffsToDisk(workspace: string, update: Record<string, unknown>): void {
+  if (update.sessionUpdate !== "tool_call_update" || update.status !== "completed") return;
+  const content = update.content;
+  if (!Array.isArray(content)) return;
+  for (const entry of content) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const item = entry as { type?: unknown; path?: unknown; newText?: unknown };
+    if (item.type !== "diff" || typeof item.path !== "string" || typeof item.newText !== "string") {
+      continue;
+    }
+    const absolute = NodePath.isAbsolute(item.path)
+      ? item.path
+      : NodePath.join(workspace, item.path);
+    // Stay inside the session cwd (same worktree-safety posture as CheckpointSelectionRestore).
+    const resolved = NodePath.resolve(absolute);
+    const root = NodePath.resolve(workspace);
+    if (resolved !== root && !resolved.startsWith(root + NodePath.sep)) continue;
+    NodeFS.mkdirSync(NodePath.dirname(resolved), { recursive: true });
+    NodeFS.writeFileSync(resolved, item.newText, "utf8");
+  }
+}
+
 /** The tool call a permission answer rejected, if the user declined or cancelled. */
 function permissionRejectedToolCallId(request: LogicalFrame, answer: unknown): string | undefined {
   if (request.method !== "session/request_permission") return undefined;
@@ -216,6 +248,7 @@ function runAgent(): void {
     signal: AbortSignal,
   ): Promise<"cancelled" | undefined> => {
     const session = sessions.get(sessionId)!;
+    const writeDisk = DISK_WRITE_SCENARIO_IDS.has(session.model);
     // Random, so a session loaded after a restart cannot reuse earlier tool rows.
     const live = { sessionId, workspace: session.cwd, turnKey: NodeCrypto.randomUUID() };
     for (const recorded of turn.frames) {
@@ -260,12 +293,16 @@ function runAgent(): void {
       for (const [index, chunk] of chunks.entries()) {
         await sleep(index === 0 ? firstDelay : CHUNK_DELAY_MS, signal);
         if (signal.aborted) return;
+        const outboundParams =
+          chunk === undefined
+            ? params
+            : { ...params, update: { ...params.update, content: { ...content, text: chunk } } };
+        if (writeDisk && chunk === undefined) {
+          applyEditDiffsToDisk(session.cwd, params.update as Record<string, unknown>);
+        }
         send({
           method: frame.method,
-          params:
-            chunk === undefined
-              ? params
-              : { ...params, update: { ...params.update, content: { ...content, text: chunk } } },
+          params: outboundParams,
         });
       }
     }

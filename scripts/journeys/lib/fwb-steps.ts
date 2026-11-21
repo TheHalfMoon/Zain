@@ -10,6 +10,10 @@ import {
   DEV_REPLAY_DISPLAY_NAME,
   DEV_REPLAY_DEFAULT_MODEL,
   DEV_REPLAY_INSTANCE_ID,
+  DEV_REPLAY_MULTI_FILE_WRITES_LABEL,
+  DEV_REPLAY_MULTI_FILE_WRITES_MODEL,
+  MULTI_FILE_WRITES_ASSISTANT_EARLY_MARKER,
+  MULTI_FILE_WRITES_ASSISTANT_MARKER,
   SHOWCASE_ASSISTANT_EARLY_MARKER,
   SHOWCASE_ASSISTANT_MARKER,
 } from "./replay-provider.ts";
@@ -221,8 +225,11 @@ async function selectProviderOption(page: Page, label: RegExp | string) {
   return false;
 }
 
-/** Open ACP picker → sidebar Replay (dev) → Showcase model. */
-async function selectReplayShowcase(page: Page): Promise<boolean> {
+/** Open ACP picker → sidebar Replay (dev) → named scenario model. */
+async function selectReplayScenario(
+  page: Page,
+  scenario: { readonly modelId: string; readonly label: RegExp; readonly logName: string },
+): Promise<boolean> {
   const modelPicker = page.locator("[data-chat-provider-model-picker]").first();
   if (!(await modelPicker.isVisible().catch(() => false))) {
     console.log("JOURNEY_REPLAY_NOTE=model picker not visible");
@@ -248,16 +255,16 @@ async function selectReplayShowcase(page: Page): Promise<boolean> {
   }
   await NodeTimersPromises.setTimeout(800);
 
-  const showcase = page
-    .getByRole("option", { name: /Showcase/i })
-    .or(page.getByText(/^Showcase\b/i))
+  const option = page
+    .getByRole("option", { name: scenario.label })
+    .or(page.getByText(scenario.label))
     .first();
-  if (!(await showcase.isVisible().catch(() => false))) {
-    console.log("JOURNEY_REPLAY_NOTE=Showcase model not listed under Replay (dev)");
+  if (!(await option.isVisible().catch(() => false))) {
+    console.log(`JOURNEY_REPLAY_NOTE=${scenario.logName} model not listed under Replay (dev)`);
     await closeModelPicker(page);
     return false;
   }
-  await showcase.click();
+  await option.click();
   await NodeTimersPromises.setTimeout(400);
   await closeModelPicker(page);
 
@@ -267,7 +274,24 @@ async function selectReplayShowcase(page: Page): Promise<boolean> {
     .innerText()
     .catch(() => "");
   console.log(`JOURNEY_REPLAY_PICKER_LABEL=${label}`);
-  return /showcase|replay/i.test(label);
+  return scenario.label.test(label) || label.toLowerCase().includes(scenario.modelId);
+}
+
+/** Open ACP picker → sidebar Replay (dev) → Showcase model. */
+async function selectReplayShowcase(page: Page): Promise<boolean> {
+  return selectReplayScenario(page, {
+    modelId: DEV_REPLAY_DEFAULT_MODEL,
+    label: /^Showcase\b/i,
+    logName: "Showcase",
+  });
+}
+
+async function selectReplayMultiFileWrites(page: Page): Promise<boolean> {
+  return selectReplayScenario(page, {
+    modelId: DEV_REPLAY_MULTI_FILE_WRITES_MODEL,
+    label: new RegExp(`^${DEV_REPLAY_MULTI_FILE_WRITES_LABEL}\\b`, "i"),
+    logName: DEV_REPLAY_MULTI_FILE_WRITES_LABEL,
+  });
 }
 
 async function dismissReplayPermissionIfPresent(page: Page) {
@@ -402,4 +426,117 @@ export async function runReplayProviderStep(page: Page) {
   throw new Error(
     `Replay showcase assistant turn not observed (expected "${SHOWCASE_ASSISTANT_EARLY_MARKER}" or "${SHOWCASE_ASSISTANT_MARKER}")`,
   );
+}
+
+/**
+ * Replay path for J06: select Replay (dev) → Multi-file writes, send a turn that writes
+ * a.txt/b.txt/c.txt to disk (and creates a real turn checkpoint in the packaged app).
+ */
+export async function runReplayMultiFileWritesStep(page: Page, workspaceRoot: string) {
+  await focusChatComposer(page);
+  const selected = await selectReplayMultiFileWrites(page);
+  if (!selected) {
+    const fallback = await selectProviderOption(
+      page,
+      new RegExp(
+        `${DEV_REPLAY_DISPLAY_NAME}|${DEV_REPLAY_MULTI_FILE_WRITES_LABEL}|${DEV_REPLAY_MULTI_FILE_WRITES_MODEL}`,
+        "i",
+      ),
+    );
+    if (!fallback) {
+      throw new Error(
+        `Could not select ${DEV_REPLAY_DISPLAY_NAME} / ${DEV_REPLAY_MULTI_FILE_WRITES_LABEL} in the ACP model picker`,
+      );
+    }
+  }
+
+  await focusChatComposer(page);
+  await page.keyboard.type("write the three files", { delay: 5 });
+  const send = page.getByRole("button", { name: /send|submit/i }).first();
+  const sendEnabled = await send
+    .waitFor({ state: "visible", timeout: 5_000 })
+    .then(() => send.isEnabled())
+    .catch(() => false);
+  if (sendEnabled) {
+    await send.click();
+  } else {
+    await page.keyboard.press("Control+Enter");
+  }
+
+  const early = page
+    .locator('[data-message-role="assistant"]')
+    .filter({ hasText: MULTI_FILE_WRITES_ASSISTANT_EARLY_MARKER })
+    .first();
+  const final = page
+    .locator('[data-message-role="assistant"]')
+    .filter({ hasText: MULTI_FILE_WRITES_ASSISTANT_MARKER })
+    .first();
+
+  const deadline = Date.now() + PROVIDER_TIMEOUT_MS;
+  let sawEarly = false;
+  let sawFinal = false;
+  while (Date.now() < deadline) {
+    if (!sawEarly && (await early.isVisible().catch(() => false))) {
+      sawEarly = true;
+      console.log(`JOURNEY_REPLAY_ASSISTANT_EARLY=${MULTI_FILE_WRITES_ASSISTANT_EARLY_MARKER}`);
+    }
+    await dismissReplayPermissionIfPresent(page);
+    if (!sawFinal && (await final.isVisible().catch(() => false))) {
+      sawFinal = true;
+      console.log(`JOURNEY_REPLAY_ASSISTANT_FINAL=${MULTI_FILE_WRITES_ASSISTANT_MARKER}`);
+    }
+    // Disk writes happen in the replay agent after permission; poll for Z-31 AFTER bytes.
+    try {
+      const body = NodeFS.readFileSync(NodePath.join(workspaceRoot, "b.txt"), "utf8");
+      if (body === "bravo rewritten\n" && (sawFinal || sawEarly)) {
+        console.log("JOURNEY_REPLAY_NOTE=multi-file disk writes observed");
+        return;
+      }
+    } catch {
+      // file may not exist yet
+    }
+    await NodeTimersPromises.setTimeout(400);
+  }
+
+  throw new Error(
+    `Replay multi-file write turn not observed (expected markers + b.txt === "bravo rewritten\\n"; early=${sawEarly} final=${sawFinal})`,
+  );
+}
+
+/** Select Diff panel scope "Latest turn" so CheckpointDiffFileActions can bind. */
+export async function selectDiffLatestTurn(page: Page) {
+  const rightToggle = page.getByRole("button", { name: "Toggle right panel" });
+  if (await rightToggle.isVisible().catch(() => false)) {
+    if ((await rightToggle.getAttribute("aria-pressed")) !== "true") {
+      await rightToggle.click().catch(() => {});
+    }
+  }
+  await NodeTimersPromises.setTimeout(400);
+  const diffSurface = page.getByRole("button", { name: /^Diff$/i }).or(page.getByText(/^Diff$/));
+  if (
+    await diffSurface
+      .first()
+      .isVisible()
+      .catch(() => false)
+  ) {
+    await diffSurface
+      .first()
+      .click()
+      .catch(() => {});
+  }
+  await NodeTimersPromises.setTimeout(500);
+
+  const scopeTrigger = page.getByRole("button", { name: /Diff scope:/i }).first();
+  await scopeTrigger.waitFor({ timeout: 15_000 });
+  await scopeTrigger.click();
+  await NodeTimersPromises.setTimeout(400);
+
+  const latest = page
+    .getByRole("menuitemradio", { name: /Latest turn/i })
+    .or(page.getByRole("option", { name: /Latest turn/i }))
+    .or(page.getByText(/^Latest turn$/i))
+    .first();
+  await latest.waitFor({ timeout: 15_000 });
+  await latest.click();
+  await NodeTimersPromises.setTimeout(1_200);
 }

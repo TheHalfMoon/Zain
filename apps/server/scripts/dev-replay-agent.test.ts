@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 import * as NodeURL from "node:url";
 
@@ -182,5 +184,29 @@ describe("dev replay agent", () => {
     const chunks = streamChunks(text);
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.join("")).toBe(text);
+  });
+
+  it("multi-file-writes scenario writes edit diffs onto the session cwd", async () => {
+    const cwd = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "dev-replay-multi-file-writes-"));
+    try {
+      NodeFS.writeFileSync(NodePath.join(cwd, "a.txt"), "alpha-1\nalpha-2\n", "utf8");
+      NodeFS.writeFileSync(NodePath.join(cwd, "b.txt"), "bravo kept\n", "utf8");
+      NodeFS.writeFileSync(NodePath.join(cwd, "c.txt"), "charlie-1\ncharlie-2\n", "utf8");
+      await talkToAgent([
+        () => ({ method: "session/new", params: { cwd } }),
+        (sessionId) => ({
+          method: "session/set_model",
+          params: { sessionId, modelId: "multi-file-writes" },
+        }),
+        (sessionId) => ({ method: "session/prompt", params: { sessionId } }),
+      ]);
+      expect(NodeFS.readFileSync(NodePath.join(cwd, "b.txt"), "utf8")).toBe("bravo rewritten\n");
+      expect(NodeFS.readFileSync(NodePath.join(cwd, "c.txt"), "utf8")).toBe(
+        "charlie-1\ncharlie-2-edited\n",
+      );
+      expect(NodeFS.readFileSync(NodePath.join(cwd, "a.txt"), "utf8")).toContain("CHANGED_A");
+    } finally {
+      NodeFS.rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });

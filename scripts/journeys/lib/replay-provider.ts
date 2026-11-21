@@ -10,12 +10,18 @@ export const DEV_REPLAY_INSTANCE_ID = "devReplay";
 export const DEV_REPLAY_DISPLAY_NAME = "Replay (dev)";
 /** Default scenario model id from SCENARIOS in dev-replay-agent.ts */
 export const DEV_REPLAY_DEFAULT_MODEL = "showcase";
+/** J06 scenario: writes a.txt/b.txt/c.txt during the turn so DiffPanel binds CheckpointDiffFileActions. */
+export const DEV_REPLAY_MULTI_FILE_WRITES_MODEL = "multi-file-writes";
+export const DEV_REPLAY_MULTI_FILE_WRITES_LABEL = "Multi-file writes";
 /** Fixture project id from scripts/fixtures/desktop-launch/statev2.sqlite */
 export const JOURNEY_FIXTURE_PROJECT_ID = "launch-check-project";
 /** Distinctive assistant text from apps/server/scripts/dev-replay/showcase_transcript.ndjson */
 export const SHOWCASE_ASSISTANT_MARKER = "This turn is a replay";
 /** Earlier assistant chunk — proves the agent streamed before the edit permission. */
 export const SHOWCASE_ASSISTANT_EARLY_MARKER = "clamp helper";
+/** Distinctive assistant text from multi_file_writes_transcript.ndjson */
+export const MULTI_FILE_WRITES_ASSISTANT_MARKER = "J06 multi-file write replay";
+export const MULTI_FILE_WRITES_ASSISTANT_EARLY_MARKER = "Updating three fixture files";
 
 export function resolveRepoRoot(fromDir = import.meta.dirname): string {
   // scripts/journeys/lib → repo root

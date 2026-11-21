@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off
-// J06 / GATE-J06: Diff review + Z-31 reject restore on installed Zain; UI Reject SKIP without turn checkpoint.
+// J06 / GATE-J06: Diff review + Z-31 reject restore on installed Zain; full pass needs --replay multi-file writes.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
@@ -7,7 +7,12 @@ import * as NodeUtil from "node:util";
 import type { Page } from "playwright-core";
 
 import { assertPerFileReject, assertPerHunkReject } from "./lib/checkpoint-restore-steps.ts";
-import { openSeededThread, runDiffStep, runReplayProviderStep } from "./lib/fwb-steps.ts";
+import {
+  openSeededThread,
+  runDiffStep,
+  runReplayMultiFileWritesStep,
+  selectDiffLatestTurn,
+} from "./lib/fwb-steps.ts";
 import {
   cleanupLaunchHome,
   closeInstalledApp,
@@ -20,7 +25,12 @@ import {
 } from "./lib/harness.ts";
 import { DEFAULT_INSTALLED_EXE } from "./lib/nsis-install.ts";
 import type { JourneyResult, StepStatus } from "./lib/types.ts";
-import { seedZ31FixtureWorkspace, Z31_RELATIVE_PATHS } from "./lib/z31-fixture.ts";
+import {
+  FILE_B_BEFORE,
+  seedZ31CleanWorkspace,
+  seedZ31FixtureWorkspace,
+  Z31_RELATIVE_PATHS,
+} from "./lib/z31-fixture.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: {
@@ -37,7 +47,9 @@ const providerMode = parseProviderMode({
   live: values.live === true,
 });
 if (providerMode === "live") {
-  throw new Error("J06 does not use --live; pass --replay for optional provider probe, or omit.");
+  throw new Error(
+    "J06 does not use --live; pass --replay for turn-scoped UI Reject, or omit for Node restore partial.",
+  );
 }
 
 const executable = values.executable ?? DEFAULT_INSTALLED_EXE;
@@ -61,6 +73,9 @@ const startedAt = new Date().toISOString();
 const notes: string[] = [
   "GATE-J06 / Z-30: Diff review + Z-31 reject restore semantics on installed Zain.exe.",
   "Accept is leave-bytes (no disk write). Reject uses CheckpointSelectionRestore (same as DiffPanel).",
+  providerMode === "replay"
+    ? "Mode=--replay: clean Z-31 BEFORE seed + Multi-file writes scenario (disk writes + turn checkpoint)."
+    : "Mode=none: dirty Z-31 fixture + Node CheckpointSelectionRestore; UI Reject expected SKIP without turn checkpoint.",
 ];
 
 NodeFS.mkdirSync(artifactsDir, { recursive: true });
@@ -115,7 +130,7 @@ async function tryUiFileReject(page: Page, workspaceRoot: string): Promise<boole
   const toast = page.getByText(/Rejected file|Restored from the pre-turn checkpoint/i).first();
   await toast.waitFor({ timeout: 15_000 }).catch(() => {});
   const body = NodeFS.readFileSync(NodePath.join(workspaceRoot, "b.txt"), "utf8");
-  return body === "bravo kept\n";
+  return body === FILE_B_BEFORE;
 }
 
 async function tryUiHunkReject(page: Page, workspaceRoot: string): Promise<boolean> {
@@ -130,8 +145,15 @@ async function tryUiHunkReject(page: Page, workspaceRoot: string): Promise<boole
   return body.includes("alpha-2") && !body.includes("CHANGED_A") && body.includes("CHANGED_B");
 }
 
-const fixture = seedZ31FixtureWorkspace(workspace);
-notes.push(`Fixture workspace=${workspace} checkpointRef=${fixture.checkpointRef}`);
+if (providerMode === "replay") {
+  seedZ31CleanWorkspace(workspace);
+  notes.push(
+    `Clean workspace=${workspace} (BEFORE bytes; Multi-file writes scenario dirties during turn)`,
+  );
+} else {
+  const fixture = seedZ31FixtureWorkspace(workspace);
+  notes.push(`Fixture workspace=${workspace} checkpointRef=${fixture.checkpointRef}`);
+}
 
 const ctx = createLaunchContext({
   executable,
@@ -155,12 +177,44 @@ try {
     markStep(results, "launch", "PASS");
     await screenshot(page, artifactsDir, "01-launch.png");
 
+    if (providerMode === "replay") {
+      step = "multi-file writes replay turn";
+      try {
+        await runReplayMultiFileWritesStep(page, workspace);
+        markStep(results, "replayTurn", "PASS");
+        await screenshot(page, artifactsDir, "03-replay.png");
+        notes.push(
+          "Replay Multi-file writes completed: disk edits to a.txt/b.txt/c.txt + assistant marker observed.",
+        );
+      } catch (error) {
+        markStep(results, "replayTurn", "FAIL");
+        await screenshot(page, artifactsDir, "03-replay-fail.png");
+        console.error(error instanceof Error ? error.message : error);
+        notes.push(`replayTurn FAIL: ${error instanceof Error ? error.message : String(error)}`);
+      }
+
+      step = "select Diff Latest turn";
+      try {
+        await selectDiffLatestTurn(page);
+        notes.push("Diff scope set to Latest turn (turn-scoped checkpoint actions require this).");
+      } catch (error) {
+        notes.push(
+          `selectDiffLatestTurn: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        await openDiffPanel(page);
+      }
+    }
+
     step = "multi-file diff fixture";
     try {
       await assertMultiFileDiffVisible(page, workspace);
       markStep(results, "fixtureTurn", "PASS");
       await screenshot(page, artifactsDir, "02-multi-file-diff.png");
-      notes.push("Diff panel shows a.txt / b.txt / c.txt from Z-31-shaped fixture (git unstaged).");
+      notes.push(
+        providerMode === "replay"
+          ? "Diff panel shows a.txt / b.txt / c.txt from Multi-file writes turn (or uncommitted after write)."
+          : "Diff panel shows a.txt / b.txt / c.txt from Z-31-shaped fixture (git unstaged).",
+      );
     } catch (error) {
       markStep(results, "fixtureTurn", "FAIL");
       await screenshot(page, artifactsDir, "02-multi-file-diff-fail.png");
@@ -168,29 +222,17 @@ try {
       notes.push(`fixtureTurn FAIL: ${error instanceof Error ? error.message : String(error)}`);
     }
 
-    step = "optional replay turn";
-    if (providerMode === "replay") {
-      try {
-        await runReplayProviderStep(page);
-        markStep(results, "replayTurn", "PASS");
-        await screenshot(page, artifactsDir, "03-replay.png");
-        notes.push(
-          "Replay (dev) showcase completed an assistant turn; showcase does not write multi-file disk edits or seed turn checkpoints.",
-        );
-      } catch (error) {
-        markStep(results, "replayTurn", "FAIL");
-        await screenshot(page, artifactsDir, "03-replay-fail.png");
-        console.error(error instanceof Error ? error.message : error);
-        notes.push(
-          `replayTurn FAIL: ${error instanceof Error ? error.message : String(error)} — ACP picker/seed may need follow-up (same as J01).`,
-        );
-      }
-      await openDiffPanel(page);
-      await NodeTimersPromises.setTimeout(800);
-    } else {
+    if (providerMode !== "replay") {
       notes.push(
-        "Replay skipped (pass --replay to probe showcase turn; still no multi-file write seed).",
+        "Replay skipped (pass --replay to seed Multi-file writes turn + CheckpointDiffFileActions).",
       );
+    } else if (results.replayTurn === "PASS") {
+      // Re-select Latest turn after fixture probes that may flip scope to Uncommitted.
+      try {
+        await selectDiffLatestTurn(page);
+      } catch {
+        // already noted
+      }
     }
 
     step = "probe CheckpointDiffFileActions";
@@ -211,6 +253,7 @@ try {
             ok ? "05-ui-file-reject.png" : "05-ui-file-reject-fail.png",
           );
           if (!ok) notes.push("uiFileReject: Reject b.txt click did not restore checkpoint bytes.");
+          else notes.push("uiFileReject: Reject b.txt restored pre-turn bytes via DiffPanel UI.");
         } catch (error) {
           markStep(results, "uiFileReject", "FAIL");
           notes.push(
@@ -220,7 +263,6 @@ try {
 
         step = "UI hunk reject";
         try {
-          // Re-seed a.txt dirties if file reject path already mutated workspace oddly.
           const ok = await tryUiHunkReject(page, workspace);
           markStep(results, "uiHunkReject", ok ? "PASS" : "FAIL");
           await screenshot(
@@ -240,7 +282,9 @@ try {
         markStep(results, "uiFileReject", "SKIP");
         markStep(results, "uiHunkReject", "SKIP");
         notes.push(
-          "LIMIT: CheckpointDiffFileActions hidden — DiffPanel only shows Accept/Reject on a turn scope with resolvable pre-turn checkpointRef. Packaged showcase replay does not create that projection+disk pair. UI click steps SKIP (not PASS).",
+          providerMode === "replay"
+            ? "LIMIT: CheckpointDiffFileActions still hidden after Multi-file writes — DiffPanel needs turn scope with resolvable pre-turn checkpointRef (select Latest turn / Turn N). UI click steps SKIP (not PASS)."
+            : "LIMIT: CheckpointDiffFileActions hidden — DiffPanel only shows Accept/Reject on a turn scope with resolvable pre-turn checkpointRef. Packaged showcase replay does not create that projection+disk pair. UI click steps SKIP (not PASS).",
         );
       }
     } catch (error) {
@@ -298,7 +342,7 @@ try {
   else status = "J06_FAILED";
 
   notes.push(
-    `Status rule: J06_PASSED needs visible turn-scoped Reject UI; J06_PARTIAL_RESTORE_PASSED = launch+Diff+CheckpointSelectionRestore green with UI actions SKIP/FAIL documented.`,
+    `Status rule: J06_PASSED needs visible turn-scoped Reject UI + UI file reject; J06_PARTIAL_RESTORE_PASSED = launch+Diff+CheckpointSelectionRestore green with UI actions SKIP/FAIL documented.`,
   );
 
   writeJourneyResult({

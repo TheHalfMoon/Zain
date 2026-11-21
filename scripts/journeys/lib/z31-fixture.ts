@@ -51,9 +51,8 @@ function git(cwd: string, args: ReadonlyArray<string>) {
   });
 }
 
-/** Create a disposable git repo with pre-turn checkpoint + dirty multi-file worktree. */
-export function seedZ31FixtureWorkspace(root: string): {
-  readonly checkpointRef: string;
+/** Create a disposable git repo with committed BEFORE bytes only (for agent-turn write seed). */
+export function seedZ31CleanWorkspace(root: string): {
   readonly relativePaths: ReadonlyArray<string>;
 } {
   NodeFS.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
@@ -69,7 +68,17 @@ export function seedZ31FixtureWorkspace(root: string): {
   NodeFS.writeFileSync(NodePath.join(root, "b.txt"), FILE_B_BEFORE, "utf8");
   NodeFS.writeFileSync(NodePath.join(root, "c.txt"), FILE_C_BEFORE, "utf8");
   git(root, ["add", "a.txt", "b.txt", "c.txt"]);
-  git(root, ["commit", "-m", "j06 pre-turn"]);
+  git(root, ["commit", "-m", "j06 pre-turn clean"]);
+
+  return { relativePaths: [...Z31_RELATIVE_PATHS] };
+}
+
+/** Create a disposable git repo with pre-turn checkpoint + dirty multi-file worktree. */
+export function seedZ31FixtureWorkspace(root: string): {
+  readonly checkpointRef: string;
+  readonly relativePaths: ReadonlyArray<string>;
+} {
+  seedZ31CleanWorkspace(root);
   git(root, ["update-ref", Z31_CHECKPOINT_REF, "HEAD"]);
 
   NodeFS.writeFileSync(NodePath.join(root, "a.txt"), FILE_A_AFTER, "utf8");
