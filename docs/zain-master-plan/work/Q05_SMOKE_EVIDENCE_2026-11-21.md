@@ -1,39 +1,52 @@
 ﻿# Q-05 / Q-06 evidence — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD_AT_LAUNCH_SMOKE = `dfee8ec2` (DesktopClerk.configure no-op)
+HEAD_AT_RECORD = see `git log -1`
 
 ## Artifacts
 
 - Installer: `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`
 - Installer SHA256: `67E12341E42367C1FA4FC5F74925E3231822A681AB5A2F520DEBEB6E8F2FDF72`
-- Size: 160721015 bytes
 - Silent install: `/S /D=D:\zain-build\smoke-install` → exit 0
-- Packaged exe SHA256: `43F03BEFC07F5121D39E26DD2768212A2C6116C5A7CCDE20C0003FD46AFABB33`
+- Smoke harness: `scripts/smoke-fwb01.ts` + `scripts/smoke-desktop-app.ts`
+- Screenshots: `D:\zain-build\fwb01-artifacts\`
 
-## Q-06 defect closed
+## Q-06 defects closed
 
-- Packaged launch crashed: `yield* undefined` on `DesktopClerk.configure` after Q-03 removed the Clerk bridge body.
-- Fix: restore `configure` as `Effect.void` no-op (commit `dfee8ec2`).
-- Rebuild `BUILD_EXIT=0`; reinstall; launch smoke PASS.
+| Defect                                                         | Fix                                                                |
+| -------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Packaged launch `yield* undefined` on `DesktopClerk.configure` | Restore no-op `Effect.void` (`dfee8ec2`)                           |
+| Smoke temp paths still used `t3`                               | Renamed to `zain`                                                  |
+| Sidebar brand rendered donor **T3** letterform SVG + "Code"    | Replaced `ZainWordmark` with Zain text mark; removed "Code" suffix |
+| Ghostty input class `t3-ghostty-input`                         | Renamed to `zain-ghostty-input`                                    |
+| False-positive provider PASS matching user prompt text         | Require token in `[data-message-role="assistant"]`                 |
 
-## FWB-01 progress
+## FWB-01 results (honest, installed build `dfee8ec2` payload)
 
-| Step                           | Result  | Evidence                                                                                                                                         |
-| ------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Install unsigned NSIS          | PASS    | silent install exit 0; `Zain.exe` present                                                                                                        |
-| Launch desktop + seeded thread | PASS    | `node --experimental-strip-types scripts/smoke-desktop-app.ts --executable D:\zain-build\smoke-install\Zain.exe` → `Desktop launch check passed` |
-| Terminal command               | PENDING | next                                                                                                                                             |
-| Create worktree                | PENDING | next                                                                                                                                             |
-| Diff review                    | PENDING | next                                                                                                                                             |
-| Real Codex provider turn       | PENDING | `~/.codex/auth.json` present; `codex-cli 0.163.0`; no token copied into Zain                                                                     |
+| Step                           | Result | Evidence                                                                               |
+| ------------------------------ | ------ | -------------------------------------------------------------------------------------- |
+| Install unsigned NSIS          | PASS   | silent install exit 0                                                                  |
+| Launch desktop + seeded thread | PASS   | `FWB_DOCUMENT_TITLE=Zain (Beta)`; thread message visible                               |
+| Terminal command               | PASS   | PowerShell wrote `fwb-terminal-out.txt` in project cwd                                 |
+| Create worktree                | PASS   | `git worktree add` under `.zain/worktrees/fwb-smoke`                                   |
+| Diff review                    | PASS   | dirty file visible in Diff surface                                                     |
+| Real provider turn             | FAIL   | UI showed **Usage limit reached** on **6 Astra Medium**; assistant token never arrived |
 
 ## Status
 
-`Q05_LAUNCH_SMOKE_PASSED` — full `FIRST_WORKING_BUILD_PASSED` not yet claimed.
+`FEASIBILITY_COMPLETE_WITH_FAILURES` — core app paths pass; provider turn blocked by model usage limit on the selected picker entry (not by missing `~/.codex` credentials).
 
-## Isolation notes
+Codex CLI is installed (`codex-cli 0.163.0`) and `~/.codex/auth.json` is present. No tokens were copied into Zain config.
 
-- Smoke used temporary `ZAIN_HOME` (not ambient T3/Zain profile).
-- Session user: `Shehr` (Z-09 isolated account not used for this GUI smoke; `CodexSandboxOffline` / `CodexSandboxOnline` exist on machine).
-- `ZAIN_TELEMETRY_ENABLED=false`, `ZAIN_DISABLE_AUTO_UPDATE=true`.
+Codex CLI probe (`codex exec`) also failed with: `You've hit your usage limit... try again at 9:34 AM.` So the declared Codex route is authenticated but quota-blocked right now — not a missing-credential case.
+
+## Identity notes
+
+- Document title: `Zain (Beta)`
+- Prior screenshots showed donor **T3** wordmark SVG beside "Code" (read as "T3 Code"); source fix landed; requires desktop rebuild to appear in the installed payload.
+
+## Next
+
+1. Rebuild desktop so brand mark + ghostty class ship in the installer
+2. Force Codex route for provider turn (or wait for Astra quota) and re-run provider step
+3. Enter R0b: Z-27 checkpoint quarantine, Z-13 external editor, Z-30 harness
