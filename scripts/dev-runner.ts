@@ -5,7 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@thehalfmoon/shared/Net";
-import { resolveGitWorktreePath, resolveWorktreeT3Home } from "@thehalfmoon/shared/devHome";
+import { resolveGitWorktreePath, resolveWorktreeZainHome } from "@thehalfmoon/shared/devHome";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { resolveSpawnCommand } from "@thehalfmoon/shared/shell";
 import * as Config from "effect/Config";
@@ -59,20 +59,23 @@ export function isProxiableBindHost(host: string): boolean {
   );
 }
 
-export const DEFAULT_T3_HOME = Effect.map(Effect.service(Path.Path), (path) =>
-  path.join(NodeOS.homedir(), ".t3"),
+export const DEFAULT_ZAIN_HOME = Effect.map(Effect.service(Path.Path), (path) =>
+  path.join(NodeOS.homedir(), ".zain-ide"),
 );
+
+/** @deprecated Use DEFAULT_ZAIN_HOME */
+export const DEFAULT_T3_HOME = DEFAULT_ZAIN_HOME;
 
 const MODE_ARGS = {
   dev: [
     "run",
     "--filter=@thehalfmoon/contracts",
     "--filter=@thehalfmoon/web",
-    "--filter=t3",
+    "--filter=zain",
     "--parallel",
     "dev",
   ],
-  "dev:server": ["run", "--filter=t3", "dev"],
+  "dev:server": ["run", "--filter=zain", "dev"],
   "dev:web": ["run", "--filter=@thehalfmoon/web", "dev"],
   "dev:desktop": ["run", "--filter=@thehalfmoon/desktop", "--filter=@thehalfmoon/web", "dev"],
 } as const satisfies Record<string, ReadonlyArray<string>>;
@@ -82,7 +85,7 @@ const MODE_ARGS = {
 const BUILT_DEV_ARGS = [
   "run",
   "--filter=@thehalfmoon/web",
-  "--filter=t3",
+  "--filter=zain",
   "--parallel",
   "dev:built",
 ] as const;
@@ -633,7 +636,12 @@ const prepareFirstStart = Effect.fn("dev-runner.prepareFirstStart")(function* (i
         );
       }
     }
-    const source = path.join(yield* HostProcess.HomeDirectory, ".t3", "userdata", "statev2.sqlite");
+    const source = path.join(
+      yield* HostProcess.HomeDirectory,
+      ".zain-ide",
+      "userdata",
+      "statev2.sqlite",
+    );
     // A V1 state.sqlite counts as data too: the server imports it only while
     // statev2.sqlite is missing, so seeding would hide it.
     if (
@@ -729,9 +737,9 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
 
   const hostEnvironment = yield* HostProcess.Environment;
   // A dev server started inside a worktree defaults to that worktree's own
-  // (gitignored) `.t3` — see @thehalfmoon/shared/devHome for why this must
+  // (gitignored) `.zain` — see @thehalfmoon/shared/devHome for why this must
   // outrank an ambient ZAIN_HOME. `--home-dir` still wins.
-  const worktreeHome = yield* resolveWorktreeT3Home(yield* HostProcess.WorkingDirectory);
+  const worktreeHome = yield* resolveWorktreeZainHome(yield* HostProcess.WorkingDirectory);
   // Trim before choosing: `--home-dir ""` is not a selection, and treating it
   // as one would skip the worktree default and land on the shared home —
   // exactly the outcome this precedence exists to prevent.
@@ -826,10 +834,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
         // The app is reached from the tailnet origin. Vite already allows
         // *.ts.net hosts; the backend needs the origin for credentialed
         // requests that bypass the proxy (desktop renderer, direct calls).
-        env.ZAIN_DEV_ALLOWED_ORIGINS = [
-          env.ZAIN_DEV_ALLOWED_ORIGINS,
-          new URL(shared.url).origin,
-        ]
+        env.ZAIN_DEV_ALLOWED_ORIGINS = [env.ZAIN_DEV_ALLOWED_ORIGINS, new URL(shared.url).origin]
           .filter((entry) => entry && entry.length > 0)
           .join(",");
         if (input.devUrl === undefined) {
@@ -917,7 +922,7 @@ const devRunnerCli = Command.make("dev-runner", {
   ),
   zainHome: Flag.String("home-dir").pipe(
     Flag.withDescription(
-      "Explicit Zain data directory; runtime state is stored under userdata (equivalent to ZAIN_HOME). Inside a git worktree this defaults to that worktree's own .t3 so dev state stays off the shared home.",
+      "Explicit Zain data directory; runtime state is stored under userdata (equivalent to ZAIN_HOME). Inside a git worktree this defaults to that worktree's own .zain so dev state stays off the shared home.",
     ),
     Flag.optional,
     Flag.map(Option.getOrUndefined),
