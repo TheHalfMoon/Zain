@@ -55,6 +55,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.vcsInit]: AuthSourceControlWriteScope,
   // Restoring a quarantined file writes into the workspace.
   [WS_METHODS.vcsRestoreCheckpointQuarantineEntry]: AuthSourceControlWriteScope,
+  // Rejecting a hunk/file restores checkpoint bytes into the worktree.
+  [WS_METHODS.vcsRejectCheckpointSelection]: AuthSourceControlWriteScope,
 
   // Starts an agent session on this environment that can read its logs and database.
   [WS_METHODS.serverPrepareTriage]: AuthOrchestrationOperateScope,

@@ -244,6 +244,39 @@ export const VcsRestoreCheckpointQuarantineEntryResult = Schema.Struct({
 export type VcsRestoreCheckpointQuarantineEntryResult =
   typeof VcsRestoreCheckpointQuarantineEntryResult.Type;
 
+/** One unified-diff hunk (jsdiff StructuredPatchHunk shape) for Z-31 reject. */
+export const VcsDiffHunk = Schema.Struct({
+  oldStart: NonNegativeInt,
+  oldLines: NonNegativeInt,
+  newStart: NonNegativeInt,
+  newLines: NonNegativeInt,
+  lines: Schema.Array(Schema.String),
+});
+export type VcsDiffHunk = typeof VcsDiffHunk.Type;
+
+/**
+ * Reject one agent change from a pre-turn checkpoint: whole file, or a single hunk
+ * addressed by index in checkpoint↔current structured patch, or an explicit hunk.
+ */
+export const VcsRejectCheckpointSelectionInput = Schema.Struct({
+  cwd: TrimmedNonEmptyStringSchema,
+  relativePath: TrimmedNonEmptyStringSchema,
+  checkpointRef: TrimmedNonEmptyStringSchema,
+  selection: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("file") }),
+    Schema.Struct({ kind: Schema.Literal("hunkIndex"), hunkIndex: NonNegativeInt }),
+    Schema.Struct({ kind: Schema.Literal("hunk"), hunk: VcsDiffHunk }),
+  ]),
+});
+export type VcsRejectCheckpointSelectionInput = typeof VcsRejectCheckpointSelectionInput.Type;
+
+export const VcsRejectCheckpointSelectionResult = Schema.Struct({
+  relativePath: TrimmedNonEmptyStringSchema,
+  absolutePath: TrimmedNonEmptyStringSchema,
+  action: Schema.Literals(["wrote", "deleted", "unchanged"]),
+});
+export type VcsRejectCheckpointSelectionResult = typeof VcsRejectCheckpointSelectionResult.Type;
+
 const VcsStatusChangeRequest = Schema.Struct({
   number: PositiveInt,
   title: TrimmedNonEmptyStringSchema,

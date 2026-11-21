@@ -25,6 +25,8 @@ import {
   type VcsRemoveWorktreeInput,
   type VcsRestoreCheckpointQuarantineEntryInput,
   type VcsRestoreCheckpointQuarantineEntryResult,
+  type VcsRejectCheckpointSelectionInput,
+  type VcsRejectCheckpointSelectionResult,
   type GitResolvePullRequestResult,
   type GitRunStackedActionInput,
   type GitRunStackedActionResult,
@@ -36,6 +38,7 @@ import {
 } from "@thehalfmoon/contracts";
 
 import * as GitManager from "./GitManager.ts";
+import * as CheckpointSelectionRestore from "../checkpointing/CheckpointSelectionRestore.ts";
 import * as CheckpointQuarantine from "../vcs/CheckpointQuarantine.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
@@ -90,6 +93,9 @@ export class GitWorkflowService extends Context.Service<
       VcsRestoreCheckpointQuarantineEntryResult,
       GitCommandError | VcsProcessExitError
     >;
+    readonly rejectCheckpointSelection: (
+      input: VcsRejectCheckpointSelectionInput,
+    ) => Effect.Effect<VcsRejectCheckpointSelectionResult, GitCommandError | VcsProcessExitError>;
     readonly createWorktree: (
       input: VcsCreateWorktreeInput,
       options?: GitVcsDriver.CreateWorktreeOptions,
@@ -470,6 +476,24 @@ export const make = Effect.gen(function* () {
       });
       return { restoredPath };
     }),
+    rejectCheckpointSelection: Effect.fn("GitWorkflowService.rejectCheckpointSelection")(
+      function* (input) {
+        yield* ensureGitCommand("GitWorkflowService.rejectCheckpointSelection", input.cwd);
+        const shown = yield* git.execute({
+          operation: "GitWorkflowService.rejectCheckpointSelection.gitShow",
+          cwd: input.cwd,
+          args: ["show", `${input.checkpointRef}:${input.relativePath}`],
+          allowNonZeroExit: true,
+        });
+        const checkpointContent = shown.exitCode === 0 ? shown.stdout : null;
+        return yield* CheckpointSelectionRestore.rejectCheckpointSelection({
+          cwd: input.cwd,
+          relativePath: input.relativePath,
+          checkpointContent,
+          selection: input.selection,
+        });
+      },
+    ),
     createWorktree: Effect.fn("GitWorkflowService.createWorktree")(function (input, options) {
       return ensureGitCommand("GitWorkflowService.createWorktree", input.cwd).pipe(
         Effect.andThen(gitManager.createWorktree(input, options)),

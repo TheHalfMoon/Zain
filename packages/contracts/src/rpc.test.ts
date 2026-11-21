@@ -69,4 +69,32 @@ describe("WebSocket RPC contracts", () => {
     expect(Exit.isFailure(decodeList({}))).toBe(true);
     expect(Exit.isFailure(decodeRestore({ cwd: "D:\\repo" }))).toBe(true);
   });
+
+  it("registers Z-31 checkpoint selection reject RPC", () => {
+    const reject = WsRpcGroup.requests.get(WS_METHODS.vcsRejectCheckpointSelection);
+    if (reject === undefined) throw new Error("vcs.rejectCheckpointSelection is not registered");
+
+    const decode = Schema.decodeUnknownExit(reject.payloadSchema);
+    expect(
+      Exit.isSuccess(
+        decode({
+          cwd: "D:\\repo",
+          relativePath: "src/a.ts",
+          checkpointRef: "refs/zain/checkpoints/demo/turn/0",
+          selection: { kind: "file" },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decode({
+          cwd: "D:\\repo",
+          relativePath: "src/a.ts",
+          checkpointRef: "refs/zain/checkpoints/demo/turn/0",
+          selection: { kind: "hunkIndex", hunkIndex: 0 },
+        }),
+      ),
+    ).toBe(true);
+    expect(Exit.isFailure(decode({ cwd: "D:\\repo" }))).toBe(true);
+  });
 });

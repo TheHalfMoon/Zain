@@ -422,7 +422,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.25–1 pw · M · MEDIUM · T1 · FREE                                                                                                                                                                          |
 | Blockers                                   | —                                                                                                                                                                                                           |
 | Parallel group                             | R0b-product                                                                                                                                                                                                 |
-| Status                                     | NOT_STARTED                                                                                                                                                                                                 |
+| Status                                     | DONE_UNREVIEWED — restore API + unit/integration tests (2026-11-21); DiffPanel UI controls / J06 Electron still open (see work/Z31_HUNK_ACCEPT_REJECT_2026-11-21.md)                                        |
 | Reference                                  | 14-INDEPENDENT-REVIEWS.md C-01                                                                                                                                                                              |
 
 ### Z-11 — Capability-based model registry and local OpenAI-compatible lane with data-class routing

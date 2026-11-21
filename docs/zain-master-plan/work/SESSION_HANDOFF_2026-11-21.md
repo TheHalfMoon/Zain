@@ -1,23 +1,24 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = `af3e2055` (+ later if present)
+HEAD = (see git log; includes Z-31 after this session)
 
 ## Implementation ledger
 
-| Area                                        | State                                                                        |
-| ------------------------------------------- | ---------------------------------------------------------------------------- |
-| Q-04 Windows NSIS                           | DONE — `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` SHA256 `F5087920…`       |
-| Q-05 / FWB-01                               | **`FIRST_WORKING_BUILD_PASSED`** — `D:\zain-build\fwb01-artifacts-provider2` |
-| Q-06 Clerk + wordmark                       | DONE                                                                         |
-| Z-27 quarantine                             | DONE APIs + WS (`bb5e59f8`) + Settings UI (`638f60ee`)                       |
-| Z-13 external editor                        | Unit PASS + installed journey **`J13_PASSED`** (`af3e2055`)                  |
-| Z-30 journey harness                        | **IN_PROGRESS** — scaffold + J01 wired (`e304810e`); J06/J18/J21 stubbed     |
-| Identity — Connect/Chat UI                  | DONE `ebace0e3`                                                              |
-| Identity — server CLI + troubleshooting doc | DONE `a2b62236`                                                              |
-| Identity — theme `zain-chat`                | DONE `7b58c000` (legacy `t3-chat` / `t3-chat-dark` migration reads)          |
-| Identity — `RelayZainChat*` / `ZAIN_CHAT_*` | DONE `0584bbf7` (wire JSON keys + `t3.chat` URLs preserved)                  |
-| Identity gate                               | PASS                                                                         |
+| Area                                        | State                                                                            |
+| ------------------------------------------- | -------------------------------------------------------------------------------- |
+| Q-04 Windows NSIS                           | DONE — `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` SHA256 `F5087920…`           |
+| Q-05 / FWB-01                               | **`FIRST_WORKING_BUILD_PASSED`** — `D:\zain-build\fwb01-artifacts-provider2`     |
+| Q-06 Clerk + wordmark                       | DONE                                                                             |
+| Z-27 quarantine                             | DONE APIs + WS (`bb5e59f8`) + Settings UI (`638f60ee`)                           |
+| Z-13 external editor                        | Unit PASS + installed journey **`J13_PASSED`** (`af3e2055`)                      |
+| Z-31 hunk/file reject                       | **DONE_UNREVIEWED** — `vcs.rejectCheckpointSelection` + tests; DiffPanel UI open |
+| Z-30 journey harness                        | **IN_PROGRESS** — scaffold + J01 wired (`e304810e`); J06/J18/J21 stubbed         |
+| Identity — Connect/Chat UI                  | DONE `ebace0e3`                                                                  |
+| Identity — server CLI + troubleshooting doc | DONE `a2b62236`                                                                  |
+| Identity — theme `zain-chat`                | DONE `7b58c000` (legacy `t3-chat` / `t3-chat-dark` migration reads)              |
+| Identity — `RelayZainChat*` / `ZAIN_CHAT_*` | DONE `0584bbf7` (wire JSON keys + `t3.chat` URLs preserved)                      |
+| Identity gate                               | PASS                                                                             |
 
 ## Session commits (newest first)
 
@@ -56,8 +57,8 @@ node scripts/check-zain-product-identity.mjs
 
 ## Next eligible
 
-1. Flesh out Z-30 J06 (needs Z-31 per-hunk accept/reject verification), J18, J21
-2. Z-31 per-hunk accept/reject on installed build
+1. Wire DiffPanel accept/reject UI + keyboard shortcuts; flesh out Z-30 J06 against `vcs.rejectCheckpointSelection`
+2. Z-30 J18 / J21 beyond stubs
 3. Z-22 unsigned trust / uninstall instructions
 4. Z-14 performance baseline
 5. Continue R0b → R0 product polish (identity residue only where intentional exceptions remain: env `T3CHAT_*` deploy keys, external t3.chat URLs, legacy theme storage keys)

@@ -145,6 +145,8 @@ import {
   VcsRemoveWorktreeInput,
   VcsRestoreCheckpointQuarantineEntryInput,
   VcsRestoreCheckpointQuarantineEntryResult,
+  VcsRejectCheckpointSelectionInput,
+  VcsRejectCheckpointSelectionResult,
   GitResolvePullRequestResult,
   GitRunStackedActionInput,
   VcsStatusInput,
@@ -458,6 +460,7 @@ export const WS_METHODS = {
   vcsListRefs: "vcs.listRefs",
   vcsListCheckpointQuarantines: "vcs.listCheckpointQuarantines",
   vcsRestoreCheckpointQuarantineEntry: "vcs.restoreCheckpointQuarantineEntry",
+  vcsRejectCheckpointSelection: "vcs.rejectCheckpointSelection",
   vcsCreateWorktree: "vcs.createWorktree",
   vcsRemoveWorktree: "vcs.removeWorktree",
   vcsCreateRef: "vcs.createRef",
@@ -1552,6 +1555,12 @@ const WsVcsRestoreCheckpointQuarantineEntryRpc = Rpc.make(
   },
 );
 
+const WsVcsRejectCheckpointSelectionRpc = Rpc.make(WS_METHODS.vcsRejectCheckpointSelection, {
+  payload: VcsRejectCheckpointSelectionInput,
+  success: VcsRejectCheckpointSelectionResult,
+  error: Schema.Union([GitCommandError, VcsError, EnvironmentAuthorizationError]),
+});
+
 const WsReviewGetBranchCommitsRpc = Rpc.make(WS_METHODS.reviewGetBranchCommits, {
   payload: ReviewBranchCommitsInput,
   success: ReviewBranchCommitsResult,
@@ -2159,6 +2168,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsVcsListRefsRpc,
   WsVcsListCheckpointQuarantinesRpc,
   WsVcsRestoreCheckpointQuarantineEntryRpc,
+  WsVcsRejectCheckpointSelectionRpc,
   WsVcsCreateWorktreeRpc,
   WsVcsRemoveWorktreeRpc,
   WsVcsCreateRefRpc,
