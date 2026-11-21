@@ -1,23 +1,31 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = `c44f4502` (+ later)
+HEAD = `0c193ad0` (+ later)
 
 ## Verdict
 
-- **R0a:** complete (`FIRST_WORKING_BUILD_PASSED`)
-- **Z-30:** **DONE_UNREVIEWED** (J01/J06/J18/J21 PASSED)
-- **R0:** started — **Z-11 IN_PROGRESS** (route registry sketch + fail-closed tests)
+Autonomous run delivered **R0a FWB pass**, **Z-30 DONE_UNREVIEWED**, major R0b features, identity migrations, rebuilt installer, and **Z-11 IN_PROGRESS** with fail-closed turn gate.
 
 ## Installer
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
 SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`
 
-## Next
+## Z-11
 
-1. Z-11: wire authorizeRoute into session start; capability probes; settings UI
-2. Remaining R0b polish (Z-14 diff-render; FlipFuses deferred)
-3. R0 recovery / a11y as dependencies allow
+- Registry sketch + authorizeRoute tests (`c44f4502`)
+- Wired into `ProviderTurnStartService` before session open (`0c193ad0`)
+- Next: capability probe runner; founder-configured route registry; settings UI
+
+## Z-30
+
+J01/J06/J18/J21 **PASSED** on installed build. Evidence: `work/Z30_JOURNEY_HARNESS_2026-11-21.md`
+
+## Next eligible
+
+1. Z-11 probes + registry persistence
+2. Z-14 finish / R0 recovery / a11y
+3. Founder review of DONE_UNREVIEWED items (Z-22, Z-30, Z-31)
 
 No publish without founder approval.
