@@ -1,0 +1,10 @@
+{
+  "uuid": "snap-shot@zain.local",
+  "files": [
+    "metadata.json",
+    "extension.js",
+    "captureService.js",
+    "captureFeedback.js",
+    "feedbackGeometry.js"
+  ]
+}

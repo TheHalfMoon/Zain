@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-  "apps/desktop/src-tauri",
+  "legacy/tauri-desktop/src-tauri",
   "crates/contracts",
   "crates/core",
 ]

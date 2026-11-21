@@ -1,0 +1,10 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["ZainReviewDiffModule"],
+    "podspecPath": "ZainReviewDiffNative.podspec"
+  },
+  "android": {
+    "modules": ["expo.modules.zainreviewdiff.ZainReviewDiffModule"]
+  }
+}

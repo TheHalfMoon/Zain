@@ -1,0 +1,14 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "ARK85ZXQ4Z.io.github.thehalfmoon.zain",
+          "ARK85ZXQ4Z.io.github.thehalfmoon.zain.preview",
+          "ARK85ZXQ4Z.io.github.thehalfmoon.zain.dev"
+        ],
+        "components": [{ "/": "/threads/*" }]
+      }
+    ]
+  }
+}

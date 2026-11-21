@@ -1,0 +1,23 @@
+{
+  "name": "@thehalfmoon/source-control-definitions",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./registry": {
+      "types": "./src/registry.ts",
+      "import": "./src/registry.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@thehalfmoon/source-control-azure-devops": "workspace:*",
+    "@thehalfmoon/source-control-bitbucket": "workspace:*",
+    "@thehalfmoon/source-control-core": "workspace:*",
+    "@thehalfmoon/source-control-forgejo": "workspace:*",
+    "@thehalfmoon/source-control-gitcafe": "workspace:*",
+    "@thehalfmoon/source-control-github": "workspace:*",
+    "@thehalfmoon/source-control-gitlab": "workspace:*"
+  }
+}
