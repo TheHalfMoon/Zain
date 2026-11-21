@@ -39,4 +39,18 @@
       WinShell::SetLnkAUMI "$newStartMenuLink" "${APP_ID}"
     ${EndIf}
   !endif
+  ; zain:// deep links (Windows NSIS does not emit these from electron-builder protocols alone).
+  WriteRegStr SHELL_CONTEXT "Software\Classes\zain" "" "URL:Zain Protocol"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\zain" "URL Protocol" ""
+  WriteRegStr SHELL_CONTEXT "Software\Classes\zain\DefaultIcon" "" "$appExe,0"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\zain\shell\open\command" "" '"$appExe" "%1"'
+  WriteRegStr SHELL_CONTEXT "Software\Classes\zain-dev" "" "URL:Zain Dev Protocol"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\zain-dev" "URL Protocol" ""
+  WriteRegStr SHELL_CONTEXT "Software\Classes\zain-dev\DefaultIcon" "" "$appExe,0"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\zain-dev\shell\open\command" "" '"$appExe" "%1"'
+!macroend
+
+!macro customUnInstall
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\zain"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\zain-dev"
 !macroend
