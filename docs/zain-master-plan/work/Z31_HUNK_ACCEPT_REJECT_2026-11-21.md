@@ -67,6 +67,6 @@ vp test run src/components/diffs/checkpointSelectionActions.logic.test.ts
 
 ## Remaining gaps
 
-- `scripts/journeys/j06-review-diff.ts` remains a stub (Electron E2E against installed build).
+- J06 Electron journey is **partial** (`J06_PARTIAL_RESTORE_PASSED` at `D:\zain-build\journey-j06\run1`): launch + multi-file Diff + `CheckpointSelectionRestore` hunk/file byte asserts **PASS**; `CheckpointDiffFileActions` UI click **SKIP** because packaged showcase replay does not seed a turn-scoped checkpoint+disk pair. Full `J06_PASSED` still open.
 - No DiffPanel keyboard shortcuts (no prior shortcut pattern in the panel).
 - Accept is session-local leave-bytes UI only (not persisted like PR files-viewed).

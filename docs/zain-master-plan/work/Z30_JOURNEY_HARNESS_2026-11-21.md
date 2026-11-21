@@ -1,18 +1,19 @@
 # Z-30 — Journey harness scaffold (2026-11-21)
 
 BRANCH = `build/first-working`
-STATUS = **IN_PROGRESS** (structure + J01 wired; J06/J18/J21 stubbed)
+STATUS = **IN_PROGRESS** (J01 wired; J06 partial beyond stub; J18/J21 still stubbed)
 
 ## Delivered this increment
 
-| Item                                                          | Path                                                |
-| ------------------------------------------------------------- | --------------------------------------------------- |
-| Shared harness (launch, fixture DB, screenshots, result JSON) | `scripts/journeys/lib/`                             |
-| Silent NSIS `/S` helper + SmartScreen note                    | `scripts/journeys/lib/nsis-install.ts`              |
-| Replay provider seed (existing `dev-replay-agent.ts`)         | `scripts/journeys/lib/replay-provider.ts`           |
-| Network capture placeholder                                   | `scripts/journeys/lib/network-capture.ts`           |
-| J01 (FWB core steps)                                          | `scripts/journeys/j01-install-launch.ts`            |
-| J06 / J18 / J21 stubs                                         | `scripts/journeys/j06-*.ts`, `j18-*.ts`, `j21-*.ts` |
+| Item                                                          | Path                                                                                             |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Shared harness (launch, fixture DB, screenshots, result JSON) | `scripts/journeys/lib/`                                                                          |
+| Silent NSIS `/S` helper + SmartScreen note                    | `scripts/journeys/lib/nsis-install.ts`                                                           |
+| Replay provider seed (existing `dev-replay-agent.ts`)         | `scripts/journeys/lib/replay-provider.ts`                                                        |
+| Network capture placeholder                                   | `scripts/journeys/lib/network-capture.ts`                                                        |
+| J01 (FWB core steps)                                          | `scripts/journeys/j01-install-launch.ts`                                                         |
+| J06 review/diff (partial)                                     | `scripts/journeys/j06-review-diff.ts` + `lib/z31-fixture.ts` + `lib/checkpoint-restore-steps.ts` |
+| J18 / J21 stubs                                               | `scripts/journeys/j18-*.ts`, `j21-*.ts`                                                          |
 
 `scripts/smoke-fwb01.ts` remains the original FWB gate; J01 adapts its steps via `lib/fwb-steps.ts` instead of duplicating large blobs.
 
@@ -95,30 +96,47 @@ node --experimental-strip-types scripts/journeys/j01-install-launch.ts `
   --executable $exe --workspace $ws --artifacts-dir D:\zain-build\journey-j01\live1 --live
 ```
 
-Stubs (exit 0, write stub JSON only):
+J06 (GATE-J06 partial):
 
 ```powershell
-node --experimental-strip-types scripts/journeys/j06-review-diff.ts
+node --experimental-strip-types scripts/journeys/j06-review-diff.ts `
+  --executable $exe --artifacts-dir D:\zain-build\journey-j06\run1
+# optional: --replay (showcase turn probe; does not seed multi-file checkpoint UI)
+```
+
+Expect `J06_PARTIAL_RESTORE_PASSED` today: `launch/fixtureTurn/perHunkReject/perFileReject=PASS`,
+`checkpointActionsUi/uiFileReject/uiHunkReject=SKIP` (turn-scoped DiffPanel actions need a
+checkpointed agent turn; packaged showcase replay does not write that pair). Full `J06_PASSED`
+requires visible `CheckpointDiffFileActions` + UI Reject click.
+
+Remaining stubs (exit 0, write stub JSON only):
+
+```powershell
 node --experimental-strip-types scripts/journeys/j18-restore-checkpoint.ts
 node --experimental-strip-types scripts/journeys/j21-terminal.ts
 ```
 
 ## Verification (this increment)
 
-| Run          | Dir                                      | Status            |
-| ------------ | ---------------------------------------- | ----------------- |
-| smoke-verify | `D:\zain-build\journey-j01\smoke-verify` | `J01_CORE_PASSED` |
-| run1         | `D:\zain-build\journey-j01\run1`         | `J01_CORE_PASSED` |
-| run2         | `D:\zain-build\journey-j01\run2`         | `J01_CORE_PASSED` |
-| run3         | `D:\zain-build\journey-j01\run3`         | `J01_CORE_PASSED` |
+| Run          | Dir                                      | Status                       |
+| ------------ | ---------------------------------------- | ---------------------------- |
+| smoke-verify | `D:\zain-build\journey-j01\smoke-verify` | `J01_CORE_PASSED`            |
+| run1         | `D:\zain-build\journey-j01\run1`         | `J01_CORE_PASSED`            |
+| run2         | `D:\zain-build\journey-j01\run2`         | `J01_CORE_PASSED`            |
+| run3         | `D:\zain-build\journey-j01\run3`         | `J01_CORE_PASSED`            |
+| j06 run1     | `D:\zain-build\journey-j06\run1`         | `J06_PARTIAL_RESTORE_PASSED` |
 
 Core steps: `launch/terminal/worktree/diff=PASS`, `provider=SKIP`, document title `Zain (Beta)`. Three consecutive runs: **PASS**.
+
+J06 run1: Diff shows Z-31 multi-file fixture; hunk+file restore via `CheckpointSelectionRestore` **PASS**; turn-scoped Accept/Reject UI **SKIP** (documented limit).
 
 ## Still open for Z-30 DONE
 
 - [x] Three consecutive J01 core passes recorded under `D:\zain-build\journey-j01\`
 - [ ] Replay provider turn green on the **installed** build (ACP picker + showcase)
-- [ ] Implement J06 / J18 / J21 beyond stubs
+- [x] J06 beyond stub (partial — restore green; UI Reject click still blocked on missing turn checkpoint seed)
+- [ ] Implement J18 / J21 beyond stubs
 - [ ] Real network capture hook
 - [ ] Electron fuses check documented against the packaged app
 - [ ] One live-provider smoke recorded separately (can cite Q-05 FWB provider pass meanwhile)
+- [ ] J06 full `J06_PASSED` (turn-scoped CheckpointDiffFileActions + UI Reject)
