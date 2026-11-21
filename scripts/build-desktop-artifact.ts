@@ -1536,6 +1536,7 @@ const stageKeyringNativeBinaries = Effect.fn("stageKeyringNativeBinaries")(funct
 });
 
 // Stage pnpm-nested Clerk binaries beside index.js so the loader finds them and electron-builder unpacks them.
+// R0a LOCAL_ONLY strips Clerk from the desktop dependency graph; skip quietly when the package is absent.
 const stageClerkPasskeyNativeBinaries = Effect.fn("stageClerkPasskeyNativeBinaries")(function* (
   stageAppDir: string,
   platform: typeof BuildPlatform.Type,
@@ -1543,9 +1544,20 @@ const stageClerkPasskeyNativeBinaries = Effect.fn("stageClerkPasskeyNativeBinari
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const packageEntryPath = yield* fs.realPath(
-    path.join(stageAppDir, "node_modules", "@clerk", "electron-passkeys", "index.js"),
+  const packageEntryCandidate = path.join(
+    stageAppDir,
+    "node_modules",
+    "@clerk",
+    "electron-passkeys",
+    "index.js",
   );
+  if (!(yield* fs.exists(packageEntryCandidate))) {
+    yield* Effect.log(
+      "[desktop-artifact] Skipping Clerk passkey natives (package not in staged desktop graph).",
+    );
+    return;
+  }
+  const packageEntryPath = yield* fs.realPath(packageEntryCandidate);
   const packageDir = path.dirname(packageEntryPath);
   const packageRequire = NodeModule.createRequire(packageEntryPath);
 
