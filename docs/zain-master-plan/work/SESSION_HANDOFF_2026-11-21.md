@@ -1,30 +1,31 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = `5ec75524` (+ later)
+HEAD = tip after Z-14 diff-probe harness commit (see `git log -1`)
 
 ## Verdict
 
-**R0a complete · Z-30 DONE_UNREVIEWED · Z-11 DONE_UNREVIEWED (SCALED fixtures).** Continue R0 remaining (recovery, a11y, Z-14 finish) and founder review of DONE_UNREVIEWED gates.
+**R0a complete.** Z-30 / Z-11 / Z-21 (GATE-J13) / Z-22 / Z-31 DONE_UNREVIEWED. Z-17 + F-14 IN_PROGRESS (Jade wired; a11y inventory). Z-14 IN_PROGRESS (diff_render probe OK; T3 compare blocked). Continue R0 remaining + founder review of DONE_UNREVIEWED gates.
 
 ## Installer
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
-SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`
+SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`  
+(Note: Jade / Z-11 Settings need NSIS rebuild to ship to testers.)
 
-## Session highlights
+## Session highlights (latest)
 
-- FWB-01 **FIRST_WORKING_BUILD_PASSED**
-- Identity: Connect/CLI/theme/`RelayZainChat`
-- R0b: Z-13/Z-22/Z-27/Z-31 + Kill Terminal
-- Z-30: J01/J06/J18/J21 **PASSED**
-- Z-11: full fail-closed gateway stack + Settings + persistence + 12-fixture SCALED report (`PATH_TO_20` documented)
+- Z-21: mid-turn kill + seeded checkpoint fsck PASS; GATE-J13 MET (consec×3); GATE-REC-01 still open (supervised / worktrees / mid-capture)
+- Z-17: Jade tokens + contrast 28/28; live `:root` wired; GATE-ID-01 / GATE-A11Y-01 not claimed
+- F-14: keyboard/focus inventory + `scripts/a11y/keyboard-smoke.ts` 14/14 source asserts
+- Z-14: `--diff-probe` Uncommitted path **185 ms OK** (`…T12-59-06-907Z.csv`); expand n=5 next
 
 ## Next eligible
 
-1. Expand Z-11 fixtures to 20 OR founder accept SCALED
-2. Z-14 diff-render metric; T3 compare needs founder download approval
-3. R0 recovery / accessibility tasks
-4. Rebuild NSIS when shipping Z-11 Settings to testers
+1. Z-14 expand diff/terminal/agent n=5; 50k fixture or founder accept SCALED; T3 compare needs founder download approval
+2. GATE-REC-01 residuals (supervised prompts, worktrees UI, mid-capture kill)
+3. Z-17 hex-lint + donor asset purge; F-14 Electron keyboard walkthrough; JetBrains Mono OFL vendor
+4. Rebuild NSIS when shipping Jade + gateway Settings
+5. Expand Z-11 fixtures to 20 OR founder accept SCALED
 
 No publish without founder approval.

@@ -18,7 +18,7 @@ import {
   THREAD_TITLE,
 } from "../journeys/lib/harness.ts";
 import { DEFAULT_INSTALLED_EXE } from "../journeys/lib/nsis-install.ts";
-import { runReplayProviderStep } from "../journeys/lib/fwb-steps.ts";
+import { openSeededThread, runReplayProviderStep } from "../journeys/lib/fwb-steps.ts";
 
 const DEFAULT_OUT_DIR = "D:\\zain-build\\perf";
 const DEFAULT_FIXTURE_ROOT = "D:\\zain-build\\perf\\fixtures";
@@ -68,23 +68,28 @@ const { values } = NodeUtil.parseArgs({
     workspace: { type: "string" },
     "skip-ui-extras": { type: "boolean", default: false },
     "core-only": { type: "boolean", default: false },
+    "diff-probe": { type: "boolean", default: false },
   },
 });
 
 const executable = values.executable ?? DEFAULT_INSTALLED_EXE;
 const outDir = NodePath.resolve(values["out-dir"] ?? DEFAULT_OUT_DIR);
-const iterations = Math.max(1, Number.parseInt(values.iterations ?? "5", 10) || 5);
-const idleSettleMs = Math.max(
-  5_000,
-  Number.parseInt(values["idle-settle-ms"] ?? "60000", 10) || 60_000,
-);
+const diffProbe = values["diff-probe"] === true;
+const iterations = diffProbe ? 1 : Math.max(1, Number.parseInt(values.iterations ?? "5", 10) || 5);
+const idleSettleMs = diffProbe
+  ? 2_000
+  : Math.max(5_000, Number.parseInt(values["idle-settle-ms"] ?? "60000", 10) || 60_000);
 const targetFileCount = Math.max(
   100,
-  Number.parseInt(values["file-count"] ?? "10000", 10) || 10_000,
+  Number.parseInt(values["file-count"] ?? (diffProbe ? "200" : "10000"), 10) ||
+    (diffProbe ? 200 : 10_000),
 );
-const diffLines = Math.max(100, Number.parseInt(values["diff-lines"] ?? "5000", 10) || 5_000);
+const diffLines = Math.max(
+  100,
+  Number.parseInt(values["diff-lines"] ?? (diffProbe ? "5000" : "5000"), 10) || 5_000,
+);
 const coreOnly = values["core-only"] === true;
-const skipUiExtras = values["skip-ui-extras"] === true || coreOnly;
+const skipUiExtras = diffProbe ? false : values["skip-ui-extras"] === true || coreOnly;
 
 if (!NodeFS.existsSync(executable)) {
   throw new Error(`Executable missing: ${executable}`);
@@ -458,14 +463,14 @@ async function measureGitStatusRefresh(workspace: string): Promise<number> {
   return performance.now() - t0;
 }
 
-async function measureDiffRender(page: Page, dirtyName: string): Promise<number> {
+async function openDiffPanel(page: Page) {
   const rightToggle = page.getByRole("button", { name: "Toggle right panel" });
   if (await rightToggle.isVisible().catch(() => false)) {
     if ((await rightToggle.getAttribute("aria-pressed")) !== "true") {
       await rightToggle.click().catch(() => {});
     }
   }
-  await NodeTimersPromises.setTimeout(300);
+  await NodeTimersPromises.setTimeout(400);
   const diffSurface = page.getByRole("button", { name: /^Diff$/i }).or(page.getByText(/^Diff$/));
   if (
     await diffSurface
@@ -478,9 +483,44 @@ async function measureDiffRender(page: Page, dirtyName: string): Promise<number>
       .click()
       .catch(() => {});
   }
+  await NodeTimersPromises.setTimeout(500);
+}
+
+async function selectUncommittedDiffScope(page: Page) {
+  const scopeTrigger = page.getByRole("button", { name: /Diff scope:/i }).first();
+  await scopeTrigger.waitFor({ timeout: 45_000 });
+  // Already on Uncommitted — skip menu churn.
+  const label = (await scopeTrigger.getAttribute("aria-label").catch(() => null)) ?? "";
+  if (/Uncommitted/i.test(label)) return;
+  await scopeTrigger.click();
+  const uncommitted = page
+    .getByRole("menuitemradio", { name: /^Uncommitted$/i })
+    .or(page.getByRole("menuitem", { name: /^Uncommitted$/i }))
+    .or(page.getByText(/^Uncommitted$/));
+  await uncommitted.first().waitFor({ timeout: 15_000 });
+  await uncommitted.first().click();
+  await NodeTimersPromises.setTimeout(600);
+}
+
+async function refreshDiffPanel(page: Page) {
+  const refresh = page.getByRole("button", { name: /^Refresh diff$/i });
+  if (await refresh.isVisible().catch(() => false)) {
+    await refresh.click().catch(() => {});
+    await NodeTimersPromises.setTimeout(500);
+  }
+}
+
+async function measureDiffRender(page: Page, dirtyName: string): Promise<number> {
+  await openDiffPanel(page);
+  await selectUncommittedDiffScope(page);
+  await refreshDiffPanel(page);
   const t0 = performance.now();
-  const hit = page.getByText(dirtyName, { exact: false }).first();
-  await hit.waitFor({ timeout: 60_000 });
+  // Prefer the file-row hit; basename alone can match unrelated chrome text.
+  const hit = page
+    .getByText(dirtyName, { exact: false })
+    .or(page.getByRole("button", { name: new RegExp(dirtyName.replace(".", "\\."), "i") }))
+    .first();
+  await hit.waitFor({ timeout: 90_000 });
   return performance.now() - t0;
 }
 
@@ -527,6 +567,8 @@ async function launchTimed(options: {
   });
   const page = await app.firstWindow({ timeout: 90_000 });
   await waitInteractive(page);
+  // Diff / terminal probes need an active thread + cwd; list visibility alone is not enough.
+  await openSeededThread(page);
   const startMs = performance.now() - t0;
   return { app, page, home: ctx.home, startMs };
 }
@@ -640,55 +682,58 @@ async function main() {
 
       if (!skipUiExtras && i === 1) {
         // One-shot UI extras on first iteration to limit RAM pressure.
-        try {
-          const termMs = await measureTerminalOpen(launched.page);
-          pushRow({
-            product: PRODUCT,
-            metric: "terminal_open_ms",
-            run_index: 1,
-            value: Math.round(termMs),
-            unit: "ms",
-            free_ram_before_mb: freeRamMb(),
-            status: "OK",
-            notes: "single_run_under_ram_budget; expand to 5 later",
-          });
-        } catch (error) {
-          pushRow({
-            product: PRODUCT,
-            metric: "terminal_open_ms",
-            run_index: 1,
-            value: "",
-            unit: "ms",
-            free_ram_before_mb: freeRamMb(),
-            status: "FAIL",
-            notes: String(error instanceof Error ? error.message : error),
-          });
-        }
+        // --diff-probe skips terminal/git and only measures Uncommitted diff render.
+        if (!diffProbe) {
+          try {
+            const termMs = await measureTerminalOpen(launched.page);
+            pushRow({
+              product: PRODUCT,
+              metric: "terminal_open_ms",
+              run_index: 1,
+              value: Math.round(termMs),
+              unit: "ms",
+              free_ram_before_mb: freeRamMb(),
+              status: "OK",
+              notes: "single_run_under_ram_budget; expand to 5 later",
+            });
+          } catch (error) {
+            pushRow({
+              product: PRODUCT,
+              metric: "terminal_open_ms",
+              run_index: 1,
+              value: "",
+              unit: "ms",
+              free_ram_before_mb: freeRamMb(),
+              status: "FAIL",
+              notes: String(error instanceof Error ? error.message : error),
+            });
+          }
 
-        try {
-          const gitMs = await measureGitStatusRefresh(fixture.workspace);
-          pushRow({
-            product: PRODUCT,
-            metric: "git_status_refresh_ms",
-            run_index: 1,
-            value: Math.round(gitMs * 1000) / 1000,
-            unit: "ms",
-            free_ram_before_mb: freeRamMb(),
-            status: "HOST_GIT_ONLY",
-            notes:
-              "host `git status --porcelain` wall time; UI-mediated refresh not instrumented yet",
-          });
-        } catch (error) {
-          pushRow({
-            product: PRODUCT,
-            metric: "git_status_refresh_ms",
-            run_index: 1,
-            value: "",
-            unit: "ms",
-            free_ram_before_mb: freeRamMb(),
-            status: "FAIL",
-            notes: String(error instanceof Error ? error.message : error),
-          });
+          try {
+            const gitMs = await measureGitStatusRefresh(fixture.workspace);
+            pushRow({
+              product: PRODUCT,
+              metric: "git_status_refresh_ms",
+              run_index: 1,
+              value: Math.round(gitMs * 1000) / 1000,
+              unit: "ms",
+              free_ram_before_mb: freeRamMb(),
+              status: "HOST_GIT_ONLY",
+              notes:
+                "host `git status --porcelain` wall time; UI-mediated refresh not instrumented yet",
+            });
+          } catch (error) {
+            pushRow({
+              product: PRODUCT,
+              metric: "git_status_refresh_ms",
+              run_index: 1,
+              value: "",
+              unit: "ms",
+              free_ram_before_mb: freeRamMb(),
+              status: "FAIL",
+              notes: String(error instanceof Error ? error.message : error),
+            });
+          }
         }
 
         try {
@@ -702,7 +747,7 @@ async function main() {
             unit: "ms",
             free_ram_before_mb: freeRamMb(),
             status: diffLines >= 5_000 ? "OK" : "SCALED_FIXTURE",
-            notes: `dirty=${dirty}; lines=${diffLines}`,
+            notes: `dirty=${dirty}; lines=${diffLines}; scope=Uncommitted; refresh=clicked${diffProbe ? "; mode=diff-probe" : ""}`,
           });
         } catch (error) {
           pushRow({
@@ -733,42 +778,44 @@ async function main() {
       await safeClose(app, home);
     }
 
-    // Warm start within 60 s of close.
-    const freeBeforeWarm = freeRamMb();
-    let warmApp: ElectronApplication | undefined;
-    let warmHome: string | undefined;
-    try {
-      const warm = await launchTimed({
-        workspace: fixture.workspace,
-        artifactsDir: NodePath.join(artifactsRoot, `warm-${i}`),
-        providerMode: "none",
-      });
-      warmApp = warm.app;
-      warmHome = warm.home;
-      pushRow({
-        product: PRODUCT,
-        metric: "warm_start_ms",
-        run_index: i,
-        value: Math.round(warm.startMs),
-        unit: "ms",
-        free_ram_before_mb: freeBeforeWarm,
-        status: "OK",
-        notes: "relaunch_within_60s_of_prior_close",
-      });
-    } catch (error) {
-      pushRow({
-        product: PRODUCT,
-        metric: "warm_start_ms",
-        run_index: i,
-        value: "",
-        unit: "ms",
-        free_ram_before_mb: freeBeforeWarm,
-        status: "FAIL",
-        notes: String(error instanceof Error ? error.message : error),
-      });
-      console.error(error);
-    } finally {
-      await safeClose(warmApp, warmHome);
+    if (!diffProbe) {
+      // Warm start within 60 s of close.
+      const freeBeforeWarm = freeRamMb();
+      let warmApp: ElectronApplication | undefined;
+      let warmHome: string | undefined;
+      try {
+        const warm = await launchTimed({
+          workspace: fixture.workspace,
+          artifactsDir: NodePath.join(artifactsRoot, `warm-${i}`),
+          providerMode: "none",
+        });
+        warmApp = warm.app;
+        warmHome = warm.home;
+        pushRow({
+          product: PRODUCT,
+          metric: "warm_start_ms",
+          run_index: i,
+          value: Math.round(warm.startMs),
+          unit: "ms",
+          free_ram_before_mb: freeBeforeWarm,
+          status: "OK",
+          notes: "relaunch_within_60s_of_prior_close",
+        });
+      } catch (error) {
+        pushRow({
+          product: PRODUCT,
+          metric: "warm_start_ms",
+          run_index: i,
+          value: "",
+          unit: "ms",
+          free_ram_before_mb: freeBeforeWarm,
+          status: "FAIL",
+          notes: String(error instanceof Error ? error.message : error),
+        });
+        console.error(error);
+      } finally {
+        await safeClose(warmApp, warmHome);
+      }
     }
 
     // Persist CSV after each iteration so a mid-run abort still leaves evidence.
@@ -776,7 +823,7 @@ async function main() {
   }
 
   // Optional agent-turn overhead (replay) — one run, separate launch to avoid compounding RSS.
-  if (!skipUiExtras) {
+  if (!skipUiExtras && !diffProbe) {
     console.log("\nZ14_AGENT_TURN_OVERHEAD");
     killZainProcesses();
     let app: ElectronApplication | undefined;

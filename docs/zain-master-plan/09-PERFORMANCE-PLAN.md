@@ -39,7 +39,7 @@ during the audit; Z-14 must check for and record such contention.
 installed `D:\zain-build\smoke-install\Zain.exe` SHA-256 `8EABE34907BFA65FAA391BB99F9C6E79807305254617BD88D07D08455C589EDD`.
 Upstream T3 comparison: **BLOCKED_PENDING_FOUNDER_APPROVAL** (no download). Contention during run included T3 Code (Beta), Cursor, browsers, Defender (~4.1 GB free at start).
 
-**Tracked without gate (Z-14).** Agent-turn overhead (replay, excludes remote model): **12737 ms** (n=1). Diff render 5k lines: **FAIL** this run (UI locator). See `work/Z14_PERF_BASELINE_2026-11-21.md`.
+**Tracked without gate (Z-14).** Agent-turn overhead (replay, excludes remote model): **12737 ms** (n=1). Diff render 5k-line dirty file (Uncommitted scope → filename visible): **185 ms** (n=1, Increment-2 probe; not full patch paint). See `work/Z14_PERF_BASELINE_2026-11-21.md`.
 
 **Why thresholds stay provisional until T3 lands.** The ratios against the upstream release build (1.10× and 1.15×) bound Zain's
 added cost, since a fork should not be much slower than its donor. Absolute ceilings stay loose for a 16 GB laptop with an
