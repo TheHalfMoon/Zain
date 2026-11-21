@@ -1,25 +1,31 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = see `git log -1`
+HEAD = `16a40a39`
 
-## Completed
+## Ledger
 
-- Q-03…Q-06 path through first Windows NSIS + Clerk launch fix
-- FWB core (install/launch/terminal/worktree/diff) PASS on installed build
-- Zain wordmark rebuilt into installer (SHA256 `F5087920…`); sidebar shows **Zain**
-- Z-27 quarantine before checkpoint clean (unit tests PASS)
-- Home identity: worktree `.zain`, default `~/.zain-ide`
-- Z-13: `externalLauncher` suite 12 passed (installed journey still open)
+| ID        | Status                   | Evidence                                      |
+| --------- | ------------------------ | --------------------------------------------- |
+| Q-03      | DONE                     | egress overlay                                |
+| Q-04      | DONE                     | `Zain-0.1.6-x64.exe`                          |
+| Q-05/Q-06 | PARTIAL                  | core FWB PASS; provider quota-blocked         |
+| Z-27      | PARTIAL                  | quarantine + list/restore APIs; UI/WS pending |
+| Z-13      | PARTIAL                  | unit suite PASS; installed journey pending    |
+| Brand     | DONE in tree + installer | sidebar shows Zain                            |
 
-## Blocked
+## Installer
 
-- Live Codex/Astra provider turn: usage limit until ~09:34 local
-- FWB-01 not `FIRST_WORKING_BUILD_PASSED` yet
+- Path: `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`
+- SHA256: `F5087920554E3A00314F437A1DFF29FB14D594814300B22CE211B6DF4EBC4F19`
+- Smoke: `D:\zain-build\smoke-install\Zain.exe`
+
+## FWB-01
+
+`FEASIBILITY_COMPLETE_WITH_FAILURES` — provider usage limit until ~09:34. Re-run `scripts/smoke-fwb01.ts` without `--skip-provider` after reset.
 
 ## Next
 
-1. After quota: `smoke-fwb01.ts` without `--skip-provider`
-2. Z-27 UI restore-from-quarantine
-3. Z-13 installed-build journey + Z-30 harness
-4. More `t3-*` residue (git config keys, Connect strings if surfaced)
+1. Provider turn after quota → claim `FIRST_WORKING_BUILD_PASSED` if green
+2. Wire quarantine list/restore to WS/UI
+3. Z-13 installed journey; Z-30 harness; more `t3-*` residue
