@@ -1,11 +1,11 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = (see tip after J06 commit)
+HEAD = `bef255da` (+ later)
 
 ## Verdict
 
-**R0a done.** **R0b advancing strongly** — rebuilt installer; Z-30 J01 **`J01_PASSED`**; J06 now **`J06_PASSED`** with installed-build Multi-file writes replay + DiffPanel UI Reject.
+**R0a done.** **R0b journey core largely green:** J01_PASSED (replay), **J06_PASSED** (UI Reject), J18/J21 partial.
 
 ## Installer
 
@@ -14,21 +14,20 @@ SHA256 `AAEE2AD2A7839CD92E5ECA4A607365F5B48252E4C5864C21EC4EA5F144A5DCE1`
 
 ## Z-30
 
-| Item                   | State                                                                    |
-| ---------------------- | ------------------------------------------------------------------------ |
-| J01 core ×3            | J01_CORE_PASSED                                                          |
-| J01 + replay installed | **`J01_PASSED`** (`journey-j01/replay2`)                                 |
-| J06 + replay installed | **`J06_PASSED`** (`journey-j06/replay1` — Multi-file writes + UI Reject) |
-| Network capture        | `--capture-network` JSONL (327 rows sample)                              |
-| Electron fuses         | Documented unflipped (RunAsNode / inspect conflict)                      |
-| J18 / J21              | Partial (quarantine/shells green; UI list / killHung gaps)               |
-| Live provider          | FWB `FIRST_WORKING_BUILD_PASSED`                                         |
+| Journey         | Status                                                      |
+| --------------- | ----------------------------------------------------------- |
+| J01             | **J01_PASSED** (installed Showcase replay) + ×3 core consec |
+| J06             | **J06_PASSED** (`journey-j06/replay1`, `bef255da`)          |
+| J18             | J18_PARTIAL (API green; Settings list SKIP)                 |
+| J21             | J21_PARTIAL (shells PASS; killHung SKIP)                    |
+| Network capture | done (`--capture-network`)                                  |
+| FlipFuses       | documented unflipped                                        |
 
 ## Next
 
-1. J18 Settings quarantine list alignment with active cwd
+1. J18 Settings quarantine list (active cwd / stamp surfacing)
 2. J21 killHung control
-3. FlipFuses only after RunAsNode retirement
-4. R0 Z-11+ when R0b gates close
+3. Mark Z-30 closer to DONE_UNREVIEWED once J18/J21 full or accepted SKIP with founder note
+4. R0 Z-11+
 
 No publish without founder approval.
