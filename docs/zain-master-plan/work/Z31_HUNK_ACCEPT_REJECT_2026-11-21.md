@@ -2,7 +2,7 @@
 
 ## Verdict
 
-**Implemented** (backend + DiffPanel UI). T3/Zain had DiffPanel + PR viewed-state and full checkpoint restore, but **no** per-hunk / per-file accept-reject restore path. Z-31 adds worktree-safe reject from a pre-turn checkpoint, plus DiffPanel Accept/Reject controls.
+**Implemented** (backend + DiffPanel UI). Commits: `773e5240` (restore API), `3b76d8c0` (DiffPanel UI). T3/Zain had DiffPanel + PR viewed-state and full checkpoint restore, but **no** per-hunk / per-file accept-reject restore path. Z-31 adds worktree-safe reject from a pre-turn checkpoint, plus DiffPanel Accept/Reject controls.
 
 Accept on disk is a **no-op** (leave current bytes; UI records viewed/leave-bytes state only). Reject restores from the **pre-turn** checkpoint (`fromTurnCount` / `.../ordinal/N-1`).
 

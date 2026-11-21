@@ -1,7 +1,7 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = (pending Z-31 DiffPanel UI commit)
+HEAD = `3b76d8c0` (Z-31 DiffPanel Accept/Reject UI)
 
 ## Implementation ledger
 
@@ -22,7 +22,7 @@ HEAD = (pending Z-31 DiffPanel UI commit)
 
 ## Session commits (newest first)
 
-- (pending) — Z-31 DiffPanel Accept/Reject UI + client `rejectCheckpointSelection`
+- `3b76d8c0` — Z-31 DiffPanel Accept/Reject UI + client `rejectCheckpointSelection`
 - `773e5240` — Z-31 `vcs.rejectCheckpointSelection` + hunk/file restore tests
 - `af3e2055` — Z-13 external-editor journey + fake `code.exe` argv recorder
 - `e304810e` — Z-30 journey harness scaffold (J01 + stubs)
