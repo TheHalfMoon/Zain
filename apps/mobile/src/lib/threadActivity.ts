@@ -35,7 +35,7 @@ import {
   resolveT3McpToolPresentation,
   type T3McpToolLogo,
   type T3McpToolPresentation,
-} from "@thehalfmoon/shared/t3McpToolPresentation";
+} from "@thehalfmoon/shared/zainMcpToolPresentation";
 import type {
   ChatAttachment,
   MessageId,
@@ -52,7 +52,12 @@ import type {
   ScheduledTaskId,
   TurnItemId,
 } from "@thehalfmoon/contracts";
-import { idleCompactionOf, isCompactionCommandMessage, RunId, ThreadId } from "@thehalfmoon/contracts";
+import {
+  idleCompactionOf,
+  isCompactionCommandMessage,
+  RunId,
+  ThreadId,
+} from "@thehalfmoon/contracts";
 import {
   classifyToolActivity,
   collectToolFilePaths,

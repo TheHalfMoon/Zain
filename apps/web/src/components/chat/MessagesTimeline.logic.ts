@@ -62,9 +62,12 @@ import {
   type TurnItemId,
 } from "@thehalfmoon/contracts";
 import type { ThreadRunSummary } from "@thehalfmoon/client-runtime/state/shell";
-import { resolveT3McpToolDefinition } from "@thehalfmoon/shared/t3McpToolPresentation";
+import { resolveT3McpToolDefinition } from "@thehalfmoon/shared/zainMcpToolPresentation";
 import { compactDynamicToolOutput } from "@thehalfmoon/shared/toolOutput";
-import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@thehalfmoon/shared/htmlRender";
+import {
+  htmlRenderReferencesEqual,
+  type HtmlRenderReference,
+} from "@thehalfmoon/shared/htmlRender";
 import { mcpAppReferencesEqual, type McpAppReference } from "@thehalfmoon/shared/mcpApp";
 import { dynamicToolTitle } from "@thehalfmoon/shared/toolActivity";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";

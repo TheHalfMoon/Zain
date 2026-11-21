@@ -135,10 +135,6 @@
       "types": "./src/voice-input/index.ts",
       "default": "./src/voice-input/index.ts"
     },
-    "./t3ToolSummary": {
-      "types": "./src/t3ToolSummary.ts",
-      "default": "./src/t3ToolSummary.ts"
-    },
     "./relay": {
       "types": "./src/relay/index.ts",
       "default": "./src/relay/index.ts"
@@ -518,6 +514,11 @@
     "./provider-clients": {
       "types": "./src/providerClients.ts",
       "default": "./src/providerClients.ts"
+    },
+    "./zainToolSummary": {
+      "types": "./src/ZainToolSummary.ts",
+      "default": "./src/ZainToolSummary.ts",
+      "import": "./src/ZainToolSummary.ts"
     }
   },
   "scripts": {
