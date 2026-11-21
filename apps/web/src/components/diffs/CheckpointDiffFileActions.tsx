@@ -95,8 +95,15 @@ export function CheckpointDiffFileActions({
       {hunkLabels.length > 0 ? (
         <DropdownMenu>
           <DropdownMenuTrigger
-            render={<Button type="button" size="icon-micro" variant="ghost" />}
-            aria-label={`Hunk actions for ${relativePath}`}
+            render={
+              <Button
+                type="button"
+                size="icon-micro"
+                variant="ghost"
+                aria-label={`Hunk actions for ${relativePath}`}
+                aria-haspopup="menu"
+              />
+            }
             disabled={disabled}
             title="Hunk accept / reject"
           >

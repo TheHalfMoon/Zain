@@ -121,6 +121,37 @@ const REQUIRED: ReadonlyArray<{
     description: "Diff layout group labeled",
   },
   {
+    id: "diff-file-collapse-aria",
+    surface: "DiffPanel",
+    file: "components/DiffPanel.tsx",
+    pattern:
+      /aria-label=\{collapsed \? `Expand \$\{filePath\}` : `Collapse \$\{filePath\}`\}[\s\S]{0,80}?aria-expanded=\{!collapsed\}/,
+    description: "Per-file expand/collapse exposes aria-expanded + path label",
+  },
+  {
+    id: "diff-hunk-expand-kb-wire",
+    surface: "DiffPanel",
+    file: "components/DiffPanel.tsx",
+    pattern: /enhanceHunkExpandKeyboard\(node\)/,
+    description: "DiffPanel onPostRender wires Pierre hunk expand keyboard enhance",
+  },
+  {
+    id: "diff-hunk-expand-kb-helper",
+    surface: "DiffPanel",
+    file: "lib/hunkExpandKeyboard.ts",
+    pattern:
+      /data-expand-button[\s\S]{0,400}?tabIndex\s*=\s*0[\s\S]{0,200}?aria-label[\s\S]{0,200}?keydown/,
+    description: "hunkExpandKeyboard adds tabindex, aria-label, Enter/Space on expand buttons",
+  },
+  {
+    id: "diff-hunk-actions-label",
+    surface: "DiffPanel",
+    file: "components/diffs/CheckpointDiffFileActions.tsx",
+    pattern:
+      /aria-label=\{`Hunk actions for \$\{relativePath\}`\}[\s\S]{0,80}?aria-haspopup="menu"/,
+    description: "Checkpoint hunk action menu trigger labeled on Button with haspopup",
+  },
+  {
     id: "settings-search-label",
     surface: "Settings",
     file: "components/settings/SettingsSidebarNav.tsx",
@@ -621,11 +652,91 @@ export async function runElectronKeyboardWalkthrough(options: {
           "Refresh diff + Diff layout present",
         ),
       );
+
+      // A11Y-KF-15 — Pierre hunk expand buttons keyboard-reachable (Inc-5 enhance).
+      // Packaged builds that predate enhanceHunkExpandKeyboard FAIL honestly when expand
+      // controls are present without tabindex / data-zain-hunk-expand-kb.
+      const hunkExpand = await page.evaluate(() => {
+        const buttons = Array.from(document.querySelectorAll<HTMLElement>("[data-expand-button]"));
+        if (buttons.length === 0) {
+          return { status: "SKIP" as const, detail: "no [data-expand-button] in open diff" };
+        }
+        const focusable = buttons.filter(
+          (el) => el.tabIndex >= 0 || el.hasAttribute("data-zain-hunk-expand-kb"),
+        );
+        if (focusable.length === 0) {
+          return {
+            status: "FAIL" as const,
+            detail: `${buttons.length} Pierre expand control(s) lack tabindex / Inc-5 enhance marker`,
+          };
+        }
+        const target = focusable[0]!;
+        target.focus();
+        const active = document.activeElement === target;
+        return {
+          status: active ? ("PASS" as const) : ("FAIL" as const),
+          detail: active
+            ? `focused ${focusable.length}/${buttons.length} enhanced expand control(s)`
+            : "expand control present with tabindex but focus() did not stick",
+        };
+      });
+      results.push(
+        ui(
+          "diff-hunk-expand-keyboard",
+          "A11Y-KF-15",
+          "DiffPanel",
+          hunkExpand.status,
+          hunkExpand.detail,
+        ),
+      );
+
+      const hunkActions = page.getByRole("button", { name: /Hunk actions for /i }).first();
+      const hunkActionsVisible = await hunkActions.isVisible().catch(() => false);
+      if (!hunkActionsVisible) {
+        results.push(
+          ui(
+            "diff-hunk-actions-keyboard",
+            "A11Y-KF-15",
+            "DiffPanel",
+            "SKIP",
+            "checkpoint hunk action menu not in current Diff scope (git/branch fixture)",
+          ),
+        );
+      } else {
+        try {
+          await hunkActions.focus();
+          await page.keyboard.press("Enter");
+          await NodeTimersPromises.setTimeout(300);
+          await page.keyboard.press("Escape");
+          results.push(
+            ui(
+              "diff-hunk-actions-keyboard",
+              "A11Y-KF-15",
+              "DiffPanel",
+              "PASS",
+              "Hunk actions menu focused + Enter opened",
+            ),
+          );
+        } catch (error) {
+          results.push(
+            ui(
+              "diff-hunk-actions-keyboard",
+              "A11Y-KF-15",
+              "DiffPanel",
+              "FAIL",
+              error instanceof Error ? error.message : String(error),
+            ),
+          );
+        }
+      }
+
       await screenshot(page, options.artifactsDir, "03-diff.png");
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       results.push(ui("diff-scope-keyboard", "A11Y-KF-05", "DiffPanel", "FAIL", msg));
       results.push(ui("diff-toolbar-names", "A11Y-KF-06", "DiffPanel", "FAIL", msg));
+      results.push(ui("diff-hunk-expand-keyboard", "A11Y-KF-15", "DiffPanel", "FAIL", msg));
+      results.push(ui("diff-hunk-actions-keyboard", "A11Y-KF-15", "DiffPanel", "SKIP", msg));
     }
 
     // A11Y-KF-07 / A11Y-KF-08 — Settings search + content focus

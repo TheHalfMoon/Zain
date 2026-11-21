@@ -129,6 +129,12 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
   color: color-mix(in srgb, var(--code-foreground) 50%, var(--code-background)) !important;
 }
 
+/* Pierre expand controls are role=button without native focus styles; ring after keyboard enhance. */
+[data-expand-button]:focus-visible {
+  outline: 2px solid var(--ring) !important;
+  outline-offset: 1px !important;
+}
+
 :is([data-separator="line-info"], [data-separator="line-info-basic"])[data-expand-index]
   :is([data-separator-content], [data-expand-button]):hover {
   color: var(--code-foreground) !important;
