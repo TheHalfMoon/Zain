@@ -1,33 +1,30 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = tip after icon NSIS evidence (see `git log -1`)
+HEAD = `3300c345` (+ later)
 
 ## Verdict
 
-**R0a complete.** Recovery gates MET. Z-13/14/21/24/30/11/22/31 DONE_UNREVIEWED. F-14 Electron keyboard 12/12 on packaged build. Z-17 icons promoted + NSIS rebuilt. Z-09 **BLOCKED_PENDING_FOUNDER_ADMIN**. JetBrains Mono OFL **BLOCKED** founder fetch. GATE-A11Y-01 / GATE-ID-01 still NOT_MET.
+**R0a complete.** GATE-J13 + GATE-REC-01 MET. Z-13/14/21/24/30/11/22/31 DONE_UNREVIEWED. F-14 keyboard Electron 12/12 + hunk expand keyboard mapped (needs NSIS to ship). Z-17 Jade theme + icons in current NSIS; Mono OFL + Z-09 admin still founder-blocked. Identity gate PASS after residue sweep. GATE-A11Y-01 / GATE-ID-01 NOT_MET.
 
-## Installer (current)
+## Installer (current private)
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
 SHA256 `3E2C0A4FC6DF10F94A6929D783B6D30D7904ECD1D090737106797EC8D62B0213`  
-Evidence: `work/ICON_NSIS_REBUILD_2026-11-21.md`
+Includes Jade theme + Z icons; **does not yet** include F-14 hunk keyboard (`aef93e4e`) — rebuild when shipping that.
 
-## Founder actions (blocking)
+## Founder blockers
 
-1. Elevate → create `ZainSmoke` local account per `work/Z09_ISOLATED_ACCOUNT_2026-11-21.md`
-2. Approve JetBrains Mono OFL fetch for Z-17 typography
-3. Approve upstream T3 pin download for Z-14 compare
+1. Z-09: elevate → create `ZainSmoke` (`work/Z09_ISOLATED_ACCOUNT_2026-11-21.md`)
+2. JetBrains Mono OFL fetch approval
+3. Upstream T3 pin download for Z-14 compare
 4. Review DONE_UNREVIEWED stack
 
-## DEC-17 residue (this slice)
+## Next agent-eligible
 
-Focused product-surface sweep landed — evidence `work/DEC17_IDENTITY_RESIDUE_SWEEP_2026-11-21.md`. Identity gate **PASS**. Remaining: orchestration/`T3_CODE_*`/`t3_code_*` wire+fixtures, `font-t3-*` classnames (GATE-ID-01). No NSIS rebuild.
-
-## Next agent-eligible (no founder)
-
-1. Z-17 hex-exception burn-down / identity gate CI tighten
-2. Orchestration `T3_CODE_*` / `t3_code_*` wire rename tranche
-3. R1 C-* inventory once R0 deps allow
+1. NSIS rebuild to ship DiffPanel hunk keyboard
+2. Rename `font-t3-*` → Zain classnames (GATE-ID)
+3. F-14 close remaining KF checklist with Z-17 contrast → GATE-A11Y-01
+4. R1 C-* inventory when R0 deps allow
 
 No publish without founder approval.
