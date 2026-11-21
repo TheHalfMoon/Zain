@@ -1,0 +1,268 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off
+// FWB smoke steps adapted for journeys — prefer this over duplicating smoke-fwb01.ts.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
+import type { Page } from "playwright-core";
+
+import { DEV_REPLAY_DISPLAY_NAME, DEV_REPLAY_DEFAULT_MODEL } from "./replay-provider.ts";
+import { PROVIDER_TIMEOUT_MS, STEP_TIMEOUT_MS, THREAD_MESSAGE, THREAD_TITLE } from "./harness.ts";
+
+export function ensureWorkspaceDirty(
+  workspaceRoot: string,
+  fileName = "journey-smoke-dirty.txt",
+): string {
+  const dirtyFile = NodePath.join(workspaceRoot, fileName);
+  NodeFS.writeFileSync(dirtyFile, `journey-smoke ${new Date().toISOString()}\n`, "utf8");
+  return dirtyFile;
+}
+
+export function createWorktree(workspaceRoot: string, name = "j01-smoke"): string {
+  const worktreeRoot = NodePath.join(workspaceRoot, ".zain", "worktrees", name);
+  NodeFS.mkdirSync(NodePath.dirname(worktreeRoot), { recursive: true });
+  try {
+    NodeChildProcess.execFileSync("git", ["worktree", "remove", "--force", worktreeRoot], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+    });
+  } catch {
+    // no prior worktree
+  }
+  const branch = `zain/${name}`;
+  try {
+    NodeChildProcess.execFileSync("git", ["branch", "-D", branch], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+    });
+  } catch {
+    // no prior branch
+  }
+  NodeChildProcess.execFileSync("git", ["worktree", "add", "-b", branch, worktreeRoot], {
+    cwd: workspaceRoot,
+    stdio: "pipe",
+  });
+  return worktreeRoot;
+}
+
+export function removeWorktree(workspaceRoot: string, worktreePath: string | undefined) {
+  if (!worktreePath || !NodeFS.existsSync(workspaceRoot)) return;
+  try {
+    NodeChildProcess.execFileSync("git", ["worktree", "remove", "--force", worktreePath], {
+      cwd: workspaceRoot,
+      stdio: "ignore",
+    });
+  } catch {
+    // best-effort cleanup
+  }
+}
+
+export async function openSeededThread(page: Page) {
+  const thread = page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
+  await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
+  await thread.click();
+  await page.getByText(THREAD_MESSAGE).waitFor({ timeout: STEP_TIMEOUT_MS });
+  const title = await page.title();
+  console.log(`JOURNEY_DOCUMENT_TITLE=${title}`);
+  if (/t3\s*code/i.test(title)) {
+    throw new Error(`Donor product title still present: ${title}`);
+  }
+}
+
+async function focusChatComposer(page: Page) {
+  const toggle = page.getByRole("button", { name: "Toggle terminal drawer" });
+  if ((await toggle.getAttribute("aria-pressed").catch(() => null)) === "true") {
+    await toggle.click();
+    await NodeTimersPromises.setTimeout(400);
+  }
+  const composer = page
+    .locator(
+      '[data-composer-prompt-surface="true"] [contenteditable="true"], .ProseMirror[contenteditable="true"], [aria-placeholder*="Ask anything"]',
+    )
+    .first();
+  await composer.click({ timeout: STEP_TIMEOUT_MS });
+  return composer;
+}
+
+export async function runTerminalStep(page: Page, workspaceRoot: string) {
+  const marker = `ZAIN_JOURNEY_TERMINAL_${Date.now()}`;
+  const outFile = NodePath.join(workspaceRoot, "journey-terminal-out.txt");
+  NodeFS.rmSync(outFile, { force: true });
+
+  const toggle = page.getByRole("button", { name: "Toggle terminal drawer" });
+  await toggle.waitFor({ timeout: STEP_TIMEOUT_MS });
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
+    await toggle.click();
+  }
+  await NodeTimersPromises.setTimeout(800);
+
+  const canvas = page.locator("[data-terminal-owner] canvas").first();
+  await canvas.waitFor({ timeout: STEP_TIMEOUT_MS });
+  await canvas.click({ timeout: 10_000 });
+  const terminalInput = page.getByLabel("Terminal input");
+  await terminalInput.focus({ timeout: 5_000 }).catch(() => {});
+
+  const psCommand = `Set-Content -Path .\\journey-terminal-out.txt -Value '${marker}'`;
+  await page.keyboard.type(psCommand);
+  await page.keyboard.press("Enter");
+
+  const deadline = Date.now() + STEP_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (NodeFS.existsSync(outFile)) {
+      const body = NodeFS.readFileSync(outFile, "utf8");
+      if (body.includes(marker)) return;
+    }
+    await NodeTimersPromises.setTimeout(500);
+  }
+  throw new Error(`Terminal command did not write ${outFile}`);
+}
+
+export async function runDiffStep(page: Page, workspaceRoot: string, dirtyRel: string) {
+  const dirtyName = NodePath.basename(dirtyRel);
+  const status = NodeChildProcess.execFileSync("git", ["status", "--porcelain", "--", dirtyName], {
+    cwd: workspaceRoot,
+    encoding: "utf8",
+  });
+  if (!status.includes(dirtyName)) {
+    throw new Error(`Dirty file not visible to git: ${dirtyName}`);
+  }
+
+  const rightToggle = page.getByRole("button", { name: "Toggle right panel" });
+  if (await rightToggle.isVisible().catch(() => false)) {
+    if ((await rightToggle.getAttribute("aria-pressed")) !== "true") {
+      await rightToggle.click().catch(() => {});
+    }
+  }
+  await NodeTimersPromises.setTimeout(400);
+  const diffSurface = page.getByRole("button", { name: /^Diff$/i }).or(page.getByText(/^Diff$/));
+  if (
+    await diffSurface
+      .first()
+      .isVisible()
+      .catch(() => false)
+  ) {
+    await diffSurface
+      .first()
+      .click()
+      .catch(() => {});
+  }
+  await NodeTimersPromises.setTimeout(500);
+  const hit = page.getByText(dirtyName, { exact: false }).first();
+  await hit.waitFor({ timeout: 20_000 });
+}
+
+async function closeModelPicker(page: Page) {
+  const pickerPanel = page
+    .locator('[role="listbox"], [data-chat-provider-model-menu], [cmdk-root]')
+    .first();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!(await pickerPanel.isVisible().catch(() => false))) return;
+    await page.keyboard.press("Escape");
+    await NodeTimersPromises.setTimeout(250);
+  }
+  await focusChatComposer(page);
+  await NodeTimersPromises.setTimeout(200);
+}
+
+async function selectProviderOption(page: Page, label: RegExp | string) {
+  const modelPicker = page.locator("[data-chat-provider-model-picker]").first();
+  if (!(await modelPicker.isVisible().catch(() => false))) return false;
+  await modelPicker.click();
+  await NodeTimersPromises.setTimeout(500);
+  const option = page.getByText(label).or(page.getByRole("option", { name: label }));
+  if (
+    await option
+      .first()
+      .isVisible()
+      .catch(() => false)
+  ) {
+    await option.first().click();
+    await NodeTimersPromises.setTimeout(400);
+    await closeModelPicker(page);
+    return true;
+  }
+  await closeModelPicker(page);
+  return false;
+}
+
+/** Live Codex turn — same contract as smoke-fwb01 provider step. */
+export async function runLiveProviderStep(page: Page) {
+  await focusChatComposer(page);
+  await selectProviderOption(page, /^Codex$/i);
+
+  if (
+    await page
+      .getByText(/Usage limit reached/i)
+      .first()
+      .isVisible()
+      .catch(() => false)
+  ) {
+    throw new Error("Provider usage limit reached before turn");
+  }
+
+  const token = `ZAIN_JOURNEY_PROVIDER_${Date.now()}`;
+  const prompt = `Reply with exactly this token and nothing else: ${token}`;
+  await focusChatComposer(page);
+  await page.keyboard.type(prompt, { delay: 5 });
+
+  const send = page.getByRole("button", { name: /send|submit/i }).first();
+  const sendEnabled = await send
+    .waitFor({ state: "visible", timeout: 5_000 })
+    .then(() => send.isEnabled())
+    .catch(() => false);
+  if (sendEnabled) {
+    await send.click();
+  } else {
+    await page.keyboard.press("Control+Enter");
+  }
+
+  const assistantHit = page
+    .locator('[data-message-role="assistant"]')
+    .filter({ hasText: token })
+    .first();
+  try {
+    await assistantHit.waitFor({ timeout: PROVIDER_TIMEOUT_MS });
+  } catch (error) {
+    if (
+      await page
+        .getByText(/Usage limit reached/i)
+        .first()
+        .isVisible()
+        .catch(() => false)
+    ) {
+      throw new Error("Provider usage limit reached during turn", { cause: error });
+    }
+    throw error;
+  }
+}
+
+/** Replay path: select Replay (dev)/showcase when visible; wait for any assistant message. */
+export async function runReplayProviderStep(page: Page) {
+  await focusChatComposer(page);
+  const selected = await selectProviderOption(
+    page,
+    new RegExp(`${DEV_REPLAY_DISPLAY_NAME}|${DEV_REPLAY_DEFAULT_MODEL}|Replay`, "i"),
+  );
+  if (!selected) {
+    console.log(
+      "JOURNEY_REPLAY_NOTE=Replay (dev) not visible in picker yet; settings were seeded — UI selection may need a later increment.",
+    );
+  }
+
+  await focusChatComposer(page);
+  await page.keyboard.type("go", { delay: 5 });
+  const send = page.getByRole("button", { name: /send|submit/i }).first();
+  const sendEnabled = await send
+    .waitFor({ state: "visible", timeout: 5_000 })
+    .then(() => send.isEnabled())
+    .catch(() => false);
+  if (sendEnabled) {
+    await send.click();
+  } else {
+    await page.keyboard.press("Control+Enter");
+  }
+
+  // Showcase transcript streams assistant chunks; wait for any assistant message.
+  const assistant = page.locator('[data-message-role="assistant"]').first();
+  await assistant.waitFor({ timeout: PROVIDER_TIMEOUT_MS });
+}
