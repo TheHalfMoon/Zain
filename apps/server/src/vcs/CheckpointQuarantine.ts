@@ -191,3 +191,86 @@ const pruneExpiredQuarantines = Effect.fn("vcs.pruneExpiredQuarantines")(functio
     }
   }
 });
+
+export const listCheckpointQuarantines = Effect.fn("vcs.listCheckpointQuarantines")(function* (
+  gitCommonDir: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = path.join(gitCommonDir, QUARANTINE_DIR_NAME);
+  if (!(yield* fileSystem.exists(root))) return [] as ReadonlyArray<CheckpointQuarantineManifest>;
+  const stamps = yield* fileSystem.readDirectory(root);
+  const manifests: CheckpointQuarantineManifest[] = [];
+  for (const stamp of stamps) {
+    const manifestPath = path.join(root, stamp, "manifest.json");
+    if (!(yield* fileSystem.exists(manifestPath))) continue;
+    const raw = yield* fileSystem.readFileString(manifestPath).pipe(Effect.option);
+    if (Option.isNone(raw)) continue;
+    try {
+      manifests.push(JSON.parse(raw.value) as CheckpointQuarantineManifest);
+    } catch {
+      // skip corrupt manifests
+    }
+  }
+  return manifests;
+});
+
+/** Copy a quarantined relative path back into the workspace (does not delete the quarantine copy). */
+export const restoreCheckpointQuarantineEntry = Effect.fn("vcs.restoreCheckpointQuarantineEntry")(
+  function* (input: {
+    readonly workspaceCwd: string;
+    readonly quarantineDirectory: string;
+    readonly relativePath: string;
+  }) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const operation = "GitVcsDriver.checkpoints.restoreQuarantineEntry";
+    const source = path.join(input.quarantineDirectory, input.relativePath);
+    const destination = path.resolve(input.workspaceCwd, input.relativePath);
+    if (!(yield* fileSystem.exists(source))) {
+      return yield* new VcsProcessExitError({
+        operation,
+        command: "quarantine restore",
+        cwd: input.workspaceCwd,
+        exitCode: 1,
+        detail: `Quarantined file missing: ${input.relativePath}`,
+      });
+    }
+    // Refuse path escape outside the workspace.
+    const relative = path.relative(input.workspaceCwd, destination);
+    if (path.isAbsolute(relative) || relative.startsWith("..")) {
+      return yield* new VcsProcessExitError({
+        operation,
+        command: "quarantine restore",
+        cwd: input.workspaceCwd,
+        exitCode: 1,
+        detail: `Refusing to restore outside the workspace: ${input.relativePath}`,
+      });
+    }
+    yield* fileSystem.makeDirectory(path.dirname(destination), { recursive: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new VcsProcessExitError({
+            operation,
+            command: "quarantine restore mkdir",
+            cwd: input.workspaceCwd,
+            exitCode: 1,
+            detail: cause.message,
+          }),
+      ),
+    );
+    yield* fileSystem.copyFile(source, destination).pipe(
+      Effect.mapError(
+        (cause) =>
+          new VcsProcessExitError({
+            operation,
+            command: "quarantine restore copy",
+            cwd: input.workspaceCwd,
+            exitCode: 1,
+            detail: cause.message,
+          }),
+      ),
+    );
+    return destination;
+  },
+);

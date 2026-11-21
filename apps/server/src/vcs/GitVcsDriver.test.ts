@@ -24,6 +24,7 @@ import * as ServerConfig from "../config.ts";
 import { gitCommandDuration, gitCommandsTotal } from "../observability/Metrics.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as CheckpointQuarantine from "./CheckpointQuarantine.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import type * as VcsDriver from "./VcsDriver.ts";
 import * as VcsDriverRegistry from "./VcsDriverRegistry.ts";
@@ -1191,7 +1192,8 @@ it.effect("quarantines untracked non-ignored files instead of destroying them on
     assert.isTrue(yield* fileSystem.exists(quarantineRoot));
     const stamps = yield* fileSystem.readDirectory(quarantineRoot);
     assert.isAbove(stamps.length, 0);
-    const manifestPath = path.join(quarantineRoot, stamps[0]!, "manifest.json");
+    const stampDir = path.join(quarantineRoot, stamps[0]!);
+    const manifestPath = path.join(stampDir, "manifest.json");
     const manifest = JSON.parse(yield* fileSystem.readFileString(manifestPath)) as {
       entries: Array<{ relativePath: string }>;
     };
@@ -1200,7 +1202,19 @@ it.effect("quarantines untracked non-ignored files instead of destroying them on
       ["keep-me.txt"],
     );
     assert.strictEqual(
-      yield* fileSystem.readFileString(path.join(quarantineRoot, stamps[0]!, "keep-me.txt")),
+      yield* fileSystem.readFileString(path.join(stampDir, "keep-me.txt")),
+      "user work\n",
+    );
+
+    const listed = yield* CheckpointQuarantine.listCheckpointQuarantines(path.join(root, ".git"));
+    assert.equal(listed.length, 1);
+    yield* CheckpointQuarantine.restoreCheckpointQuarantineEntry({
+      workspaceCwd: root,
+      quarantineDirectory: stampDir,
+      relativePath: "keep-me.txt",
+    });
+    assert.strictEqual(
+      yield* fileSystem.readFileString(path.join(root, "keep-me.txt")),
       "user work\n",
     );
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),

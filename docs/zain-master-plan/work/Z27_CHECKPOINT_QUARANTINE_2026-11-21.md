@@ -1,20 +1,17 @@
 ﻿# Z-27 evidence — 2026-11-21
 
-BRANCH = `build/first-working`
+## Delivered
 
-## Change
-
-Before `git clean -fd` in `restoreCheckpoint`, untracked non-ignored files are moved to
-`{git-common-dir}/zain-checkpoint-quarantine/<stamp>/` with `manifest.json`.
-
-Also renamed temp index prefix `t3-checkpoint-index-` → `zain-checkpoint-index-`.
+1. Before `git clean -fd`, quarantine untracked non-ignored files to `{git-common-dir}/zain-checkpoint-quarantine/<stamp>/` with `manifest.json`.
+2. `listCheckpointQuarantines` + `restoreCheckpointQuarantineEntry` (copy back; path-escape refused).
+3. Renamed `t3-checkpoint-index-` → `zain-checkpoint-index-`.
+4. Retention prune (14d) + 2 GiB byte cap.
 
 ## Tests
 
-`vp test run src/vcs/GitVcsDriver.test.ts -t restore` → 3 passed (includes new quarantine test).
+`vp test run src/vcs/GitVcsDriver.test.ts -t "quarantines untracked"` → PASS (quarantine + list + restore).
 
-## Remaining for full Z-27
+## Remaining
 
-- UI: show quarantined paths + restore-from-quarantine action
-- Enforce free-space 10% cap (bytes cap 2 GiB implemented)
-- Optional mirror into `ServerConfig.stateDir` per Z-27 wording
+- Wire UI / WS method to list and restore quarantines
+- Optional mirror into `ServerConfig.stateDir`
