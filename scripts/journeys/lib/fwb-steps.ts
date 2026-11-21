@@ -84,37 +84,65 @@ async function focusChatComposer(page: Page) {
   return composer;
 }
 
-export async function runTerminalStep(page: Page, workspaceRoot: string) {
-  const marker = `ZAIN_JOURNEY_TERMINAL_${Date.now()}`;
-  const outFile = NodePath.join(workspaceRoot, "journey-terminal-out.txt");
-  NodeFS.rmSync(outFile, { force: true });
-
+export async function openTerminalDrawer(page: Page) {
   const toggle = page.getByRole("button", { name: "Toggle terminal drawer" });
   await toggle.waitFor({ timeout: STEP_TIMEOUT_MS });
   if ((await toggle.getAttribute("aria-pressed")) !== "true") {
     await toggle.click();
   }
   await NodeTimersPromises.setTimeout(800);
+}
 
+export async function focusTerminalInput(page: Page) {
   const canvas = page.locator("[data-terminal-owner] canvas").first();
   await canvas.waitFor({ timeout: STEP_TIMEOUT_MS });
   await canvas.click({ timeout: 10_000 });
   const terminalInput = page.getByLabel("Terminal input");
   await terminalInput.focus({ timeout: 5_000 }).catch(() => {});
+}
 
-  const psCommand = `Set-Content -Path .\\journey-terminal-out.txt -Value '${marker}'`;
-  await page.keyboard.type(psCommand);
+/** Type a command in the focused terminal and wait for a workspace marker file. */
+export async function runTerminalMarkerCommand(
+  page: Page,
+  options: {
+    readonly workspaceRoot: string;
+    readonly relativeOutFile: string;
+    readonly command: string;
+    readonly marker: string;
+    readonly timeoutMs?: number;
+  },
+) {
+  const outFile = NodePath.join(options.workspaceRoot, options.relativeOutFile);
+  NodeFS.rmSync(outFile, { force: true });
+
+  await openTerminalDrawer(page);
+  await focusTerminalInput(page);
+
+  await page.keyboard.type(options.command);
   await page.keyboard.press("Enter");
 
-  const deadline = Date.now() + STEP_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? STEP_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (NodeFS.existsSync(outFile)) {
       const body = NodeFS.readFileSync(outFile, "utf8");
-      if (body.includes(marker)) return;
+      if (body.includes(options.marker)) return outFile;
     }
     await NodeTimersPromises.setTimeout(500);
   }
-  throw new Error(`Terminal command did not write ${outFile}`);
+  throw new Error(`Terminal command did not write marker into ${outFile}`);
+}
+
+export async function runTerminalStep(page: Page, workspaceRoot: string) {
+  const marker = `ZAIN_JOURNEY_TERMINAL_${Date.now()}`;
+  const relativeOutFile = "journey-terminal-out.txt";
+  const psCommand = `Set-Content -Path .\\${relativeOutFile} -Value '${marker}'`;
+  await runTerminalMarkerCommand(page, {
+    workspaceRoot,
+    relativeOutFile,
+    command: psCommand,
+    marker,
+  });
 }
 
 export async function runDiffStep(page: Page, workspaceRoot: string, dirtyRel: string) {
