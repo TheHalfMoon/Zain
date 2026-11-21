@@ -430,6 +430,130 @@ export async function assertComposerReady(page: Page) {
   console.log("JOURNEY_COMPOSER_READY=true");
 }
 
+/**
+ * GATE-REC-01 / Z-21 Increment 8: BranchToolbar chrome shows the seeded worktree
+ * after unclean kill + relaunch (branch trigger, picker entry, and/or path text).
+ */
+export async function assertWorktreeUiChrome(
+  page: Page,
+  options: {
+    readonly branch: string;
+    readonly worktreePath: string;
+    readonly worktreeName: string;
+  },
+) {
+  const { branch, worktreePath, worktreeName } = options;
+  const pathNorm = worktreePath.replaceAll("\\", "/");
+  const pathLeaf = worktreeName;
+  const deadline = Date.now() + STEP_TIMEOUT_MS;
+
+  const probe = async () =>
+    page.evaluate(
+      ({ branchName, pathNormalized, leaf }) => {
+        const titles = [...document.querySelectorAll("[title]")]
+          .map((el) => el.getAttribute("title") ?? "")
+          .filter((t) => t.length > 0)
+          .slice(0, 40);
+        const body = (document.body?.innerText ?? "").replace(/\s+/g, " ").slice(0, 4000);
+        return {
+          titleExactBranch: titles.some((t) => t === branchName),
+          titleHasLeaf: titles.some((t) => t.includes(leaf) || t.includes(pathNormalized)),
+          bodyHasBranch: body.includes(branchName),
+          bodyHasLeaf: body.includes(leaf),
+          bodyHasPath:
+            body.includes(pathNormalized) || body.includes(pathNormalized.replaceAll("/", "\\")),
+          titlesSample: titles.filter(
+            (t) =>
+              t.includes(leaf) || t.includes(branchName) || t.toLowerCase().includes("worktree"),
+          ),
+        };
+      },
+      { branchName: branch, pathNormalized: pathNorm, leaf: pathLeaf },
+    );
+
+  let last = await probe();
+  while (Date.now() < deadline) {
+    if (last.titleExactBranch || last.bodyHasBranch || last.titleHasLeaf || last.bodyHasLeaf) {
+      break;
+    }
+    await NodeTimersPromises.setTimeout(400);
+    last = await probe();
+  }
+
+  const branchByTitle = page.locator(`[title="${branch}"]`).first();
+  const branchByText = page.getByText(branch, { exact: false }).first();
+  const leafByText = page.getByText(pathLeaf, { exact: false }).first();
+
+  let seenVia: string | null = null;
+  if (await branchByTitle.isVisible().catch(() => false)) {
+    seenVia = "title";
+  } else if (await branchByText.isVisible().catch(() => false)) {
+    seenVia = "text";
+  } else if (await leafByText.isVisible().catch(() => false)) {
+    seenVia = "leaf-text";
+  } else if (last.titleExactBranch || last.bodyHasBranch) {
+    seenVia = "probe-branch";
+  } else if (last.titleHasLeaf || last.bodyHasLeaf || last.bodyHasPath) {
+    seenVia = "probe-path";
+  }
+
+  if (!seenVia) {
+    // Open the branch picker once — ComboboxTrigger with the git-branch chrome.
+    const trigger = page
+      .locator('[data-composer-context-control], button, [role="combobox"]')
+      .filter({ hasText: /Select ref|zain\/|j13-restore|worktree/i })
+      .first();
+    if (await trigger.isVisible().catch(() => false)) {
+      await trigger.click({ force: true }).catch(() => undefined);
+      await NodeTimersPromises.setTimeout(600);
+      last = await probe();
+      if (
+        last.titleExactBranch ||
+        last.bodyHasBranch ||
+        last.titleHasLeaf ||
+        last.bodyHasLeaf ||
+        (await page
+          .getByText(branch, { exact: false })
+          .first()
+          .isVisible()
+          .catch(() => false))
+      ) {
+        seenVia = "picker";
+      }
+    }
+  }
+
+  if (!seenVia) {
+    throw new Error(
+      `worktree UI chrome missing after restore (branch=${branch} path=${worktreePath}); probe=${JSON.stringify(last)}`,
+    );
+  }
+
+  // Prefer opening picker to confirm the worktree-bound ref is listed (badge / item).
+  let pickerOk = false;
+  try {
+    const openTrigger = (await branchByTitle.isVisible().catch(() => false))
+      ? branchByTitle
+      : page.locator('button, [role="combobox"]').filter({ hasText: pathLeaf }).first();
+    if (await openTrigger.isVisible().catch(() => false)) {
+      await openTrigger.click({ force: true });
+      await NodeTimersPromises.setTimeout(500);
+      const inPopup = page.getByText(branch, { exact: false }).first();
+      if (await inPopup.isVisible().catch(() => false)) {
+        pickerOk = true;
+      }
+      // Close popup (Escape) so later steps are not blocked.
+      await page.keyboard.press("Escape").catch(() => undefined);
+    }
+  } catch {
+    // Picker open is best-effort once chrome already proved branch/path.
+  }
+
+  console.log(
+    `JOURNEY_WORKTREE_UI_VISIBLE via=${seenVia} picker=${pickerOk} branch=${branch} leaf=${pathLeaf}`,
+  );
+}
+
 /** GATE-REC-01: AskUserQuestion / supervised card still visible after restore. */
 export async function assertSupervisedPromptVisible(
   page: Page,

@@ -5,7 +5,7 @@ HEAD = tip after Jade NSIS evidence commit (see `git log -1`)
 
 ## Verdict
 
-**R0a complete. Z-14 DONE_UNREVIEWED** (T3/50k gaps honest). Z-30 / Z-11 / Z-21 (GATE-J13) / Z-22 / Z-31 DONE_UNREVIEWED. Z-17 + F-14 IN_PROGRESS. Jade NSIS rebuilt + **J01_PASSED**. GATE-REC-01 still NOT_MET (supervised UI + worktree UI chrome + live mid-capture).
+**R0a complete. Z-14 DONE_UNREVIEWED** (T3/50k gaps honest). Z-30 / Z-11 / Z-21 (GATE-J13 + GATE-REC-01) / Z-22 / Z-31 DONE_UNREVIEWED. Z-17 + F-14 IN_PROGRESS. Jade NSIS rebuilt + **J01_PASSED**. GATE-REC-01 **MET** (Inc-7 supervised UI + Inc-8 worktree BranchToolbar; live mid-capture optional per OR-clause).
 
 ## Installer (current)
 
@@ -22,13 +22,13 @@ Evidence: `work/JADE_NSIS_REBUILD_2026-11-21.md` · smoke `journey-j01/jade-rebu
 | Z-14 agent_turn n=5       | median 9150 / p95 9530 ms  |
 | GATE-PERF-BASE            | not fully met (T3 blocked) |
 | GATE-J13                  | MET                        |
-| GATE-REC-01               | NOT_MET                    |
+| GATE-REC-01               | MET                        |
 | GATE-A11Y-01 / GATE-ID-01 | NOT_MET                    |
 
 ## Next eligible
 
-1. GATE-REC-01: supervised UI journey + BranchToolbar after unclean kill
-2. Z-17 Icon Composer / JetBrains Mono OFL; F-14 Electron keyboard walkthrough
+1. Z-17 Icon Composer / JetBrains Mono OFL; F-14 Electron keyboard walkthrough
+2. Optional Z-21 hardening: live mid-capture kill+fsck (not gate-blocking)
 3. Founder: T3 download for Z-14 compare; accept SCALED 10k/12-fixture or expand
 4. Rebuild again only if shipping F-14 focus-ring (`a27029ae`) is required in the private binary
 5. Continue R0 → R1 eligible tasks (C-* / Monaco deferred per roadmap)

@@ -2,6 +2,7 @@
 /**
  * J13 / Z-21: unclean kill + relaunch restores project/thread (+ Inc-6 worktree_path).
  * --mid-turn: cancel mid-stream + fsck. --supervised: AskUserQuestion UI re-show.
+ * --worktree-ui: BranchToolbar / picker chrome after unclean kill (Inc-8).
  * --no-worktree: skip worktree seed. Owns UX J13.
  */
 import * as NodeChildProcess from "node:child_process";
@@ -18,6 +19,7 @@ import {
   answerSupervisedPrompt,
   assertComposerReady,
   assertSupervisedPromptVisible,
+  assertWorktreeUiChrome,
   createWorktree,
   openSeededThread,
   removeWorktree,
@@ -51,6 +53,7 @@ const { values } = NodeUtil.parseArgs({
     "skip-ui": { type: "boolean", default: false },
     "mid-turn": { type: "boolean", default: false },
     supervised: { type: "boolean", default: false },
+    "worktree-ui": { type: "boolean", default: false },
     "no-worktree": { type: "boolean", default: false },
     replay: { type: "boolean", default: false },
     live: { type: "boolean", default: false },
@@ -59,6 +62,7 @@ const { values } = NodeUtil.parseArgs({
 
 const midTurn = values["mid-turn"] === true;
 const supervised = values.supervised === true;
+const worktreeUi = values["worktree-ui"] === true;
 const skipUi = values["skip-ui"] === true;
 /** Increment 6 default: seed real git worktree + patch fixture worktree_path. */
 const seedWorktree = values["no-worktree"] !== true;
@@ -68,8 +72,15 @@ if (midTurn && skipUi) {
 if (supervised && skipUi) {
   throw new Error("--supervised requires UI (cannot combine with --skip-ui)");
 }
-if (midTurn && supervised) {
-  throw new Error("Pass only one of --mid-turn or --supervised");
+if (worktreeUi && skipUi) {
+  throw new Error("--worktree-ui requires UI (cannot combine with --skip-ui)");
+}
+if (worktreeUi && !seedWorktree) {
+  throw new Error("--worktree-ui requires worktree seed (cannot combine with --no-worktree)");
+}
+const exclusiveModes = [midTurn, supervised, worktreeUi].filter(Boolean).length;
+if (exclusiveModes > 1) {
+  throw new Error("Pass only one of --mid-turn, --supervised, or --worktree-ui");
 }
 
 let providerMode: ProviderMode = parseProviderMode({
@@ -84,11 +95,13 @@ if (midTurn) providerMode = "replay";
 const executable = values.executable ?? DEFAULT_INSTALLED_EXE;
 const artifactsDir = NodePath.resolve(
   values["artifacts-dir"] ??
-    (supervised
-      ? "D:\\zain-build\\journey-j13\\supervised-ui1"
-      : midTurn
-        ? "D:\\zain-build\\journey-j13\\mid-turn1"
-        : "D:\\zain-build\\journey-j13\\run1"),
+    (worktreeUi
+      ? "D:\\zain-build\\journey-j13\\worktree-ui1"
+      : supervised
+        ? "D:\\zain-build\\journey-j13\\supervised-ui1"
+        : midTurn
+          ? "D:\\zain-build\\journey-j13\\mid-turn1"
+          : "D:\\zain-build\\journey-j13\\run1"),
 );
 const workspace = NodePath.resolve(values.workspace ?? NodePath.join(artifactsDir, "workspace"));
 
@@ -99,6 +112,7 @@ const results: Record<string, StepStatus> = {
   supervisedSeed: supervised ? "FAIL" : "SKIP",
   launch: skipUi ? "SKIP" : "FAIL",
   projectThreadVisible: skipUi ? "SKIP" : "FAIL",
+  worktreeVisibleBeforeKill: worktreeUi ? "FAIL" : "SKIP",
   supervisedVisibleBeforeKill: supervised ? "FAIL" : "SKIP",
   midTurnStream: midTurn ? "FAIL" : "SKIP",
   uncleanKill: skipUi ? "SKIP" : "FAIL",
@@ -117,23 +131,29 @@ const results: Record<string, StepStatus> = {
 };
 
 const startedAt = new Date().toISOString();
-const notes: string[] = supervised
+const notes: string[] = worktreeUi
   ? [
-      "GATE-REC-01 / Z-21 increment 7: --supervised seeds pending user_input_request, unclean kill, relaunch, assert AskUserQuestion card visible+answerable.",
-      "Durable seed uses post-recovery message capability (Increment 4 already proved live→message convert).",
+      "GATE-REC-01 / Z-21 increment 8: --worktree-ui seeds Inc-6 git worktree + fixture bind, unclean kill, relaunch, assert BranchToolbar/picker chrome.",
+      "Hard FAIL if branch/path chrome missing (unlike best-effort restoreWorktreeUi on Increment 1+6 default UI runs).",
       "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
     ]
-  : midTurn
+  : supervised
     ? [
-        "GATE-J13 / Z-21 increment 2: --mid-turn replay stream + unclean kill; assert cancelled run + reopen + checkpoint fsck.",
-        "Donor recovery wire status is cancelled (UX maps to Stopped); contract 'interrupted' remains UX-intent.",
+        "GATE-REC-01 / Z-21 increment 7: --supervised seeds pending user_input_request, unclean kill, relaunch, assert AskUserQuestion card visible+answerable.",
+        "Durable seed uses post-recovery message capability (Increment 4 already proved live→message convert).",
         "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
       ]
-    : [
-        "GATE-J13 / Z-21 increment 1+6: unclean desktop kill + relaunch restores fixture project/thread + seeded worktree_path.",
-        "Pass --mid-turn for increment 2; --supervised for increment 7 AskUserQuestion UI; --no-worktree to skip Increment 6 seed.",
-        "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
-      ];
+    : midTurn
+      ? [
+          "GATE-J13 / Z-21 increment 2: --mid-turn replay stream + unclean kill; assert cancelled run + reopen + checkpoint fsck.",
+          "Donor recovery wire status is cancelled (UX maps to Stopped); contract 'interrupted' remains UX-intent.",
+          "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
+        ]
+      : [
+          "GATE-J13 / Z-21 increment 1+6: unclean desktop kill + relaunch restores fixture project/thread + seeded worktree_path.",
+          "Pass --mid-turn for increment 2; --supervised for increment 7; --worktree-ui for increment 8 BranchToolbar; --no-worktree to skip Increment 6 seed.",
+          "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
+        ];
 
 NodeFS.mkdirSync(artifactsDir, { recursive: true });
 NodeFS.mkdirSync(workspace, { recursive: true });
@@ -439,6 +459,17 @@ try {
       markStep(results, "projectThreadVisible", "PASS");
       await screenshot(first.page, artifactsDir, "01-before-kill.png");
 
+      if (worktreeUi && expectedWorktree) {
+        step = "assert worktree UI before kill";
+        await assertWorktreeUiChrome(first.page, {
+          branch: WORKTREE_BRANCH,
+          worktreePath: expectedWorktree.path,
+          worktreeName: WORKTREE_NAME,
+        });
+        markStep(results, "worktreeVisibleBeforeKill", "PASS");
+        await screenshot(first.page, artifactsDir, "01d-worktree-before-kill.png");
+      }
+
       if (supervised && supervisedSeed) {
         step = "assert supervised card before kill";
         await assertSupervisedPromptVisible(first.page, {
@@ -461,7 +492,7 @@ try {
       step = "unclean kill";
       await killInstalledAppUnclean(first.app);
       killStrayInstalledZain(executable);
-      await new Promise((r) => setTimeout(r, supervised ? 3500 : 2000));
+      await new Promise((r) => setTimeout(r, supervised || worktreeUi ? 3500 : 2000));
       markStep(results, "uncleanKill", "PASS");
     }
 
@@ -487,7 +518,7 @@ try {
     try {
       markStep(results, "relaunch", "PASS");
       // Give startup recovery time to terminalize in-flight runs / load sidebar.
-      await new Promise((r) => setTimeout(r, midTurn || supervised ? 5000 : 500));
+      await new Promise((r) => setTimeout(r, midTurn || supervised || worktreeUi ? 5000 : 500));
       await screenshot(second.page, artifactsDir, "02-relaunch-settle.png");
 
       step = "restore project/thread";
@@ -504,19 +535,31 @@ try {
       await screenshot(second.page, artifactsDir, "02-after-relaunch.png");
 
       if (expectedWorktree) {
-        step = "restore worktree UI hint";
-        // Branch chrome may render as zain/j13-restore or a truncated label; prefer exact branch.
-        const branchHint = second.page.getByText(WORKTREE_BRANCH, { exact: false }).first();
-        try {
-          await branchHint.waitFor({ timeout: 12_000 });
+        step = "restore worktree UI";
+        if (worktreeUi) {
+          await assertWorktreeUiChrome(second.page, {
+            branch: WORKTREE_BRANCH,
+            worktreePath: expectedWorktree.path,
+            worktreeName: WORKTREE_NAME,
+          });
           markStep(results, "restoreWorktreeUi", "PASS");
-          notes.push(`restoreWorktreeUi: saw branch text ${WORKTREE_BRANCH} after relaunch.`);
-        } catch {
-          // Durable path is DB + git worktree list; BranchToolbar chrome is best-effort.
-          markStep(results, "restoreWorktreeUi", "SKIP");
           notes.push(
-            `restoreWorktreeUi: branch text ${WORKTREE_BRANCH} not visible in chrome after relaunch (DB+git still asserted).`,
+            `restoreWorktreeUi: hard assert BranchToolbar/picker chrome for ${WORKTREE_BRANCH} after relaunch.`,
           );
+        } else {
+          // Branch chrome may render as zain/j13-restore or a truncated label; prefer exact branch.
+          const branchHint = second.page.getByText(WORKTREE_BRANCH, { exact: false }).first();
+          try {
+            await branchHint.waitFor({ timeout: 12_000 });
+            markStep(results, "restoreWorktreeUi", "PASS");
+            notes.push(`restoreWorktreeUi: saw branch text ${WORKTREE_BRANCH} after relaunch.`);
+          } catch {
+            // Durable path is DB + git worktree list; BranchToolbar chrome is best-effort outside --worktree-ui.
+            markStep(results, "restoreWorktreeUi", "SKIP");
+            notes.push(
+              `restoreWorktreeUi: branch text ${WORKTREE_BRANCH} not visible in chrome after relaunch (DB+git still asserted).`,
+            );
+          }
         }
         await screenshot(second.page, artifactsDir, "02b-worktree-after-relaunch.png");
       }
@@ -583,13 +626,15 @@ const finishedAt = new Date().toISOString();
 const failed = Object.values(results).some((s) => s === "FAIL");
 const status = failed
   ? "J13_FAILED"
-  : supervised
-    ? "J13_PASSED_INCREMENT7"
-    : midTurn
-      ? "J13_PASSED_INCREMENT2"
-      : seedWorktree
-        ? "J13_PASSED_INCREMENT6"
-        : "J13_PASSED_INCREMENT1";
+  : worktreeUi
+    ? "J13_PASSED_INCREMENT8"
+    : supervised
+      ? "J13_PASSED_INCREMENT7"
+      : midTurn
+        ? "J13_PASSED_INCREMENT2"
+        : seedWorktree
+          ? "J13_PASSED_INCREMENT6"
+          : "J13_PASSED_INCREMENT1";
 
 writeJourneyResult({
   journey: "j13",
