@@ -32,12 +32,11 @@ const result: JourneyResult = {
   startedAt,
   finishedAt: new Date().toISOString(),
   notes: [
-    "Stub UI journey: Z-31 restore API is verified — call vcs.rejectCheckpointSelection",
-    "(selection kind file|hunk) against the pre-turn checkpointRef; see",
-    "docs/zain-master-plan/work/Z31_HUNK_ACCEPT_REJECT_2026-11-21.md and",
-    "apps/server/src/checkpointing/CheckpointSelectionRestore.test.ts.",
+    "Stub UI journey: Z-31 restore API + DiffPanel Accept/Reject controls are wired.",
+    "Drive file-header Reject / hunk menu against vcs.rejectCheckpointSelection;",
+    "Accept is leave-bytes (no disk write). See work/Z31_HUNK_ACCEPT_REJECT_2026-11-21.md.",
     "Reuse scripts/journeys/lib harness + --replay seeding from replay-provider.ts.",
-    "Remaining: DiffPanel accept/reject controls + keyboard shortcuts + Electron E2E.",
+    "Remaining: Electron E2E on installed build; DiffPanel has no keyboard shortcut pattern.",
   ],
 };
 

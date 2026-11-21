@@ -388,6 +388,63 @@ describe("cached VCS refs", () => {
     ),
   );
 
+  it.effect("rejects a checkpoint selection over VCS RPC", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const rejected = {
+          relativePath: "a.txt",
+          absolutePath: "/repo/a.txt",
+          action: "wrote" as const,
+        };
+        const client = {
+          [WS_METHODS.vcsRejectCheckpointSelection]: () => Effect.succeed(rejected),
+        } as unknown as WsRpcProtocolClient;
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: TARGET,
+          state: yield* SubscriptionRef.make(CONNECTED_CONNECTION_STATE),
+          session: yield* SubscriptionRef.make(Option.some(session(client))),
+          prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
+          _environmentId,
+          effect,
+        ) => Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+          run,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+        const runtime = Atom.runtime(
+          Layer.merge(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+            Layer.succeed(Persistence.EnvironmentCacheStore, cacheWithRefs(Option.none())),
+          ),
+        );
+        const atoms = createVcsEnvironmentAtoms(runtime);
+        const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (registry) =>
+          Effect.sync(() => registry.dispose()),
+        );
+
+        const result = yield* Effect.promise(() =>
+          atoms.rejectCheckpointSelection.run(registry, {
+            environmentId: TARGET.environmentId,
+            input: {
+              cwd: "/repo",
+              relativePath: "a.txt",
+              checkpointRef: "refs/zain/checkpoints/demo/ordinal/0",
+              selection: { kind: "hunkIndex", hunkIndex: 0 },
+            },
+          }),
+        );
+        expect(AsyncResult.isSuccess(result)).toBe(true);
+        if (AsyncResult.isSuccess(result)) {
+          expect(result.value).toEqual(rejected);
+        }
+      }),
+    ),
+  );
+
   it.effect("invalidates persisted refs when ref-affecting commands settle", () =>
     Effect.scoped(
       Effect.gen(function* () {

@@ -355,6 +355,13 @@ export function createVcsEnvironmentAtoms<R, E>(
       scheduler: vcsCommandScheduler,
       concurrency: vcsCommandConcurrency,
     }),
+    rejectCheckpointSelection: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:reject-checkpoint-selection",
+      tag: WS_METHODS.vcsRejectCheckpointSelection,
+      scheduler: vcsCommandScheduler,
+      concurrency: vcsCommandConcurrency,
+      onSettled: invalidateRefs,
+    }),
     createRef: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:create-ref",
       tag: WS_METHODS.vcsCreateRef,

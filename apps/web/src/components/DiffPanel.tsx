@@ -105,9 +105,17 @@ import { createGitDiffFileContentsLoader } from "../lib/diffFileContents";
 import { useReviewFilePatches } from "./diffs/useReviewFilePatches";
 import { DiffFileLoadingBoundary } from "./diffs/DiffFileLoadingBoundary";
 import { DiffFileStatus } from "./diffs/DiffFileStatus";
+import { CheckpointDiffFileActions } from "./diffs/CheckpointDiffFileActions";
+import {
+  buildRejectCheckpointRequest,
+  resolveRejectCheckpointRef,
+  withAccepted,
+  type CheckpointAcceptKey,
+} from "./diffs/checkpointSelectionActions.logic";
 import { useThreadRouteRef } from "../hooks/useThreadRouteTarget";
 import { projectCommitUrl } from "@thehalfmoon/client-runtime/change-request-links";
 import { useOpenLink } from "../browser/useOpenLink";
+import { toastManager } from "./ui/toast";
 
 type DiffThemeType = "light" | "dark";
 const AUTOMATIC_BASE_REF = "__automatic_base_ref__";
@@ -130,6 +138,7 @@ function getCachedFileEntry(fileDiff: FileDiffMetadata) {
 }
 
 const EMPTY_COLLAPSED_DIFF_FILE_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_ACCEPTED_CHECKPOINT_SELECTIONS: ReadonlySet<string> = new Set();
 
 function DiffFileCollapseToggle({
   filePath,
@@ -231,6 +240,15 @@ export default function DiffPanel({
   // The open commit menu keeps the list it opened with, so rows do not move under the pointer.
   const [openCommitMenu, setOpenCommitMenu] = useState<ReviewBranchCommitsResult | null>(null);
   const [codeViewRevision, setCodeViewRevision] = useState(0);
+  /** Accept = leave-bytes viewed state for the active turn (no disk write). */
+  const [acceptedCheckpointState, setAcceptedCheckpointState] = useState<{
+    readonly scope: string;
+    readonly accepted: ReadonlySet<string>;
+  }>({ scope: "", accepted: new Set() });
+  const [rejectBusyState, setRejectBusyState] = useState<{
+    readonly scope: string;
+    readonly path: string;
+  } | null>(null);
 
   const routeThreadRef = useThreadRouteRef();
   const activeThreadId = routeThreadRef?.threadId ?? null;
@@ -259,6 +277,12 @@ export default function DiffPanel({
     serverConfig?.availableEditors ?? [],
   );
   const getDiffFileContents = useAtomCommand(reviewEnvironment.diffFileContents);
+  const rejectCheckpointSelection = useAtomCommand(vcsEnvironment.rejectCheckpointSelection, {
+    reportFailure: false,
+  });
+  const canRejectCheckpointSelection = useAtomValue(
+    vcsEnvironment.rejectCheckpointSelection.permissionAtom(activeThread?.environmentId ?? null),
+  );
   const gitStatusQuery = useEnvironmentQuery(
     activeThread !== null && activeThread !== undefined && activeCwd != null
       ? vcsEnvironment.status({
@@ -343,6 +367,31 @@ export default function DiffPanel({
           fromTurnCount: Math.max(0, selectedCheckpointTurnCount - 1),
           toTurnCount: selectedCheckpointTurnCount,
         }
+      : null;
+  const previousTurnCheckpointRef =
+    selectedCheckpointRange === null
+      ? null
+      : (orderedTurnDiffSummaries.find(
+          (summary) => summary.checkpointTurnCount === selectedCheckpointRange.fromTurnCount,
+        )?.checkpointRef ?? null);
+  const rejectCheckpointRef =
+    selectedTurn && selectedCheckpointRange
+      ? resolveRejectCheckpointRef({
+          selectedCheckpointRef: selectedTurn.checkpointRef,
+          fromTurnCount: selectedCheckpointRange.fromTurnCount,
+          previousCheckpointRef: previousTurnCheckpointRef,
+        })
+      : null;
+  const checkpointSelectionScope = selectedTurn
+    ? `turn:${selectedTurn.runId}:${selectedTurn.checkpointRef}`
+    : "";
+  const acceptedCheckpointSelections =
+    acceptedCheckpointState.scope === checkpointSelectionScope
+      ? acceptedCheckpointState.accepted
+      : EMPTY_ACCEPTED_CHECKPOINT_SELECTIONS;
+  const rejectBusyPath =
+    rejectBusyState !== null && rejectBusyState.scope === checkpointSelectionScope
+      ? rejectBusyState.path
       : null;
   const activeCheckpointDiff = useCheckpointDiff(
     {
@@ -785,6 +834,97 @@ export default function DiffPanel({
       if (turn) selectTurn(turn.runId);
     }
   };
+
+  const showCheckpointSelectionActions =
+    selectedTurn !== undefined &&
+    rejectCheckpointRef !== null &&
+    activeCwd != null &&
+    activeThread != null;
+  const acceptCheckpointSelection = useStableCallback((selection: CheckpointAcceptKey) => {
+    if (checkpointSelectionScope.length === 0) return;
+    setAcceptedCheckpointState((current) => {
+      const base =
+        current.scope === checkpointSelectionScope
+          ? current.accepted
+          : EMPTY_ACCEPTED_CHECKPOINT_SELECTIONS;
+      return {
+        scope: checkpointSelectionScope,
+        accepted: withAccepted(base, selection),
+      };
+    });
+    toastManager.add({
+      type: "success",
+      title: selection.kind === "file" ? "Accepted file" : "Accepted hunk",
+      description: "Left current bytes on disk (no restore).",
+    });
+  });
+  const rejectCheckpointSelectionAction = useStableCallback(
+    async (selection: CheckpointAcceptKey) => {
+      if (
+        !activeThread ||
+        activeCwd == null ||
+        rejectCheckpointRef === null ||
+        checkpointSelectionScope.length === 0 ||
+        !canRejectCheckpointSelection ||
+        rejectBusyPath !== null
+      ) {
+        return;
+      }
+      const request = buildRejectCheckpointRequest({
+        cwd: activeCwd,
+        relativePath: selection.relativePath,
+        checkpointRef: rejectCheckpointRef,
+        selection:
+          selection.kind === "file"
+            ? { kind: "file" }
+            : { kind: "hunkIndex", hunkIndex: selection.hunkIndex },
+      });
+      if (request === null) {
+        toastManager.add({
+          type: "error",
+          title: "Could not reject change",
+          description: "The selection path is invalid.",
+        });
+        return;
+      }
+      const busyScope = checkpointSelectionScope;
+      setRejectBusyState({ scope: busyScope, path: selection.relativePath });
+      try {
+        const result = await rejectCheckpointSelection({
+          environmentId: activeThread.environmentId,
+          input: request,
+        });
+        if (result._tag === "Failure") {
+          if (!isAtomCommandInterrupted(result)) {
+            toastManager.add({
+              type: "error",
+              title: "Reject failed",
+              description: String(squashAtomCommandFailure(result)),
+            });
+          }
+          return;
+        }
+        toastManager.add({
+          type: "success",
+          title: selection.kind === "file" ? "Rejected file" : "Rejected hunk",
+          description:
+            result.value.action === "deleted"
+              ? "Restored by deleting the file."
+              : result.value.action === "unchanged"
+                ? "Already matched the checkpoint."
+                : "Restored from the pre-turn checkpoint.",
+        });
+        activeCheckpointDiff.refresh();
+        setCodeViewRevision((current) => current + 1);
+      } finally {
+        setRejectBusyState((current) =>
+          current !== null && current.scope === busyScope && current.path === selection.relativePath
+            ? null
+            : current,
+        );
+      }
+    },
+  );
 
   const headerRow = (
     <>
@@ -1401,13 +1541,27 @@ export default function DiffPanel({
                       const path = resolveFileDiffPath(fileDiff);
                       const state = fileStates.get(path);
                       return (
-                        <DiffFileHeaderSuffix
-                          filePath={path}
-                          hasStat={fileStats.has(path)}
-                          error={state?.error ?? false}
-                          truncated={state?.truncated ?? false}
-                          onRetry={retry}
-                        />
+                        <>
+                          <DiffFileHeaderSuffix
+                            filePath={path}
+                            hasStat={fileStats.has(path)}
+                            error={state?.error ?? false}
+                            truncated={state?.truncated ?? false}
+                            onRetry={retry}
+                          />
+                          {showCheckpointSelectionActions ? (
+                            <CheckpointDiffFileActions
+                              fileDiff={fileDiff}
+                              accepted={acceptedCheckpointSelections}
+                              busyPath={rejectBusyPath}
+                              canWrite={canRejectCheckpointSelection}
+                              onAccept={acceptCheckpointSelection}
+                              onReject={(next) => {
+                                void rejectCheckpointSelectionAction(next);
+                              }}
+                            />
+                          ) : null}
+                        </>
                       );
                     }}
                     {...(lazySource

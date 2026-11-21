@@ -1,27 +1,28 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = `773e5240` (Z-31 hunk/file reject)
+HEAD = (pending Z-31 DiffPanel UI commit)
 
 ## Implementation ledger
 
-| Area                                        | State                                                                            |
-| ------------------------------------------- | -------------------------------------------------------------------------------- |
-| Q-04 Windows NSIS                           | DONE — `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` SHA256 `F5087920…`           |
-| Q-05 / FWB-01                               | **`FIRST_WORKING_BUILD_PASSED`** — `D:\zain-build\fwb01-artifacts-provider2`     |
-| Q-06 Clerk + wordmark                       | DONE                                                                             |
-| Z-27 quarantine                             | DONE APIs + WS (`bb5e59f8`) + Settings UI (`638f60ee`)                           |
-| Z-13 external editor                        | Unit PASS + installed journey **`J13_PASSED`** (`af3e2055`)                      |
-| Z-31 hunk/file reject                       | **DONE_UNREVIEWED** — `vcs.rejectCheckpointSelection` + tests; DiffPanel UI open |
-| Z-30 journey harness                        | **IN_PROGRESS** — scaffold + J01 wired (`e304810e`); J06/J18/J21 stubbed         |
-| Identity — Connect/Chat UI                  | DONE `ebace0e3`                                                                  |
-| Identity — server CLI + troubleshooting doc | DONE `a2b62236`                                                                  |
-| Identity — theme `zain-chat`                | DONE `7b58c000` (legacy `t3-chat` / `t3-chat-dark` migration reads)              |
-| Identity — `RelayZainChat*` / `ZAIN_CHAT_*` | DONE `0584bbf7` (wire JSON keys + `t3.chat` URLs preserved)                      |
-| Identity gate                               | PASS                                                                             |
+| Area                                        | State                                                                                        |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Q-04 Windows NSIS                           | DONE — `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` SHA256 `F5087920…`                       |
+| Q-05 / FWB-01                               | **`FIRST_WORKING_BUILD_PASSED`** — `D:\zain-build\fwb01-artifacts-provider2`                 |
+| Q-06 Clerk + wordmark                       | DONE                                                                                         |
+| Z-27 quarantine                             | DONE APIs + WS (`bb5e59f8`) + Settings UI (`638f60ee`)                                       |
+| Z-13 external editor                        | Unit PASS + installed journey **`J13_PASSED`** (`af3e2055`)                                  |
+| Z-31 hunk/file reject                       | **DONE_UNREVIEWED** — restore API + DiffPanel Accept/Reject UI (shortcuts skipped; J06 stub) |
+| Z-30 journey harness                        | **IN_PROGRESS** — scaffold + J01 wired (`e304810e`); J06/J18/J21 stubbed                     |
+| Identity — Connect/Chat UI                  | DONE `ebace0e3`                                                                              |
+| Identity — server CLI + troubleshooting doc | DONE `a2b62236`                                                                              |
+| Identity — theme `zain-chat`                | DONE `7b58c000` (legacy `t3-chat` / `t3-chat-dark` migration reads)                          |
+| Identity — `RelayZainChat*` / `ZAIN_CHAT_*` | DONE `0584bbf7` (wire JSON keys + `t3.chat` URLs preserved)                                  |
+| Identity gate                               | PASS                                                                                         |
 
 ## Session commits (newest first)
 
+- (pending) — Z-31 DiffPanel Accept/Reject UI + client `rejectCheckpointSelection`
 - `773e5240` — Z-31 `vcs.rejectCheckpointSelection` + hunk/file restore tests
 - `af3e2055` — Z-13 external-editor journey + fake `code.exe` argv recorder
 - `e304810e` — Z-30 journey harness scaffold (J01 + stubs)
@@ -58,7 +59,7 @@ node scripts/check-zain-product-identity.mjs
 
 ## Next eligible
 
-1. Wire DiffPanel accept/reject UI + keyboard shortcuts; flesh out Z-30 J06 against `vcs.rejectCheckpointSelection`
+1. Flesh out Z-30 J06 Electron against DiffPanel + `vcs.rejectCheckpointSelection` (shortcuts optional)
 2. Z-30 J18 / J21 beyond stubs
 3. Z-22 unsigned trust / uninstall instructions
 4. Z-14 performance baseline

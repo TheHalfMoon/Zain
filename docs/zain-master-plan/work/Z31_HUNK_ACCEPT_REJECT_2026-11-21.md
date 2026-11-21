@@ -2,9 +2,9 @@
 
 ## Verdict
 
-**Implemented** (was missing). T3/Zain had DiffPanel + PR viewed-state and full checkpoint restore, but **no** per-hunk / per-file accept-reject restore path. Z-31 adds worktree-safe reject from a pre-turn checkpoint.
+**Implemented** (backend + DiffPanel UI). T3/Zain had DiffPanel + PR viewed-state and full checkpoint restore, but **no** per-hunk / per-file accept-reject restore path. Z-31 adds worktree-safe reject from a pre-turn checkpoint, plus DiffPanel Accept/Reject controls.
 
-Accept on disk is a no-op (leave current bytes). Reject restores from `checkpointRef`.
+Accept on disk is a **no-op** (leave current bytes; UI records viewed/leave-bytes state only). Reject restores from the **pre-turn** checkpoint (`fromTurnCount` / `.../ordinal/N-1`).
 
 ## API
 
@@ -16,8 +16,21 @@ Accept on disk is a no-op (leave current bytes). Reject restores from `checkpoin
 | Auth      | `AuthSourceControlWriteScope`                                                                                                     |
 | Pure core | `apps/server/src/checkpointing/HunkRestore.ts`                                                                                    |
 | Writer    | `apps/server/src/checkpointing/CheckpointSelectionRestore.ts`                                                                     |
+| Client    | `packages/client-runtime/src/state/vcs.ts` → `rejectCheckpointSelection`                                                          |
+| UI        | `apps/web/src/components/diffs/CheckpointDiffFileActions.tsx` in turn DiffPanel file headers                                      |
 
 Writes only inside the worktree; `..` / absolute relative paths are refused.
+
+## UI entry points
+
+| Control                 | Behavior                                                                |
+| ----------------------- | ----------------------------------------------------------------------- |
+| File header ✓ (Accept)  | Leave-bytes — marks accepted in-session; **no RPC / no disk write**     |
+| File header ✕ (Reject)  | `selection: { kind: "file" }` against pre-turn `checkpointRef` + `cwd`  |
+| File header ↩ hunk menu | Per-hunk Reject (`hunkIndex`) and Accept-leave-bytes                    |
+| Shown when              | DiffPanel scope is a **turn** checkpoint with a resolvable pre-turn ref |
+
+**Keyboard shortcuts:** DiffPanel has no existing shortcut pattern for file actions; shortcuts were **skipped** (document here). J06 Electron can add them later if product wants.
 
 ## Acceptance mapping
 
@@ -28,6 +41,8 @@ Writes only inside the worktree; `..` / absolute relative paths are refused.
 | Rejecting a file restores the whole file         | Reject `b.txt` → checkpoint content                                                                                  |
 | Accepted changes stay                            | `c.txt` and remaining `a.txt` hunk untouched                                                                         |
 | Negative: restore writing outside the hunk fails | `buggyRejectHunkWritingOutside` + `assertChangeConfinedToHunk` → `ok: false`; production path re-checks before write |
+| UI payload / leave-bytes helpers                 | `checkpointSelectionActions.logic.test.ts`                                                                           |
+| Client RPC command                               | `packages/client-runtime/src/state/vcs.test.ts` — rejects a checkpoint selection over VCS RPC                        |
 
 ## Tests run
 
@@ -40,10 +55,18 @@ vp test run src/checkpointing/HunkRestore.test.ts \
 # packages/contracts
 vp test run src/rpc.test.ts -t "Z-31"
 # → 1 passed
+
+# packages/client-runtime
+vp test run src/state/vcs.test.ts -t "rejects a checkpoint selection"
+# → 1 passed | 12 skipped
+
+# apps/web
+vp test run src/components/diffs/checkpointSelectionActions.logic.test.ts
+# → 1 file, 5 passed
 ```
 
-## J06 / UI gaps (remaining)
+## Remaining gaps
 
-- Diff panel buttons + keyboard shortcuts for accept/reject are **not** wired yet.
-- `scripts/journeys/j06-review-diff.ts` remains a stub that points at this API for Electron E2E.
-- Client viewed/accept state UI for agent turn diffs (vs PR viewed-state) is still open.
+- `scripts/journeys/j06-review-diff.ts` remains a stub (Electron E2E against installed build).
+- No DiffPanel keyboard shortcuts (no prior shortcut pattern in the panel).
+- Accept is session-local leave-bytes UI only (not persisted like PR files-viewed).
