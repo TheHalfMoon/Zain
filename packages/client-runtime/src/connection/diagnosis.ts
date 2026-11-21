@@ -1,6 +1,6 @@
 import {
-  t3ConnectTroubleshootingUrl,
-  type T3ConnectTroubleshootingSection,
+  zainConnectTroubleshootingUrl,
+  type ZainConnectTroubleshootingSection,
 } from "@thehalfmoon/contracts";
 import type { RelayEnvironmentStatusResponse } from "@thehalfmoon/contracts/relay";
 import * as DateTime from "effect/DateTime";
@@ -234,10 +234,10 @@ function steps(host: string, located: Located, failure: ConnectionAttemptError |
 function helpSection(
   located: Located,
   failure: ConnectionAttemptError | null,
-): T3ConnectTroubleshootingSection {
+): ZainConnectTroubleshootingSection {
   switch (located.cause) {
     case "offline":
-      return "this-device-cant-reach-t3-connect";
+      return "this-device-cant-reach-zain-connect";
     case "outdated":
       return "the-host-runs-an-older-zain";
     case "clock_skew":
@@ -247,7 +247,7 @@ function helpSection(
     case "tunnel_not_enabled":
       return "sign-in-account-or-link-problems";
     case "relay_error":
-      return "t3-connect-returned-an-error";
+      return "zain-connect-returned-an-error";
     case "released":
     case "tunnel_down":
     case "tunnel_pending":
@@ -260,7 +260,7 @@ function helpSection(
     case "refused":
     case "timeout":
     case "unknown":
-      return "the-t3-connect-address-does-not-resolve-or-answer";
+      return "the-zain-connect-address-does-not-resolve-or-answer";
     case null:
       break;
   }
@@ -270,13 +270,13 @@ function helpSection(
     failure?.reason === "timeout";
   switch (located.hop) {
     case "device":
-      return "this-device-cant-reach-t3-connect";
+      return "this-device-cant-reach-zain-connect";
     case "relay":
       return failure?.reason === "authentication"
         ? "sign-in-account-or-link-problems"
-        : "this-device-cant-reach-t3-connect";
+        : "this-device-cant-reach-zain-connect";
     case "tunnel":
-      return onThisDevice ? "this-device-cant-reach-t3-connect" : "the-hosts-tunnel-is-offline";
+      return onThisDevice ? "this-device-cant-reach-zain-connect" : "the-hosts-tunnel-is-offline";
     case "server":
       return failure?.reason === "authentication" || failure?.reason === "permission"
         ? "sign-in-account-or-link-problems"
@@ -359,7 +359,7 @@ export function presentConnectionDiagnosis(
     facts,
     moreInfoUrl:
       relayPath || located.cause === "session_pending"
-        ? t3ConnectTroubleshootingUrl(helpSection(located, failure))
+        ? zainConnectTroubleshootingUrl(helpSection(located, failure))
         : null,
   };
 }

@@ -96,7 +96,7 @@ export const reconcileService = Effect.fn("cli.service.reconcile")(function* (op
     return { changed: false, status } satisfies ServiceReconcileResult;
   }
   if (status.supported && !status.installed) {
-    // A new service listens on this machine only, until `t3 up` opens the local network.
+    // A new service listens on this machine only, until `zain up` opens the local network.
     const { entries } = yield* readServiceEnv(baseDir);
     if (entries.ZAIN_LAN === undefined && entries.ZAIN_HOST === undefined) {
       yield* writeServiceEnv(baseDir, { ZAIN_LAN: "false" });
@@ -136,7 +136,7 @@ function formatProtection(
   return [
     protection.unprotected === undefined
       ? `  Memory protection: on${protection.setByProtect ? " (t3 service protect)" : ""}`
-      : `  Memory protection: off, ${protection.unprotected} grants none. Run \`t3 service protect\`.`,
+      : `  Memory protection: off, ${protection.unprotected} grants none. Run \`zain service protect\`.`,
     ...(protection.oomScoreAdj === undefined ? [] : [`  OOM score: ${protection.oomScoreAdj}`]),
   ];
 }
@@ -150,7 +150,7 @@ function formatServiceStatus(
     return "Zain service\n  Status: unavailable on this machine\n  Supported on: Linux with systemd, macOS with launchd";
   }
   if (!status.installed) {
-    return "Zain service\n  Status: not installed\n  Next: Run `t3 service install`.";
+    return "Zain service\n  Status: not installed\n  Next: Run `zain service install`.";
   }
   const installedVersion = status.installedVersion ?? cliVersion;
   const problems = (status.problems ?? []).map(
@@ -168,7 +168,7 @@ function formatServiceStatus(
       `  Logs: ${status.logPath}`,
       ...formatProtection(protection),
       ...problems,
-      `  Next: Run \`t3 update ${installedVersion}\` to match it, or pass \`--allow-downgrade\` to \`t3 service install\` explicitly.`,
+      `  Next: Run \`zain update ${installedVersion}\` to match it, or pass \`--allow-downgrade\` to \`zain service install\` explicitly.`,
     ].join("\n");
   }
   return [
@@ -178,7 +178,7 @@ function formatServiceStatus(
     `  Logs: ${status.logPath}`,
     ...formatProtection(protection),
     ...problems,
-    ...(status.current ? [] : ["  Next: Run `t3 service install` to repair it."]),
+    ...(status.current ? [] : ["  Next: Run `zain service install` to repair it."]),
   ].join("\n");
 }
 
@@ -201,7 +201,7 @@ const serviceReconcileFlags = {
 
 const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pipe(
   Command.withDescription(
-    "Install Zain as a background service for this user. `t3 up` also chooses how your other devices reach it.",
+    "Install Zain as a background service for this user. `zain up` also chooses how your other devices reach it.",
   ),
   Command.withHandler((flags) =>
     runServiceCommand(
@@ -216,7 +216,7 @@ const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pip
         }
         yield* Console.log(formatServiceChange(result));
         if (!result.previouslyInstalled) {
-          yield* Console.log("Run `t3 up` to choose how your other devices reach it.");
+          yield* Console.log("Run `zain up` to choose how your other devices reach it.");
         }
       }),
     ),
@@ -224,14 +224,14 @@ const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pip
 );
 
 const serviceUpdateCommand = Command.make("update", serviceReconcileFlags).pipe(
-  Command.withDescription("Deprecated. Run `t3 update` to move to a newer release."),
+  Command.withDescription("Deprecated. Run `zain update` to move to a newer release."),
   Command.unlisted,
   Command.withHandler((flags) =>
     runServiceCommand(
       flags,
       Effect.gen(function* () {
         yield* Console.log(
-          "`t3 service update` is deprecated: run `t3 update` to move to a newer release, or `t3 service install` to repair the service. Repairing now.",
+          "`zain service update` is deprecated: run `zain update` to move to a newer release, or `zain service install` to repair the service. Repairing now.",
         );
         const result = yield* reconcileService({ allowDowngrade: flags.allowDowngrade });
         if (!result.changed) {
@@ -248,7 +248,7 @@ const serviceUpdateCommand = Command.make("update", serviceReconcileFlags).pipe(
 
 const serviceRestartCommand = Command.make("restart", projectLocationFlags).pipe(
   Command.withDescription(
-    "Restart the background service. Picks up a version installed by `t3 update` that was not restarted at the time.",
+    "Restart the background service. Picks up a version installed by `zain update` that was not restarted at the time.",
   ),
   Command.withHandler((flags) =>
     runServiceCommand(
@@ -290,7 +290,7 @@ const serviceUninstallCommand = Command.make("uninstall", projectLocationFlags).
           path.resolve(installedBaseDir) !== path.resolve(baseDir)
         ) {
           yield* Console.log(
-            "The installed service runs another T3 home, so it was not removed. Pass its --base-dir.",
+            "The installed service runs another Zain home, so it was not removed. Pass its --base-dir.",
           );
           return;
         }
@@ -353,7 +353,7 @@ const serviceProtectCommand = Command.make("protect", {
       // Before resolving config, which creates T3 directories that root would then own.
       if ((yield* HostProcess.UserId) === 0) {
         return yield* Console.log(
-          "Run `t3 service protect` as the user that runs Zain, without sudo. It asks for sudo when it needs root.",
+          "Run `zain service protect` as the user that runs Zain, without sudo. It asks for sudo when it needs root.",
         );
       }
       return yield* runServiceCommand(
@@ -390,7 +390,7 @@ const serviceProtectCommand = Command.make("protect", {
             if (!(yield* confirm(flags.yes, "Remove Zain service protection?"))) return;
             yield* ServiceProtection.removeProtection(installed);
             return yield* Console.log(
-              "Removed Zain service protection. The server's OOM score returns to normal after `t3 service restart`.",
+              "Removed Zain service protection. The server's OOM score returns to normal after `zain service restart`.",
             );
           }
 
@@ -399,7 +399,7 @@ const serviceProtectCommand = Command.make("protect", {
               "Keeps Zain running when agents fill this machine's memory:",
               "  - reserves memory for the Zain server, so the kernel takes memory from agents first",
               "  - makes the out-of-memory killer pick agents before the server",
-              "It adds systemd drop-in files and changes nothing else. Undo with `t3 service protect --undo`.",
+              "It adds systemd drop-in files and changes nothing else. Undo with `zain service protect --undo`.",
             ].join("\n"),
           );
           const names = remote.map((unit) => unit.replace(/\.service$/, "")).join(" and ");
@@ -425,7 +425,7 @@ const serviceProtectCommand = Command.make("protect", {
           if (!(yield* confirm(flags.yes, "Apply these settings?"))) return;
           yield* ServiceProtection.applyProtection(plan);
           yield* Console.log(
-            "Protected Zain. Memory protection applies now; the server takes its OOM score after `t3 service restart`. Undo with `t3 service protect --undo`.",
+            "Protected Zain. Memory protection applies now; the server takes its OOM score after `zain service restart`. Undo with `zain service protect --undo`.",
           );
         }).pipe(Effect.provide(ProcessRunner.layer)),
       );

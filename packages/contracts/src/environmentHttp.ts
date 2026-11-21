@@ -458,21 +458,22 @@ export function formatConnectReachable(
  * Sections of docs/user/zain-connect-troubleshooting.md. Each is the GitHub anchor of a
  * heading there; the test fails when a heading is renamed without updating this list.
  */
-export const T3_CONNECT_TROUBLESHOOTING_SECTIONS = [
+export const ZAIN_CONNECT_TROUBLESHOOTING_SECTIONS = [
   "the-hosts-tunnel-is-offline",
   "port-7844-is-blocked-on-the-host",
   "the-tunnel-works-but-zain-does-not-answer",
-  "the-t3-connect-address-does-not-resolve-or-answer",
-  "this-device-cant-reach-t3-connect",
+  "the-zain-connect-address-does-not-resolve-or-answer",
+  "this-device-cant-reach-zain-connect",
   "sign-in-account-or-link-problems",
   "the-clock-is-off",
   "the-host-runs-an-older-zain",
-  "t3-connect-returned-an-error",
+  "zain-connect-returned-an-error",
 ] as const;
-export type T3ConnectTroubleshootingSection = (typeof T3_CONNECT_TROUBLESHOOTING_SECTIONS)[number];
+export type ZainConnectTroubleshootingSection =
+  (typeof ZAIN_CONNECT_TROUBLESHOOTING_SECTIONS)[number];
 
 /** Clients, the CLI, and server logs link here as "More info". */
-export function t3ConnectTroubleshootingUrl(section: T3ConnectTroubleshootingSection): string {
+export function zainConnectTroubleshootingUrl(section: ZainConnectTroubleshootingSection): string {
   return `https://github.com/pingdotgg/zain/blob/main/docs/user/zain-connect-troubleshooting.md#${section}`;
 }
 
@@ -484,12 +485,12 @@ const REACHABILITY_SECTION = {
   edge_unreachable: "port-7844-is-blocked-on-the-host",
   origin_unreachable: "the-tunnel-works-but-zain-does-not-answer",
   unexpected_response: "the-tunnel-works-but-zain-does-not-answer",
-  dns_failed: "the-t3-connect-address-does-not-resolve-or-answer",
-  timeout: "the-t3-connect-address-does-not-resolve-or-answer",
-} satisfies Record<EnvironmentConnectReachabilityCause, T3ConnectTroubleshootingSection>;
+  dns_failed: "the-zain-connect-address-does-not-resolve-or-answer",
+  timeout: "the-zain-connect-address-does-not-resolve-or-answer",
+} satisfies Record<EnvironmentConnectReachabilityCause, ZainConnectTroubleshootingSection>;
 
 export function connectReachabilityHelpUrl(cause: EnvironmentConnectReachabilityCause): string {
-  return t3ConnectTroubleshootingUrl(REACHABILITY_SECTION[cause]);
+  return zainConnectTroubleshootingUrl(REACHABILITY_SECTION[cause]);
 }
 
 export const EnvironmentCloudLinkStateResult = Schema.Struct({
