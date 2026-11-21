@@ -42,6 +42,7 @@ import {
   PATCH_RENDER_PREFIX_ARGS,
   splitNullSeparatedGitStdoutPaths,
 } from "./GitVcsDriverCore.ts";
+import { quarantineUntrackedBeforeClean } from "./CheckpointQuarantine.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
@@ -912,7 +913,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       ];
       const { gitCommonDir, indexPath, headExists } = yield* resolveCaptureRepository(input.cwd);
       const indexId = yield* random.uuidV4();
-      const tempIndexPath = path.join(gitCommonDir, `t3-checkpoint-index-${indexId}`);
+      const tempIndexPath = path.join(gitCommonDir, `zain-checkpoint-index-${indexId}`);
       const commitEnv: NodeJS.ProcessEnv = {
         ...process.env,
         GIT_INDEX_FILE: tempIndexPath,
@@ -1343,6 +1344,16 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         ),
       );
       yield* recreateWorkspace;
+
+      // Z-27: move untracked non-ignored files out of the worktree before clean destroys them.
+      const gitCommonDir = yield* resolveGitCommonDir(input.cwd);
+      yield* quarantineUntrackedBeforeClean({
+        cwd: input.cwd,
+        gitCommonDir,
+        checkpointRef: input.checkpointRef,
+        execute,
+      });
+
       const cleaned = yield* execute({
         operation,
         cwd: input.cwd,
