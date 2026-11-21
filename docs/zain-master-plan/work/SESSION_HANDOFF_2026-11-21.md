@@ -1,39 +1,36 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = `1a7b6b44` (+ later)
+HEAD = `b7865f37` (+ later)
 
 ## Verdict
 
-This autonomous session closed **R0a**, drove **R0b/Z-30 to DONE_UNREVIEWED**, and advanced **R0 Z-11** through registry, gate, probes, Settings, persistence, hosted URL preflight, and per-route budgets.
+Autonomous delivery: **R0a done**, **Z-30 DONE_UNREVIEWED**, **Z-11 nearly complete** (registry, gate, probes, Settings, persistence, hosted URL preflight, budgets, local process-image binding). Remaining Z-11: 20-fixture capability report + founder edit UI polish.
 
 ## Installer
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
 SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`
 
-## Z-11 (IN_PROGRESS — substantial)
+## Z-11 increments
 
-| Piece                           | State                                                                         |
-| ------------------------------- | ----------------------------------------------------------------------------- |
-| Route registry + authorizeRoute | done                                                                          |
-| Turn-start gate                 | done                                                                          |
-| Local capability probes         | done                                                                          |
-| Settings list + Probe           | done                                                                          |
-| `<stateDir>/model-routes.json`  | done                                                                          |
-| Hosted effective URL preflight  | done (`31d4d030`) — refuses nararouter / unauthorized remotes with zero fetch |
-| Per-route token/time budgets    | done — `maxTokensPerSession` / `maxDurationMs`; gate refuses when exhausted   |
-
-Still open: OpenCode local lane process-image binding, production `recordTokens` from turn completion, 20-fixture capability report, founder UI to edit allowlists/budgets.
-
-## Z-30
-
-**DONE_UNREVIEWED** — J01/J06/J18/J21 PASSED.
+| #   | Piece                    | Commit     |
+| --- | ------------------------ | ---------- |
+| 1   | Registry sketch          | `c44f4502` |
+| 2   | Turn-start gate          | `0c193ad0` |
+| 3   | Capability probes        | `cb76bac2` |
+| 4   | Settings list            | `c5d772d5` |
+| 5   | Settings Probe           | `4035ee86` |
+| 6   | Persistence              | `0d7f253c` |
+| 7   | Hosted URL preflight     | `31d4d030` |
+| 8   | Per-route budgets        | `a456352c` |
+| 9   | Local process-image bind | `a758c6b5` |
 
 ## Next
 
-1. Z-11 local process-image binding + turn-completion budget accounting
-2. R0 recovery / a11y
-3. Founder review of DONE_UNREVIEWED gates
+1. Z-11: 20-fixture local capability report (or honest scaled fixture set)
+2. Mark Z-11 DONE_UNREVIEWED when report lands
+3. R0 recovery / a11y
+4. Founder review of DONE_UNREVIEWED (Z-22, Z-30, Z-31)
 
 No publish without founder approval.
