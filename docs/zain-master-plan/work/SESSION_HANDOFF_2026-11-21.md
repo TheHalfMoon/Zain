@@ -1,7 +1,7 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = (see git after Kill Terminal / J21_PASSED commit)
+HEAD = `4a4f26e5`
 
 ## Verdict
 
