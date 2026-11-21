@@ -48,7 +48,7 @@ CAP-46,E Security,Secrets in OS keyring or provider CLI only,R0b,Security system
 CAP-47,E Security,Destructive-operation guards and quarantine,R0b,Tool execution broker,REIMPLEMENT,,Z-27;Z-19,GATE-SEC-03;GATE-J18,Lesson from public agent drive-wipe reports,PLANNED,
 CAP-48,E Security,No telemetry or donor egress,R0a,Application shell,ADAPT,SRC-T3,Q-03;F-05,GATE-R0A-EXIT;GATE-PRIV-04,Gap: privacy,PLANNED,
 CAP-49,F Design,Zain design language and product identity,R0,UI architecture,REIMPLEMENT,,Z-17;F-03,GATE-ID-01,,PLANNED,
-CAP-50,F Design,"Accessibility baseline (keyboard, focus, contrast, screen-reader terminal)",R0,UI architecture,ADAPT,SRC-T3,F-14;I-11,GATE-A11Y-01,Table stakes,PLANNED,
+CAP-50,F Design,"Accessibility baseline (keyboard, focus, contrast, screen-reader terminal)",R0,UI architecture,ADAPT,SRC-T3,F-14;I-11,GATE-A11Y-01,Table stakes,PLANNED,F-14 Increment 1 inventory 2026-11-21 (keyboard+focus); GATE-A11Y-01 still NOT_MET; I-11 terminal SR later
 CAP-51,F Design,Onboarding and model setup,R0,UI architecture,ADAPT,SRC-T3,F-16;Z-11,GATE-J03,,PLANNED,
 CAP-52,F Design,Design Studio canvas,R4,Design studio,REIMPLEMENT,SRC-EXCALIDRAW;SRC-STYLEDICT,D-01;D-02;D-03;D-04;D-05;D-06;D-07;D-08,,Claude Design,PLANNED,Zain-built canvas (V3 ADR-003); element-to-source via Onlook is DEFER (SRC-ONLOOK)
 CAP-53,Platform,Headless runner and phone approvals,R7,Remote,REIMPLEMENT,SRC-WINSVC,R-01;R-03,,"Cursor iPhone control, Antigravity remote",PLANNED,
