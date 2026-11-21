@@ -358,11 +358,8 @@ export async function runLiveProviderStep(page: Page) {
   }
 }
 
-/**
- * Replay path: select Replay (dev) → Showcase, send a turn, wait for showcase transcript text.
- * Does NOT pass on the fixture's pre-seeded assistant bubble.
- */
-export async function runReplayProviderStep(page: Page) {
+/** Select Showcase + send "go"; returns once the turn is in flight. */
+async function beginReplayShowcaseTurn(page: Page) {
   await focusChatComposer(page);
   const selected = await selectReplayShowcase(page);
   if (!selected) {
@@ -390,6 +387,54 @@ export async function runReplayProviderStep(page: Page) {
   } else {
     await page.keyboard.press("Control+Enter");
   }
+}
+
+/**
+ * Z-21 mid-turn: start Showcase replay and return as soon as the early assistant
+ * chunk is visible — leave the turn in-flight (do not approve edit permission).
+ */
+export async function startReplayShowcaseUntilEarly(page: Page) {
+  await beginReplayShowcaseTurn(page);
+
+  const early = page
+    .locator('[data-message-role="assistant"]')
+    .filter({ hasText: SHOWCASE_ASSISTANT_EARLY_MARKER })
+    .first();
+  // Plan text also contains "clamp helper" before the assistant bubble; either proves stream.
+  const planEarly = page.getByText(/Add a clamp helper/i).first();
+
+  const deadline = Date.now() + PROVIDER_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (await early.isVisible().catch(() => false)) {
+      console.log(`JOURNEY_REPLAY_ASSISTANT_EARLY=${SHOWCASE_ASSISTANT_EARLY_MARKER}`);
+      return;
+    }
+    if (await planEarly.isVisible().catch(() => false)) {
+      console.log("JOURNEY_REPLAY_ASSISTANT_EARLY=plan:Add a clamp helper");
+      return;
+    }
+    await NodeTimersPromises.setTimeout(250);
+  }
+  throw new Error(
+    `Replay showcase early stream not observed (expected "${SHOWCASE_ASSISTANT_EARLY_MARKER}" mid-turn)`,
+  );
+}
+
+/** Composer must accept input after crash restore (thread re-openable / re-sendable). */
+export async function assertComposerReady(page: Page) {
+  const composer = await focusChatComposer(page);
+  await composer.click({ timeout: 5_000 });
+  await page.keyboard.type(" ", { delay: 5 });
+  await page.keyboard.press("Backspace");
+  console.log("JOURNEY_COMPOSER_READY=true");
+}
+
+/**
+ * Replay path: select Replay (dev) → Showcase, send a turn, wait for showcase transcript text.
+ * Does NOT pass on the fixture's pre-seeded assistant bubble.
+ */
+export async function runReplayProviderStep(page: Page) {
+  await beginReplayShowcaseTurn(page);
 
   // Early chunk proves the replay agent streamed; do not match fixture text.
   const early = page

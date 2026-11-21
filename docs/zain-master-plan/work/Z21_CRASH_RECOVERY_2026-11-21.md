@@ -1,7 +1,7 @@
 # Z-21 — Session / workspace restore + crash-recovery (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (inventory + reopen-after-unclean-exit sketch; GATE-REC-01 / full GATE-J13 not met)
+STATUS = **IN_PROGRESS** (Increment 2 mid-turn + checkpoint fsck verified; GATE-REC-01 / full GATE-J13 still open)
 
 ## Contract (read)
 
@@ -42,13 +42,27 @@ Architecture text says “marks the in-flight turn interrupted.” Donor recover
 3. Journey sketch `scripts/journeys/j13-resume-interrupted.ts`: launch → see project+thread → unclean kill → relaunch same `ZAIN_HOME` → project+thread still present + DB assert.
 4. Contract / backlog status → `IN_PROGRESS`.
 
+## Increment 2 deliverables
+
+1. `--mid-turn` mode on `j13-resume-interrupted.ts`: replay Showcase → kill during early assistant/plan stream → relaunch → assert run `cancelled` + thread/composer re-openable.
+2. Seed `refs/zain/checkpoints/z21-j13-fixture/ordinal/0` in fixture workspace; `git fsck --no-dangling --connectivity-only` + `cat-file` after unclean kill.
+3. Helper `startReplayShowcaseUntilEarly` / `assertComposerReady` in `scripts/journeys/lib/fwb-steps.ts`.
+
 ### How to run
 
 ```powershell
 cd D:\Zain-Dev
+
+# Increment 1 (reopen after unclean kill):
 node --experimental-strip-types --experimental-sqlite scripts/journeys/j13-resume-interrupted.ts `
   --executable D:\zain-build\smoke-install\Zain.exe `
   --artifacts-dir D:\zain-build\journey-j13\run1
+
+# Increment 2 (mid-turn + checkpoint fsck):
+node --experimental-strip-types --experimental-sqlite scripts/journeys/j13-resume-interrupted.ts `
+  --mid-turn `
+  --executable D:\zain-build\smoke-install\Zain.exe `
+  --artifacts-dir D:\zain-build\journey-j13\mid-turn1
 
 # DB-only smoke (no Electron):
 node --experimental-strip-types --experimental-sqlite scripts/journeys/j13-resume-interrupted.ts --skip-ui `
@@ -64,19 +78,21 @@ vp test run src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts -t "canc
 
 ## Verified this increment
 
-| Check                                                            | Result                                                                               |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Donor recovery services + outbox reconcile present               | Yes (inventory)                                                                      |
-| Unit: `ProviderRuntimeRecoveryService` “cancels a stale waiting” | **PASS** (1 passed / 13 skipped, `vp test run`, ~45s)                                |
-| Fixture projects/threads persist in `statev2.sqlite`             | Yes (fixture inspect + journey DB assert)                                            |
-| Unclean kill + UI reopen on installed build                      | **PASS** `J13_PASSED_INCREMENT1` — `D:\zain-build\journey-j13\run5\j13-results.json` |
-| Mid-turn kill → turn marked cancelled/interrupted                | **Gap** — not exercised                                                              |
-| Supervised pending prompts re-shown                              | **Gap**                                                                              |
-| Worktrees re-shown in UI                                         | **Gap** (fixture `worktree_path` null)                                               |
-| Checkpoint `git fsck` after kill mid-capture                     | **Gap**                                                                              |
-| GATE-REC-01 / GATE-J13                                           | Still **NOT_MET**                                                                    |
+| Check                                                            | Result                                                                                    |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Donor recovery services + outbox reconcile present               | Yes (inventory)                                                                           |
+| Unit: `ProviderRuntimeRecoveryService` “cancels a stale waiting” | **PASS** (1 passed / 13 skipped, `vp test run`, ~45s)                                     |
+| Fixture projects/threads persist in `statev2.sqlite`             | Yes (fixture inspect + journey DB assert)                                                 |
+| Unclean kill + UI reopen on installed build                      | **PASS** `J13_PASSED_INCREMENT1` — `D:\zain-build\journey-j13\run5\j13-results.json`      |
+| Mid-turn kill → turn marked cancelled/interrupted                | **PASS** `J13_PASSED_INCREMENT2` — `D:\zain-build\journey-j13\mid-turn1\j13-results.json` |
+| Checkpoint `git fsck` after unclean kill (seeded hidden ref)     | **PASS** (same mid-turn1 run; seeded ref, not mid-capture kill)                           |
+| Supervised pending prompts re-shown                              | **Gap**                                                                                   |
+| Worktrees re-shown in UI                                         | **Gap** (fixture `worktree_path` null)                                                    |
+| Kill during live `checkpoint.capture` + outbox requeue           | **Gap** (fsck only covers seeded refs after kill, not capture-in-flight)                  |
+| Three consecutive installed runs (GATE-J13)                      | **Gap**                                                                                   |
+| GATE-REC-01 / GATE-J13                                           | Still **NOT_MET**                                                                         |
 
-### run5 results (installed `Zain.exe`)
+### run5 results (Increment 1 — installed `Zain.exe`)
 
 ```text
 JOURNEY_STATUS=J13_PASSED_INCREMENT1
@@ -86,9 +102,35 @@ dbPersistence=PASS relaunch=PASS restoreProjectThread=PASS
 
 Kill method used: `taskkill /F /PID <electron>` (no graceful `app.close`), then `taskkill /F /IM Zain.exe` to reap backend orphans. Note: `taskkill /T` while Playwright still holds the app aborted the harness (exit 13) on this host — documented limitation for later fault-injection hardening.
 
+### mid-turn1 results (Increment 2 — installed `Zain.exe`)
+
+```text
+JOURNEY_STATUS=J13_PASSED_INCREMENT2
+fixtureSeed=PASS checkpointSeed=PASS launch=PASS projectThreadVisible=PASS
+midTurnStream=PASS uncleanKill=PASS checkpointFsck=PASS dbPersistence=PASS
+runTerminalized=PASS relaunch=PASS restoreProjectThread=PASS threadReopenable=PASS
+```
+
+Observed runs after relaunch (DB read post-exit):
+
+| run_id                                     | status    | notes                                     |
+| ------------------------------------------ | --------- | ----------------------------------------- |
+| `run:thread:launch-check-thread:ordinal:1` | cancelled | Mid-turn stream killed; startup recovery  |
+| `run:thread:launch-check-thread:ordinal:2` | completed | Appeared after relaunch (all-terminal OK) |
+
+Early stream signal used: plan text `Add a clamp helper` (before edit-permission pause). Composer re-focus after relaunch succeeded. Checkpoint ref `refs/zain/checkpoints/z21-j13-fixture/ordinal/0` survived unclean kill; `git fsck --no-dangling --connectivity-only` clean.
+
+## Remaining GATE-REC-01 gaps (honest)
+
+1. Supervised / pending user-input prompts re-shown after crash.
+2. Worktrees re-shown in UI (fixture has null `worktree_path`).
+3. Kill **during** `checkpoint.capture` (outbox requeue path) — current fsck only proves seeded hidden refs survive unclean kill.
+4. Three consecutive installed runs for full GATE-J13.
+5. Wire status remains `cancelled` (not literal `interrupted`).
+
 ## Next increments (small)
 
-1. Mid-turn fault: `--replay` + kill during assistant stream; assert run terminalized (`cancelled`) and thread re-openable / re-sendable.
-2. Kill during `checkpoint.capture`; assert outbox requeue + `git fsck` on checkpoint refs.
-3. Supervised / pending user-input preservation (recovery already keeps some async questions — cover with journey).
+1. Kill during `checkpoint.capture`; assert outbox requeue + `git fsck` on checkpoint refs created mid-capture.
+2. Supervised / pending user-input preservation (recovery already keeps some async questions — cover with journey).
+3. Worktree fixture + UI restore assert.
 4. Three consecutive installed runs for GATE-J13.

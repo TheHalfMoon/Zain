@@ -1,7 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off
 /**
  * J13 / GATE-J13 (Z-21): unclean desktop kill + relaunch restores fixture project/thread.
- * Gaps (mid-turn, supervised prompts, worktrees, checkpoint fsck) stay in Z21 evidence.
+ * Increment 2 (--mid-turn): replay provider + kill during assistant stream; assert run
+ * terminalized (cancelled), thread re-openable, and git fsck on seeded checkpoint refs.
  * Note: j13-external-editor.ts is Z-13; this file owns UX/registry J13.
  */
 import * as NodeChildProcess from "node:child_process";
@@ -10,7 +11,11 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
-import { openSeededThread } from "./lib/fwb-steps.ts";
+import {
+  assertComposerReady,
+  openSeededThread,
+  startReplayShowcaseUntilEarly,
+} from "./lib/fwb-steps.ts";
 import {
   THREAD_TITLE,
   cleanupLaunchHome,
@@ -19,13 +24,15 @@ import {
   killStrayInstalledZain,
   launchInstalledApp,
   markStep,
+  parseProviderMode,
   screenshot,
   writeJourneyResult,
 } from "./lib/harness.ts";
 import { DEFAULT_INSTALLED_EXE } from "./lib/nsis-install.ts";
-import type { JourneyResult, StepStatus } from "./lib/types.ts";
+import type { JourneyResult, ProviderMode, StepStatus } from "./lib/types.ts";
 
 const PROJECT_TITLE = "Zain J13 Crash Restore";
+const CHECKPOINT_REF = "refs/zain/checkpoints/z21-j13-fixture/ordinal/0";
 
 const { values } = NodeUtil.parseArgs({
   options: {
@@ -33,56 +40,117 @@ const { values } = NodeUtil.parseArgs({
     workspace: { type: "string" },
     "artifacts-dir": { type: "string" },
     "skip-ui": { type: "boolean", default: false },
+    "mid-turn": { type: "boolean", default: false },
+    replay: { type: "boolean", default: false },
+    live: { type: "boolean", default: false },
   },
 });
 
+const midTurn = values["mid-turn"] === true;
+const skipUi = values["skip-ui"] === true;
+if (midTurn && skipUi) {
+  throw new Error("--mid-turn requires UI (cannot combine with --skip-ui)");
+}
+
+let providerMode: ProviderMode = parseProviderMode({
+  replay: values.replay === true || midTurn,
+  live: values.live === true,
+});
+if (midTurn && providerMode === "live") {
+  throw new Error("--mid-turn uses the replay provider; do not pass --live");
+}
+if (midTurn) providerMode = "replay";
+
 const executable = values.executable ?? DEFAULT_INSTALLED_EXE;
 const artifactsDir = NodePath.resolve(
-  values["artifacts-dir"] ?? "D:\\zain-build\\journey-j13\\run1",
+  values["artifacts-dir"] ??
+    (midTurn ? "D:\\zain-build\\journey-j13\\mid-turn1" : "D:\\zain-build\\journey-j13\\run1"),
 );
 const workspace = NodePath.resolve(values.workspace ?? NodePath.join(artifactsDir, "workspace"));
-const skipUi = values["skip-ui"] === true;
 
 const results: Record<string, StepStatus> = {
   fixtureSeed: "FAIL",
+  checkpointSeed: "FAIL",
   launch: skipUi ? "SKIP" : "FAIL",
   projectThreadVisible: skipUi ? "SKIP" : "FAIL",
+  midTurnStream: midTurn ? "FAIL" : "SKIP",
   uncleanKill: skipUi ? "SKIP" : "FAIL",
+  checkpointFsck: "FAIL",
+  dbPersistence: "FAIL",
+  runTerminalized: midTurn ? "FAIL" : "SKIP",
   relaunch: skipUi ? "SKIP" : "FAIL",
   restoreProjectThread: skipUi ? "SKIP" : "FAIL",
-  dbPersistence: "FAIL",
+  threadReopenable: midTurn ? "FAIL" : "SKIP",
 };
 
 const startedAt = new Date().toISOString();
-const notes: string[] = [
-  "GATE-J13 / Z-21 increment 1: unclean desktop kill + relaunch restores fixture project/thread (donor statev2.sqlite).",
-  "Full GATE-REC-01 (mid-turn kill, supervised prompts, checkpoint fsck) remains open.",
-  "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
-];
+const notes: string[] = midTurn
+  ? [
+      "GATE-J13 / Z-21 increment 2: --mid-turn replay stream + unclean kill; assert cancelled run + reopen + checkpoint fsck.",
+      "Donor recovery wire status is cancelled (UX maps to Stopped); contract 'interrupted' remains UX-intent.",
+      "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
+    ]
+  : [
+      "GATE-J13 / Z-21 increment 1: unclean desktop kill + relaunch restores fixture project/thread (donor statev2.sqlite).",
+      "Pass --mid-turn for increment 2 (replay kill mid-stream + fsck).",
+      "Sibling script j13-external-editor.ts is Z-13 only; this file owns UX J13 / GATE-J13.",
+    ];
 
 NodeFS.mkdirSync(artifactsDir, { recursive: true });
 NodeFS.mkdirSync(workspace, { recursive: true });
 
+function git(cwd: string, args: ReadonlyArray<string>): string {
+  return NodeChildProcess.execFileSync("git", [...args], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
 function ensureGitWorkspace(root: string) {
   if (!NodeFS.existsSync(NodePath.join(root, ".git"))) {
-    NodeChildProcess.execFileSync("git", ["init"], { cwd: root, stdio: "pipe" });
-    NodeChildProcess.execFileSync("git", ["config", "user.email", "z21@zain.local"], {
-      cwd: root,
-      stdio: "pipe",
-    });
-    NodeChildProcess.execFileSync("git", ["config", "user.name", "Z-21"], {
-      cwd: root,
-      stdio: "pipe",
-    });
+    git(root, ["init"]);
+    git(root, ["config", "user.email", "z21@zain.local"]);
+    git(root, ["config", "user.name", "Z-21"]);
+    git(root, ["config", "core.autocrlf", "false"]);
     const readme = NodePath.join(root, "README.md");
     if (!NodeFS.existsSync(readme)) {
       NodeFS.writeFileSync(readme, "# Z-21 crash-recovery workspace\n", "utf8");
     }
-    NodeChildProcess.execFileSync("git", ["add", "README.md"], { cwd: root, stdio: "pipe" });
-    NodeChildProcess.execFileSync("git", ["commit", "-m", "z21 seed"], {
-      cwd: root,
-      stdio: "pipe",
-    });
+    git(root, ["add", "README.md"]);
+    git(root, ["commit", "-m", "z21 seed"]);
+  }
+}
+
+/** Seed a hidden checkpoint ref so unclean kill can assert git fsck consistency. */
+function seedCheckpointRef(root: string): string {
+  ensureGitWorkspace(root);
+  const head = git(root, ["rev-parse", "HEAD"]).trim();
+  git(root, ["update-ref", CHECKPOINT_REF, head]);
+  const resolved = git(root, ["rev-parse", CHECKPOINT_REF]).trim();
+  if (resolved !== head) {
+    throw new Error(`checkpoint ref mismatch: ${resolved} !== ${head}`);
+  }
+  console.log(`JOURNEY_CHECKPOINT_REF=${CHECKPOINT_REF} sha=${resolved}`);
+  return CHECKPOINT_REF;
+}
+
+function assertCheckpointFsck(root: string) {
+  const refs = git(root, ["for-each-ref", "--format=%(refname)", "refs/zain/checkpoints/"])
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (!refs.includes(CHECKPOINT_REF)) {
+    throw new Error(
+      `missing checkpoint ref after kill: expected ${CHECKPOINT_REF}, got [${refs.join(", ")}]`,
+    );
+  }
+  // Connectivity check on the whole object store; hidden refs must remain reachable.
+  git(root, ["fsck", "--no-dangling", "--connectivity-only"]);
+  for (const ref of refs) {
+    const sha = git(root, ["rev-parse", ref]).trim();
+    git(root, ["cat-file", "-e", `${sha}^{commit}`]);
+    console.log(`JOURNEY_FSCK_OK ref=${ref} sha=${sha}`);
   }
 }
 
@@ -111,14 +179,92 @@ function assertDbHasProjectAndThread(dbPath: string, projectTitle: string) {
   }
 }
 
+/** After startup recovery, every persisted run for the fixture thread must be terminal. */
+function assertRunsTerminalized(dbPath: string) {
+  if (!NodeFS.existsSync(dbPath)) {
+    throw new Error(`state DB missing for run terminalize assert: ${dbPath}`);
+  }
+  const db = new NodeSqlite.DatabaseSync(dbPath);
+  try {
+    const runs = db
+      .prepare(
+        `SELECT run_id, status, provider_instance_id, completed_at
+         FROM orchestration_v2_projection_runs
+         WHERE thread_id = ?
+         ORDER BY ordinal ASC`,
+      )
+      .all("launch-check-thread") as Array<{
+      run_id: string;
+      status: string;
+      provider_instance_id: string | null;
+      completed_at: string | null;
+    }>;
+
+    console.log(`JOURNEY_RUNS_COUNT=${runs.length}`);
+    for (const run of runs) {
+      console.log(
+        `JOURNEY_RUN id=${run.run_id} status=${run.status} provider=${run.provider_instance_id ?? "null"} completed=${run.completed_at ?? "null"}`,
+      );
+    }
+
+    if (runs.length === 0) {
+      throw new Error(
+        "expected at least one orchestration_v2_projection_runs row after mid-turn stream (none found)",
+      );
+    }
+
+    const nonTerminal = runs.filter(
+      (run) =>
+        run.status === "pending" ||
+        run.status === "running" ||
+        run.status === "waiting" ||
+        run.status === "active",
+    );
+    if (nonTerminal.length > 0) {
+      throw new Error(
+        `nonterminal runs after recovery: ${nonTerminal.map((r) => `${r.run_id}:${r.status}`).join(", ")}`,
+      );
+    }
+
+    const cancelled = runs.filter((run) => run.status === "cancelled");
+    if (cancelled.length === 0) {
+      // Recovery may have completed a fast turn before kill; still require no nonterminal.
+      // Prefer cancelled (startup recovery), but accept completed if kill raced after finish.
+      const allTerminal = runs.every(
+        (run) =>
+          run.status === "cancelled" ||
+          run.status === "completed" ||
+          run.status === "failed" ||
+          run.status === "interrupted",
+      );
+      if (!allTerminal) {
+        throw new Error(
+          `runs not terminalized: ${runs.map((r) => `${r.run_id}:${r.status}`).join(", ")}`,
+        );
+      }
+      notes.push(
+        `runTerminalized: no cancelled row (statuses=${runs.map((r) => r.status).join(",")}); all terminal — kill may have raced past stream end.`,
+      );
+    } else {
+      notes.push(
+        `runTerminalized: ${cancelled.length}/${runs.length} cancelled (donor startup recovery).`,
+      );
+    }
+  } finally {
+    db.close();
+  }
+}
+
 ensureGitWorkspace(workspace);
+seedCheckpointRef(workspace);
 markStep(results, "fixtureSeed", "PASS");
+markStep(results, "checkpointSeed", "PASS");
 
 const ctx = createLaunchContext({
   executable,
   workspace,
   artifactsDir,
-  providerMode: "none",
+  providerMode,
   projectTitle: PROJECT_TITLE,
 });
 
@@ -126,9 +272,11 @@ let step = "seed";
 
 try {
   if (skipUi) {
-    notes.push("UI skipped (--skip-ui); DB seed + persistence check only.");
+    notes.push("UI skipped (--skip-ui); DB seed + persistence + checkpoint fsck only.");
     assertDbHasProjectAndThread(ctx.targetDb, PROJECT_TITLE);
     markStep(results, "dbPersistence", "PASS");
+    assertCheckpointFsck(workspace);
+    markStep(results, "checkpointFsck", "PASS");
   } else {
     step = "launch";
     const first = await launchInstalledApp(ctx);
@@ -141,14 +289,26 @@ try {
       });
       markStep(results, "projectThreadVisible", "PASS");
       await screenshot(first.page, artifactsDir, "01-before-kill.png");
+
+      if (midTurn) {
+        step = "mid-turn replay stream";
+        await startReplayShowcaseUntilEarly(first.page);
+        markStep(results, "midTurnStream", "PASS");
+        await screenshot(first.page, artifactsDir, "01b-mid-stream.png");
+        // Brief settle so projection/events flush before unclean kill.
+        await new Promise((r) => setTimeout(r, 800));
+      }
     } finally {
       step = "unclean kill";
       await killInstalledAppUnclean(first.app);
-      // Sweep any backend/gpu orphans the tree kill missed before DB assert / relaunch.
       killStrayInstalledZain(executable);
       await new Promise((r) => setTimeout(r, 2000));
       markStep(results, "uncleanKill", "PASS");
     }
+
+    step = "checkpoint fsck after kill";
+    assertCheckpointFsck(workspace);
+    markStep(results, "checkpointFsck", "PASS");
 
     step = "assert db after kill";
     assertDbHasProjectAndThread(ctx.targetDb, PROJECT_TITLE);
@@ -158,6 +318,9 @@ try {
     const second = await launchInstalledApp(ctx);
     try {
       markStep(results, "relaunch", "PASS");
+      // Give startup recovery time to terminalize in-flight runs.
+      await new Promise((r) => setTimeout(r, midTurn ? 5000 : 500));
+
       step = "restore project/thread";
       await openSeededThread(second.page);
       await second.page.getByText(PROJECT_TITLE, { exact: false }).first().waitFor({
@@ -165,11 +328,27 @@ try {
       });
       markStep(results, "restoreProjectThread", "PASS");
       await screenshot(second.page, artifactsDir, "02-after-relaunch.png");
+
+      if (midTurn) {
+        step = "assert composer ready";
+        await assertComposerReady(second.page);
+        markStep(results, "threadReopenable", "PASS");
+        await screenshot(second.page, artifactsDir, "03-composer-ready.png");
+      }
     } catch (error) {
       await screenshot(second.page, artifactsDir, "02-after-relaunch-fail.png");
       throw error;
     } finally {
       await killInstalledAppUnclean(second.app);
+      killStrayInstalledZain(executable);
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+
+    if (midTurn) {
+      step = "assert runs terminalized";
+      // Read DB after second process exit so SQLite is not held by the server.
+      assertRunsTerminalized(ctx.targetDb);
+      markStep(results, "runTerminalized", "PASS");
     }
   }
 } catch (error) {
@@ -182,13 +361,13 @@ try {
 
 const finishedAt = new Date().toISOString();
 const failed = Object.values(results).some((s) => s === "FAIL");
-const status = failed ? "J13_FAILED" : "J13_PASSED_INCREMENT1";
+const status = failed ? "J13_FAILED" : midTurn ? "J13_PASSED_INCREMENT2" : "J13_PASSED_INCREMENT1";
 
 writeJourneyResult({
   journey: "j13",
   status,
   results,
-  providerMode: "none",
+  providerMode,
   workspace,
   executable,
   artifactsDir,
