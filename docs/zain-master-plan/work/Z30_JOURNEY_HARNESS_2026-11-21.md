@@ -147,8 +147,11 @@ needs the UI list+Restore selected file path green against a live quarantine sta
 | j06 run1     | `D:\zain-build\journey-j06\run1`         | `J06_PARTIAL_RESTORE_PASSED` |
 | j18 run1     | `D:\zain-build\journey-j18\run1`         | `J18_PARTIAL`                |
 | j21 run1     | `D:\zain-build\journey-j21\run1`         | `J21_PARTIAL`                |
+| consec1      | `D:\zain-build\journey-j01\consec1`      | `J01_CORE_PASSED`            |
+| consec2      | `D:\zain-build\journey-j01\consec2`      | `J01_CORE_PASSED`            |
+| consec3      | `D:\zain-build\journey-j01\consec3`      | `J01_CORE_PASSED`            |
 
-Core steps: `launch/terminal/worktree/diff=PASS`, `provider=SKIP`, document title `Zain (Beta)`. Three consecutive runs: **PASS**.
+Core steps: `launch/terminal/worktree/diff=PASS`, `provider=SKIP`, document title `Zain (Beta)`. Three consecutive runs: **PASS** (also reconfirmed `consec1`–`consec3` on rebuilt installer).
 
 J06 run1: Diff shows Z-31 multi-file fixture; hunk+file restore via `CheckpointSelectionRestore` **PASS**; turn-scoped Accept/Reject UI **SKIP** (documented limit).
 
@@ -165,7 +168,7 @@ J18 run1: GitVcsDriver restore quarantines untracked `j18-keep-me.txt`; list + r
 - [x] J18 beyond stub (partial — GitVcsDriver+CheckpointQuarantine green; UI list/restore SKIP)
 - [ ] Real network capture hook
 - [ ] Electron fuses check documented against the packaged app
-- [ ] One live-provider smoke recorded separately (can cite Q-05 FWB provider pass meanwhile)
+- [x] One live-provider smoke recorded separately — cite Q-05 `FIRST_WORKING_BUILD_PASSED` (`fwb01-artifacts-provider2`)
 - [ ] J06 full `J06_PASSED` (turn-scoped CheckpointDiffFileActions + UI Reject)
 - [ ] J18 full `J18_PASSED` (Settings Checkpoint quarantine list + Restore selected file)
 - [ ] J21 full `J21_PASSED` (dedicated hung-process kill control)
