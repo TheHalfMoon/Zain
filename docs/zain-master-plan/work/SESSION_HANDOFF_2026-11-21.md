@@ -1,24 +1,30 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = tip after F-14 Inc-4 evidence commit (see `git log -1`)
+HEAD = tip after icon NSIS evidence (see `git log -1`)
 
 ## Verdict
 
-**R0a complete.** Z-13 / Z-14 / Z-21 (GATE-J13 + GATE-REC-01) / Z-24 / Z-30 / Z-11 / Z-22 / Z-31 **DONE_UNREVIEWED**. F-14 keyboard Electron **12/12 PASS** on packaged focus-ring NSIS; **GATE-A11Y-01 still NOT_MET** (contrast / KF-13). Z-17 IN_PROGRESS (Mono OFL blocked on founder fetch).
+**R0a complete.** Recovery gates MET. Z-13/14/21/24/30/11/22/31 DONE_UNREVIEWED. F-14 Electron keyboard 12/12 on packaged build. Z-17 icons promoted + NSIS rebuilt. Z-09 **BLOCKED_PENDING_FOUNDER_ADMIN**. JetBrains Mono OFL **BLOCKED** founder fetch. GATE-A11Y-01 / GATE-ID-01 still NOT_MET.
 
 ## Installer (current)
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
-SHA256 `22D433DB38DAB55C6F29D3F95B89EB3D60B9D007A65848AA38FFA2859E591224`  
-Smoke: F-14 Electron `D:\zain-build\a11y\f14-electron-f14rebuild.log` — UI 12/12 PASS (KF-02 Jade ring).
+SHA256 `3E2C0A4FC6DF10F94A6929D783B6D30D7904ECD1D090737106797EC8D62B0213`  
+Evidence: `work/ICON_NSIS_REBUILD_2026-11-21.md`
 
-## Next eligible
+## Founder actions (blocking)
 
-1. Z-17: Icon Composer PNG/ICO; founder OFL Mono fetch; hex-exception burn-down → GATE-ID-01
-2. F-14: diff hunk keyboard + close GATE-A11Y-01 with Z-17 contrast
-3. Z-09 **BLOCKED_PENDING_FOUNDER_ADMIN** — founder elevates and runs `work/Z09_ISOLATED_ACCOUNT_2026-11-21.md` (§1–§3) to create `ZainSmoke`
-4. Founder: T3 download for Z-14 compare; review DONE_UNREVIEWED stack
-5. R1 eligible C-* when R0 deps met
+1. Elevate → create `ZainSmoke` local account per `work/Z09_ISOLATED_ACCOUNT_2026-11-21.md`
+2. Approve JetBrains Mono OFL fetch for Z-17 typography
+3. Approve upstream T3 pin download for Z-14 compare
+4. Review DONE_UNREVIEWED stack
+
+## Next agent-eligible (no founder)
+
+1. Z-17 hex-exception burn-down / identity gate CI tighten
+2. F-14 diff hunk keyboard path
+3. Identity audit residual product surfaces
+4. R1 C-* inventory once R0 deps allow
 
 No publish without founder approval.

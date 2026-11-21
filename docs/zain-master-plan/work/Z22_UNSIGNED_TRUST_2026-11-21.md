@@ -22,7 +22,8 @@ This private Zain build ships an **unsigned** NSIS installer on the zero-cost pa
 | Zain 0.1.6 x64 NSIS (J18 Settings `f593fe87`)      | superseded                                   | `C16E2DB759479579B51AE3F07D3C1F35367164D2914A9C92851369341EE744DB` | Settings quarantine fix rebuild.        |
 | Zain 0.1.6 x64 NSIS (J21 Kill Terminal `4a4f26e5`) | superseded                                   | `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E` | Replaced by Jade rebuild below.         |
 | Zain 0.1.6 x64 NSIS (Jade / gateway `5728de6f`±)   | superseded                                   | `0DD22EA38862E25D5EE673EA81C925B5EFA12CC515BE9287BD24CA12D8B09F20` | Replaced by F-14 focus-ring rebuild.    |
-| Zain 0.1.6 x64 NSIS (F-14 focus-ring `c67b39b6`±)  | `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` | `22D433DB38DAB55C6F29D3F95B89EB3D60B9D007A65848AA38FFA2859E591224` | Unsigned. Current private tester build. |
+| Zain 0.1.6 x64 NSIS (F-14 focus-ring `c67b39b6`±)  | superseded                                   | `22D433DB38DAB55C6F29D3F95B89EB3D60B9D007A65848AA38FFA2859E591224` | Replaced by icon rebuild below.         |
+| Zain 0.1.6 x64 NSIS (Jade Z icons `6c9e40f5`±)     | `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` | `3E2C0A4FC6DF10F94A6929D783B6D30D7904ECD1D090737106797EC8D62B0213` | Unsigned. Current private tester build. |
 
 Verify on Windows:
 
