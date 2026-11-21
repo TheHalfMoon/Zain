@@ -23,6 +23,7 @@ import {
   STEP_TIMEOUT_MS,
   writeJourneyResult,
 } from "./lib/harness.ts";
+import { startNetworkCaptureHook } from "./lib/network-capture.ts";
 import { DEFAULT_INSTALLED_EXE } from "./lib/nsis-install.ts";
 import type { JourneyResult, StepStatus } from "./lib/types.ts";
 
@@ -31,6 +32,7 @@ const { values } = NodeUtil.parseArgs({
     executable: { type: "string" },
     workspace: { type: "string" },
     "artifacts-dir": { type: "string" },
+    "capture-network": { type: "boolean", default: false },
   },
 });
 
@@ -58,6 +60,11 @@ const startedAt = new Date().toISOString();
 const notes: string[] = [
   "GATE-J21 / Z-30: terminal panel PowerShell + optional Git Bash / wsl.exe + hung kill.",
 ];
+const capture = startNetworkCaptureHook({
+  journey: "j21",
+  artifactsDir,
+  enabled: values["capture-network"] === true,
+});
 
 NodeFS.mkdirSync(artifactsDir, { recursive: true });
 
@@ -224,6 +231,7 @@ let step = "launching the app";
 
 try {
   const { app, page } = await launchInstalledApp(ctx);
+  capture.attach(app);
 
   try {
     step = "opening seeded thread";
@@ -375,6 +383,13 @@ try {
   else if (results.powershell === "PASS" && !failed && skipped) status = "J21_PARTIAL";
   else status = "J21_FAILED";
 
+  const captureStop = await capture.stop();
+  notes.push(`networkCapture=${captureStop.reason}`);
+  if (captureStop.path) {
+    notes.push(`networkCapturePath=${captureStop.path}`);
+    notes.push(`networkCaptureRows=${captureStop.rowCount}`);
+  }
+
   const result: JourneyResult = {
     journey: "j21",
     status,
@@ -396,6 +411,15 @@ try {
   if (NodeFS.existsSync(logs)) {
     NodeFS.cpSync(logs, NodePath.join(artifactsDir, "logs"), { recursive: true });
   }
+  const captureStop = await capture.stop().catch(() => null);
+  const errNotes = [...notes, String(error instanceof Error ? error.message : error)];
+  if (captureStop) {
+    errNotes.push(`networkCapture=${captureStop.reason}`);
+    if (captureStop.path) {
+      errNotes.push(`networkCapturePath=${captureStop.path}`);
+      errNotes.push(`networkCaptureRows=${captureStop.rowCount}`);
+    }
+  }
   writeJourneyResult({
     journey: "j21",
     status: "J21_FAILED",
@@ -406,7 +430,7 @@ try {
     artifactsDir,
     startedAt,
     finishedAt: new Date().toISOString(),
-    notes: [...notes, String(error instanceof Error ? error.message : error)],
+    notes: errNotes,
   });
   process.exitCode = 1;
 } finally {

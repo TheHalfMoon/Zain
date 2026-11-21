@@ -10,7 +10,7 @@ STATUS = **IN_PROGRESS** (J01 wired; J06/J18/J21 partial beyond stub)
 | Shared harness (launch, fixture DB, screenshots, result JSON) | `scripts/journeys/lib/`                                                                          |
 | Silent NSIS `/S` helper + SmartScreen note                    | `scripts/journeys/lib/nsis-install.ts`                                                           |
 | Replay provider seed (existing `dev-replay-agent.ts`)         | `scripts/journeys/lib/replay-provider.ts`                                                        |
-| Network capture placeholder                                   | `scripts/journeys/lib/network-capture.ts`                                                        |
+| Real Playwright network capture (opt-in `--capture-network`)  | `scripts/journeys/lib/network-capture.ts` → `{journey}-network.jsonl`                            |
 | J01 (FWB core steps)                                          | `scripts/journeys/j01-install-launch.ts`                                                         |
 | J06 review/diff (partial)                                     | `scripts/journeys/j06-review-diff.ts` + `lib/z31-fixture.ts` + `lib/checkpoint-restore-steps.ts` |
 | J21 terminal matrix (partial)                                 | `scripts/journeys/j21-terminal.ts` (+ shared terminal helpers in `lib/fwb-steps.ts`)             |
@@ -57,8 +57,8 @@ node --experimental-strip-types scripts/journeys/j01-install-launch.ts `
      - Arguments: `--experimental-strip-types D:\Zain-Dev\scripts\journeys\j01-install-launch.ts --executable D:\zain-build\smoke-install\Zain.exe --workspace <synthetic-git-repo> --artifacts-dir D:\zain-build\journey-j01\%DATE% --replay`
      - Start in: `D:\Zain-Dev`
    - **Settings:** Run only when user is logged on (Playwright needs an interactive desktop session for Electron)
-5. Network capture remains a placeholder (`lib/network-capture.ts`); attach OS firewall / proxy logging around the task when GATE egress capture is implemented.
-6. Collect `*-results.json` + PNGs from the artifacts dir after each run.
+5. Optional Playwright network capture: pass `--capture-network` on J01/J21 to write `{journey}-network.jsonl` (URL/method/resourceType/status; token query params + Authorization values redacted). Default off — volume is high (~300+ rows on J01 core).
+6. Collect `*-results.json` + PNGs (+ optional `*-network.jsonl`) from the artifacts dir after each run.
 
 ## How to run J01 (core, three consecutive runs)
 
@@ -80,10 +80,16 @@ node --experimental-strip-types scripts/journeys/j01-install-launch.ts `
 # Run 3
 node --experimental-strip-types scripts/journeys/j01-install-launch.ts `
   --executable $exe --workspace $ws --artifacts-dir D:\zain-build\journey-j01\run3
+
+# Optional: Playwright network JSONL (opt-in; high volume)
+node --experimental-strip-types scripts/journeys/j01-install-launch.ts `
+  --executable $exe --workspace $ws --artifacts-dir D:\zain-build\journey-j01\netcap1 `
+  --capture-network
 ```
 
 Expect `JOURNEY_STATUS=J01_CORE_PASSED` with
 `launch/terminal/worktree/diff=PASS` and `provider=SKIP`.
+With `--capture-network`, also expect `j01-network.jsonl` under the artifacts dir.
 
 Optional provider modes:
 
@@ -138,18 +144,19 @@ needs the UI list+Restore selected file path green against a live quarantine sta
 
 ## Verification (this increment)
 
-| Run          | Dir                                      | Status                       |
-| ------------ | ---------------------------------------- | ---------------------------- |
-| smoke-verify | `D:\zain-build\journey-j01\smoke-verify` | `J01_CORE_PASSED`            |
-| run1         | `D:\zain-build\journey-j01\run1`         | `J01_CORE_PASSED`            |
-| run2         | `D:\zain-build\journey-j01\run2`         | `J01_CORE_PASSED`            |
-| run3         | `D:\zain-build\journey-j01\run3`         | `J01_CORE_PASSED`            |
-| j06 run1     | `D:\zain-build\journey-j06\run1`         | `J06_PARTIAL_RESTORE_PASSED` |
-| j18 run1     | `D:\zain-build\journey-j18\run1`         | `J18_PARTIAL`                |
-| j21 run1     | `D:\zain-build\journey-j21\run1`         | `J21_PARTIAL`                |
-| consec1      | `D:\zain-build\journey-j01\consec1`      | `J01_CORE_PASSED`            |
-| consec2      | `D:\zain-build\journey-j01\consec2`      | `J01_CORE_PASSED`            |
-| consec3      | `D:\zain-build\journey-j01\consec3`      | `J01_CORE_PASSED`            |
+| Run          | Dir                                      | Status                            |
+| ------------ | ---------------------------------------- | --------------------------------- |
+| smoke-verify | `D:\zain-build\journey-j01\smoke-verify` | `J01_CORE_PASSED`                 |
+| run1         | `D:\zain-build\journey-j01\run1`         | `J01_CORE_PASSED`                 |
+| run2         | `D:\zain-build\journey-j01\run2`         | `J01_CORE_PASSED`                 |
+| run3         | `D:\zain-build\journey-j01\run3`         | `J01_CORE_PASSED`                 |
+| j06 run1     | `D:\zain-build\journey-j06\run1`         | `J06_PARTIAL_RESTORE_PASSED`      |
+| j18 run1     | `D:\zain-build\journey-j18\run1`         | `J18_PARTIAL`                     |
+| j21 run1     | `D:\zain-build\journey-j21\run1`         | `J21_PARTIAL`                     |
+| consec1      | `D:\zain-build\journey-j01\consec1`      | `J01_CORE_PASSED`                 |
+| consec2      | `D:\zain-build\journey-j01\consec2`      | `J01_CORE_PASSED`                 |
+| consec3      | `D:\zain-build\journey-j01\consec3`      | `J01_CORE_PASSED`                 |
+| netcap1      | `D:\zain-build\journey-j01\netcap1`      | `J01_CORE_PASSED` + network JSONL |
 
 Core steps: `launch/terminal/worktree/diff=PASS`, `provider=SKIP`, document title `Zain (Beta)`. Three consecutive runs: **PASS** (also reconfirmed `consec1`–`consec3` on rebuilt installer).
 
@@ -166,7 +173,7 @@ J18 run1: GitVcsDriver restore quarantines untracked `j18-keep-me.txt`; list + r
 - [x] J06 beyond stub (partial — restore green; UI Reject click still blocked on missing turn checkpoint seed)
 - [x] J21 beyond stub (partial — shell matrix green; killHung SKIP until dedicated kill control)
 - [x] J18 beyond stub (partial — GitVcsDriver+CheckpointQuarantine green; UI list/restore SKIP)
-- [ ] Real network capture hook
+- [x] Real network capture hook — Playwright `BrowserContext` listeners in `lib/network-capture.ts`; opt-in `--capture-network` on J01/J21; example: `D:\zain-build\journey-j01\netcap1\j01-network.jsonl` (**327** rows; fields `url`/`method`/`resourceType`/`status`; secrets redacted)
 - [x] Electron fuses check documented against the packaged app — see § Electron automation posture below
 - [x] One live-provider smoke recorded separately — cite Q-05 `FIRST_WORKING_BUILD_PASSED` (`fwb01-artifacts-provider2`)
 - [ ] J06 full `J06_PASSED` (turn-scoped CheckpointDiffFileActions + UI Reject)

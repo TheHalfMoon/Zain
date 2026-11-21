@@ -38,6 +38,7 @@ const { values } = NodeUtil.parseArgs({
     "install-dir": { type: "string" },
     replay: { type: "boolean", default: false },
     live: { type: "boolean", default: false },
+    "capture-network": { type: "boolean", default: false },
   },
 });
 
@@ -58,7 +59,7 @@ if (values.install === true) {
 const workspace = values.workspace;
 if (!workspace || !NodeFS.existsSync(workspace)) {
   throw new Error(
-    "Usage: j01-install-launch.ts --workspace <git-repo> [--executable <Zain.exe>] [--artifacts-dir <dir>] [--install] [--replay|--live]",
+    "Usage: j01-install-launch.ts --workspace <git-repo> [--executable <Zain.exe>] [--artifacts-dir <dir>] [--install] [--replay|--live] [--capture-network]",
   );
 }
 
@@ -81,7 +82,11 @@ if (values.install === true) {
 
 const startedAt = new Date().toISOString();
 const notes: string[] = [];
-const capture = startNetworkCaptureHook({ journey: "j01", artifactsDir });
+const capture = startNetworkCaptureHook({
+  journey: "j01",
+  artifactsDir,
+  enabled: values["capture-network"] === true,
+});
 
 const ctx = createLaunchContext({
   executable,
@@ -99,6 +104,7 @@ try {
   const dirtyFile = ensureWorkspaceDirty(workspace);
 
   const { app, page } = await launchInstalledApp(ctx);
+  capture.attach(app);
 
   try {
     step = "opening seeded thread";
@@ -190,6 +196,10 @@ try {
 
   const captureStop = await capture.stop();
   notes.push(`networkCapture=${captureStop.reason}`);
+  if (captureStop.path) {
+    notes.push(`networkCapturePath=${captureStop.path}`);
+    notes.push(`networkCaptureRows=${captureStop.rowCount}`);
+  }
 
   const result: JourneyResult = {
     journey: "j01",
@@ -213,6 +223,15 @@ try {
   if (NodeFS.existsSync(logs)) {
     NodeFS.cpSync(logs, NodePath.join(artifactsDir, "logs"), { recursive: true });
   }
+  const captureStop = await capture.stop().catch(() => null);
+  const errNotes = [...notes, String(error instanceof Error ? error.message : error)];
+  if (captureStop) {
+    errNotes.push(`networkCapture=${captureStop.reason}`);
+    if (captureStop.path) {
+      errNotes.push(`networkCapturePath=${captureStop.path}`);
+      errNotes.push(`networkCaptureRows=${captureStop.rowCount}`);
+    }
+  }
   writeJourneyResult({
     journey: "j01",
     status: "J01_FAILED",
@@ -224,7 +243,7 @@ try {
     artifactsDir,
     startedAt,
     finishedAt: new Date().toISOString(),
-    notes: [...notes, String(error instanceof Error ? error.message : error)],
+    notes: errNotes,
   });
   process.exitCode = 1;
 } finally {
