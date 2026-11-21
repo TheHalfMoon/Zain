@@ -27,8 +27,8 @@ if (!executable)
   throw new Error("Usage: smoke-desktop-app.ts --executable <app> [--artifacts-dir <dir>]");
 const artifactsDir = NodePath.resolve(values["artifacts-dir"] ?? "desktop-launch-check");
 
-const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-launch-"));
-const zainHome = NodePath.join(home, "t3");
+const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zain-desktop-launch-"));
+const zainHome = NodePath.join(home, "zain");
 NodeFS.mkdirSync(NodePath.join(zainHome, "userdata"), { recursive: true });
 NodeFS.copyFileSync(FIXTURE_DB, NodePath.join(zainHome, "userdata/statev2.sqlite"));
 
