@@ -16,8 +16,16 @@ import {
 import { probeAndRecordLocalRoute, type CapabilityProbeOptions } from "./CapabilityProbeRunner.ts";
 import {
   checkHostedProviderConfigBeforeNetwork,
+  isLocalhostEndpointUrl,
   type HostedProviderConfig,
 } from "./HostedEffectiveEndpoint.ts";
+import {
+  bindingPolicyFromLocalRoute,
+  checkLocalEndpointBinding,
+  DEFAULT_ALLOWED_PROCESS_IMAGE_NAMES,
+  findLocalRouteForBaseUrl,
+  type LocalListeningProcessResolver,
+} from "./LocalEndpointBinding.ts";
 import {
   authorizeRoute,
   ModelRouteRegistry,
@@ -93,6 +101,8 @@ export function provisionalLocalOpenAiCompatibleRoute(): LocalOpenAiCompatibleRo
     label: "Local OpenAI-compatible",
     baseUrl: "http://127.0.0.1:11434/v1",
     processImage: null,
+    allowedProcessImageNames: [...DEFAULT_ALLOWED_PROCESS_IMAGE_NAMES],
+    sessionToken: null,
     data_classes_allowed: ["public", "private-plan", "private-code"],
     probe: unprobedResult("local"),
     ...defaultBudgetFields(),
@@ -240,6 +250,13 @@ export type AuthorizeBeforeNetworkInput = {
   readonly providerConfig?: Omit<HostedProviderConfig, "driverKind">;
   /** Injected clock for session duration budget checks (tests). */
   readonly nowMs?: number;
+  /**
+   * Presented per-session token for a local OpenAI-compatible runtime
+   * (header / query equivalent). Optional — process-image allowlist may still pass.
+   */
+  readonly localSessionToken?: string | null;
+  /** Injected localhost listener resolver (tests); production uses Windows netstat. */
+  readonly resolveLocalListeningProcess?: LocalListeningProcessResolver;
 };
 
 export interface ModelRouteGateShape {
@@ -310,6 +327,50 @@ export const authorizeBeforeNetworkWithRegistry = Effect.fn(
       dataClass,
       reason: endpoint.reason,
     });
+  }
+
+  // Z-11: localhost OpenAI-compatible listeners must match allowlisted process image
+  // (or a per-session token). Spoofed listeners with the wrong image are refused.
+  const effectiveUrl = endpoint.effectiveBaseUrl;
+  if (effectiveUrl && isLocalhostEndpointUrl(effectiveUrl)) {
+    const listed = registry.list();
+    const localRoute =
+      findLocalRouteForBaseUrl(effectiveUrl, listed) ??
+      (() => {
+        const provisional = provisionalLocalOpenAiCompatibleRoute();
+        return findLocalRouteForBaseUrl(effectiveUrl, [provisional]);
+      })();
+    if (localRoute) {
+      const binding = yield* Effect.promise(async () => {
+        try {
+          return await checkLocalEndpointBinding({
+            baseUrl: effectiveUrl,
+            policy: bindingPolicyFromLocalRoute(localRoute),
+            presentedSessionToken: input.localSessionToken,
+            resolveListeningProcess: input.resolveLocalListeningProcess,
+          });
+        } catch {
+          return {
+            ok: false as const,
+            reason: `Local endpoint binding refused: listener resolution failed for ${JSON.stringify(effectiveUrl)}`,
+          };
+        }
+      });
+      if (!binding.ok) {
+        yield* Effect.logWarning("model-gateway.local-endpoint-refused", {
+          routeId: localRoute.id,
+          providerInstanceId: input.providerInstanceId,
+          driverKind: input.driverKind,
+          dataClass,
+          reason: binding.reason,
+        });
+        return yield* new ModelRouteAuthorizationError({
+          routeId: localRoute.id,
+          dataClass,
+          reason: binding.reason,
+        });
+      }
+    }
   }
 
   // Z-11: refuse further turns when the route's session token/time budget is exhausted.

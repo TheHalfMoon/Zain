@@ -41,8 +41,18 @@ export type LocalOpenAiCompatibleRoute = {
   readonly label: string;
   /** Base URL for chat/completions (tool loop still runs via OpenCode worker). */
   readonly baseUrl: string;
-  /** Owning process image path when bound; null until process binding lands. */
+  /** Owning process image path when pinned; null when using allowlist / session token. */
   readonly processImage: string | null;
+  /**
+   * Allowed listener image basenames (Windows-first), e.g. `ollama.exe`.
+   * Empty → binding falls back to `processImage` basename or defaults at check time.
+   */
+  readonly allowedProcessImageNames: ReadonlyArray<string>;
+  /**
+   * Per-session token the runtime was started with. When set, a matching presented
+   * token (header/query/gate input) authorizes without process-image match.
+   */
+  readonly sessionToken: string | null;
   readonly data_classes_allowed: ReadonlyArray<AllowableDataClass>;
   readonly probe: RouteProbeResult;
 } & ModelRouteBudgetLimits;

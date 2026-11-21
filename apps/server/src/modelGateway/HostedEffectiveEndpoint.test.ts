@@ -23,6 +23,8 @@ const localhostOllama: LocalOpenAiCompatibleRoute = {
   label: "Ollama",
   baseUrl: "http://127.0.0.1:11434/v1",
   processImage: null,
+  allowedProcessImageNames: ["ollama.exe"],
+  sessionToken: null,
   data_classes_allowed: ["public", "private-plan", "private-code"],
   probe: unprobedResult("local"),
   ...defaultBudgetFields(),

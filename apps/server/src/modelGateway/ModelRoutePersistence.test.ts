@@ -38,6 +38,8 @@ const localRoute: LocalOpenAiCompatibleRoute = {
   label: "Custom local",
   baseUrl: "http://127.0.0.1:1234/v1",
   processImage: null,
+  allowedProcessImageNames: ["ollama.exe", "llama-server.exe"],
+  sessionToken: null,
   data_classes_allowed: ["public", "private-code"],
   probe: {
     ...unprobedResult("local"),
@@ -162,6 +164,8 @@ describe("Z-11 ModelRoutePersistence", () => {
       id: "local:legacy",
       maxTokensPerSession: DEFAULT_MAX_TOKENS_PER_SESSION,
       maxDurationMs: DEFAULT_MAX_DURATION_MS,
+      allowedProcessImageNames: ["ollama.exe", "llama-server.exe"],
+      sessionToken: null,
     });
   });
 });

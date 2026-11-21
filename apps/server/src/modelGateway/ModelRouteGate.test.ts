@@ -108,7 +108,7 @@ effectIt.effect("refuses unauthorized OpenCode remote baseURL before network", (
   }),
 );
 
-effectIt.effect("allows OpenCode when effective baseURL is localhost", () =>
+effectIt.effect("allows OpenCode when effective baseURL is localhost with allowlisted image", () =>
   Effect.gen(function* () {
     const registry = new ModelRouteRegistry();
     yield* authorizeBeforeNetworkWithRegistry(registry, {
@@ -118,6 +118,75 @@ effectIt.effect("allows OpenCode when effective baseURL is localhost", () =>
         providerId: "ollama",
         openaiCompatibleBaseUrl: "http://127.0.0.1:11434/v1",
       },
+      resolveLocalListeningProcess: () => ({
+        pid: 4242,
+        imagePath: String.raw`C:\Users\founder\AppData\Local\Programs\Ollama\ollama.exe`,
+      }),
+    });
+  }),
+);
+
+effectIt.effect("refuses spoofed localhost listener with the wrong process image", () =>
+  Effect.gen(function* () {
+    const registry = new ModelRouteRegistry();
+    const error = yield* authorizeBeforeNetworkWithRegistry(registry, {
+      driverKind: "opencode",
+      providerInstanceId: "opencode-local",
+      providerConfig: {
+        providerId: "ollama",
+        openaiCompatibleBaseUrl: "http://127.0.0.1:11434/v1",
+      },
+      resolveLocalListeningProcess: () => ({
+        pid: 99,
+        imagePath: String.raw`C:\Temp\evil-agent.exe`,
+      }),
+    }).pipe(Effect.flip);
+
+    expect(isModelRouteAuthorizationError(error)).toBe(true);
+    expect(error.reason).toContain("evil-agent.exe");
+    expect(error.reason).toContain("not in allowlist");
+  }),
+);
+
+effectIt.effect("refuses localhost when no listener is present (fail closed)", () =>
+  Effect.gen(function* () {
+    const registry = new ModelRouteRegistry();
+    const error = yield* authorizeBeforeNetworkWithRegistry(registry, {
+      driverKind: "opencode",
+      providerInstanceId: "opencode-local",
+      providerConfig: {
+        providerId: "ollama",
+        openaiCompatibleBaseUrl: "http://127.0.0.1:11434/v1",
+      },
+      resolveLocalListeningProcess: () => null,
+    }).pipe(Effect.flip);
+
+    expect(isModelRouteAuthorizationError(error)).toBe(true);
+    expect(error.reason).toContain("no listener");
+  }),
+);
+
+effectIt.effect("allows localhost when per-session token matches even if image is wrong", () =>
+  Effect.gen(function* () {
+    const local: LocalOpenAiCompatibleRoute = {
+      ...provisionalLocalOpenAiCompatibleRoute(),
+      id: "local:tokenized",
+      sessionToken: "session-secret-1",
+      allowedProcessImageNames: ["ollama.exe"],
+    };
+    const registry = new ModelRouteRegistry([local]);
+    yield* authorizeBeforeNetworkWithRegistry(registry, {
+      driverKind: "opencode",
+      providerInstanceId: "opencode-local",
+      providerConfig: {
+        providerId: "ollama",
+        openaiCompatibleBaseUrl: local.baseUrl,
+      },
+      localSessionToken: "session-secret-1",
+      resolveLocalListeningProcess: () => ({
+        pid: 1,
+        imagePath: String.raw`C:\Temp\spoof.exe`,
+      }),
     });
   }),
 );
@@ -236,6 +305,8 @@ describe("Z-11 probeRouteForDisplay", () => {
       label: "Mock local",
       baseUrl: "http://127.0.0.1:9/v1",
       processImage: null,
+      allowedProcessImageNames: ["ollama.exe"],
+      sessionToken: null,
       data_classes_allowed: ["public", "private-plan", "private-code"],
       probe: unprobedResult("local"),
       ...defaultBudgetFields(),

@@ -9,13 +9,18 @@ import * as NodePath from "node:path";
 import { ModelRouteAllowableDataClass, ModelRouteProbe } from "@thehalfmoon/contracts";
 import * as Schema from "effect/Schema";
 
+import { DEFAULT_ALLOWED_PROCESS_IMAGE_NAMES } from "./LocalEndpointBinding.ts";
 import { DEFAULT_MAX_DURATION_MS, DEFAULT_MAX_TOKENS_PER_SESSION } from "./ModelRouteBudget.ts";
 import {
   provisionalHostedRoute,
   provisionalLocalOpenAiCompatibleRoute,
   sharedModelRouteRegistry,
 } from "./ModelRouteGate.ts";
-import { ModelRouteRegistry, type ModelRouteRecord } from "./ModelRouteRegistry.ts";
+import {
+  ModelRouteRegistry,
+  type LocalOpenAiCompatibleRoute,
+  type ModelRouteRecord,
+} from "./ModelRouteRegistry.ts";
 
 /** Filename under `ServerConfig.stateDir` (e.g. `<base>/userdata/model-routes.json`). */
 export const MODEL_ROUTES_FILENAME = "model-routes.json";
@@ -36,6 +41,9 @@ const LocalOpenAiCompatibleRouteSchema = Schema.Struct({
   label: Schema.String,
   baseUrl: Schema.String,
   processImage: Schema.NullOr(Schema.String),
+  /** Optional on disk so older model-routes.json still load. */
+  allowedProcessImageNames: Schema.optionalKey(Schema.Array(Schema.String)),
+  sessionToken: Schema.optionalKey(Schema.NullOr(Schema.String)),
   data_classes_allowed: Schema.Array(ModelRouteAllowableDataClass),
   probe: ModelRouteProbe,
   ...RouteBudgetFields,
@@ -84,13 +92,33 @@ export function withBudgetDefaults<
   };
 }
 
+/** Fill missing local binding fields (older persisted routes). */
+export function withLocalBindingDefaults(route: ModelRouteRecord): ModelRouteRecord {
+  if (route.kind !== "local_openai_compatible") return route;
+  const local = route as LocalOpenAiCompatibleRoute & {
+    allowedProcessImageNames?: ReadonlyArray<string>;
+    sessionToken?: string | null;
+  };
+  return {
+    ...local,
+    allowedProcessImageNames: local.allowedProcessImageNames ?? [
+      ...DEFAULT_ALLOWED_PROCESS_IMAGE_NAMES,
+    ],
+    sessionToken: local.sessionToken ?? null,
+  };
+}
+
+function withRouteDefaults(route: ModelRouteRecord): ModelRouteRecord {
+  return withLocalBindingDefaults(withBudgetDefaults(route));
+}
+
 /** Provisional defaults written once when the store is missing or empty. */
 export function seedProvisionalModelRoutes(): ReadonlyArray<ModelRouteRecord> {
   return [provisionalLocalOpenAiCompatibleRoute(), provisionalHostedRoute("codex")];
 }
 
 export function encodePersistedModelRoutes(routes: ReadonlyArray<ModelRouteRecord>): string {
-  const normalized = routes.map((route) => withBudgetDefaults(route));
+  const normalized = routes.map((route) => withRouteDefaults(route));
   const document: PersistedModelRoutesDocument = {
     version: 1,
     routes: [...normalized] as PersistedModelRoutesDocument["routes"],
@@ -113,7 +141,7 @@ export function decodePersistedModelRoutes(raw: string): ReadonlyArray<ModelRout
   try {
     const document = decodeDocument(parsed);
     return document.routes.map((route) =>
-      withBudgetDefaults(route),
+      withRouteDefaults(route as ModelRouteRecord),
     ) as ReadonlyArray<ModelRouteRecord>;
   } catch {
     return null;

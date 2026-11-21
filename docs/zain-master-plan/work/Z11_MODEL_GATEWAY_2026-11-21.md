@@ -2,11 +2,11 @@
 
 DATE = 2026-11-21  
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (probe runner + session-start gate + Settings list + Settings Probe + route persistence + hosted endpoint pre-check + per-route budgets — not done)
+STATUS = **IN_PROGRESS** (probe runner + session-start gate + Settings list + Settings Probe + route persistence + hosted endpoint pre-check + per-route budgets + localhost process-image binding — not done)
 
 ## Verdict
 
-Typed route registry, pre-session authorization gate, local OpenAI-compatible capability probe runner, Settings list of routes via `modelGateway.listRoutes`, a Settings **Probe** action via `modelGateway.probeRoute` (local routes only; hosted/unknown fail closed), **persisted** founder-configured routes under `<stateDir>/model-routes.json` (load on startup; save on mutate; empty → seed provisional defaults once; corrupt → fail closed / reset), a **hosted effective-endpoint pre-session check** that refuses OpenCode third-party relays (`nararouter`) and non-allowlisted remotes before network, and **per-route session token/time budgets** that refuse further turns when exhausted (fail closed with a visible reason). Unauthorized routes fail closed before `providerSessions.open`. Probes fail closed on network/error. No paid services; unit tests use a mock HTTP server / stubbed fetch (Ollama not required). Process-image binding, founder edit UI for data classes, live provider-config plumbing into turn-start, and GATE-MODEL evidence still outstanding. Do **not** treat Z-11 as complete.
+Typed route registry, pre-session authorization gate, local OpenAI-compatible capability probe runner, Settings list of routes via `modelGateway.listRoutes`, a Settings **Probe** action via `modelGateway.probeRoute` (local routes only; hosted/unknown fail closed), **persisted** founder-configured routes under `<stateDir>/model-routes.json` (load on startup; save on mutate; empty → seed provisional defaults once; corrupt → fail closed / reset), a **hosted effective-endpoint pre-session check** that refuses OpenCode third-party relays (`nararouter`) and non-allowlisted remotes before network, **per-route session token/time budgets** that refuse further turns when exhausted, and **localhost process-image / per-session-token binding** that refuses a spoofed listener with the wrong image (fail closed; missing listener refused). Unauthorized routes fail closed before `providerSessions.open`. Probes fail closed on network/error. No paid services; unit tests use a mock HTTP server / stubbed fetch / mocked PID resolver (Ollama not required). Founder edit UI for data classes, live provider-config plumbing into turn-start, production `recordTokens`, and GATE-MODEL evidence still outstanding. Do **not** treat Z-11 as complete.
 
 ## Inventory (existing provider / route / registry surfaces)
 
@@ -102,11 +102,21 @@ Typed route registry, pre-session authorization gate, local OpenAI-compatible ca
 | Persist budget fields in `model-routes.json` (optional on load → defaults; always written on save)                      | `ModelRoutePersistence.ts`; optional on `ModelRouteSummary` contracts  |
 | Unit tests: under-budget allow; token/time over-budget refuse (tracker + gate)                                          | `ModelRouteBudget.test.ts`, `ModelRouteGate.test.ts`, persistence test |
 
+### Increment 9 (this commit)
+
+| Item                                                                                                              | Path                                                                   |
+| ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `LocalEndpointBinding`: resolve localhost listen PID → process image; allowlist or per-session token; fail closed | `apps/server/src/modelGateway/LocalEndpointBinding.ts`                 |
+| Route fields `allowedProcessImageNames` / `sessionToken` (defaults for provisional + legacy persistence)          | `ModelRouteRegistry.ts`, `ModelRoutePersistence.ts`, provisional local |
+| Wire binding into `authorizeBeforeNetworkWithRegistry` when effective URL is localhost and matches a local route  | `apps/server/src/modelGateway/ModelRouteGate.ts`                       |
+| Unit tests: wrong image refused; allowlisted image allowed; missing listener fail-closed; session token OR path   | `LocalEndpointBinding.test.ts`, `ModelRouteGate.test.ts`               |
+
 ## Tests run
 
 ```text
 cd apps/server
-vp test run src/modelGateway/ModelRouteBudget.test.ts src/modelGateway/ModelRouteGate.test.ts src/modelGateway/ModelRoutePersistence.test.ts
+vp test run src/modelGateway/LocalEndpointBinding.test.ts src/modelGateway/ModelRouteGate.test.ts
+vp test run src/modelGateway/ModelRouteBudget.test.ts src/modelGateway/ModelRoutePersistence.test.ts
 vp test run src/modelGateway/HostedEffectiveEndpoint.test.ts src/modelGateway/ModelRouteRegistry.test.ts
 vp test run src/modelGateway/CapabilityProbeRunner.test.ts
 vp test run src/orchestration-v2/ProviderTurnStartService.test.ts -t "Z-11 refuses"
@@ -121,7 +131,6 @@ vp test run src/components/settings/ModelGatewaySettings.logic.test.ts
 - Live local endpoint probe + fixture report (Ollama / llama.cpp) for GATE-MODEL
 - Required-capability enforcement on turn start (currently `requiredCapabilities: []`)
 - Pass live OpenCode catalog / provider settings into `providerConfig` from turn-start (gate accepts it; production callers still optional)
-- Localhost process-image / per-session token binding
 - Wire `recordTokens` from real turn completion into the shared budget tracker (tracker + gate exist; production usage accounting still thin)
 - Founder edit UI of `data_classes_allowed` / budgets (persistence exists; Settings edit not yet)
 - Local-model capability report on 20 fixture tasks

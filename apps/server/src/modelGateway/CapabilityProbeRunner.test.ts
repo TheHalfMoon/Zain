@@ -134,6 +134,8 @@ const localRoute = (baseUrl: string): LocalOpenAiCompatibleRoute => ({
   label: "Mock local",
   baseUrl,
   processImage: null,
+  allowedProcessImageNames: ["ollama.exe"],
+  sessionToken: null,
   data_classes_allowed: ["public", "private-plan", "private-code"],
   probe: unprobedResult("local"),
   ...defaultBudgetFields(),
