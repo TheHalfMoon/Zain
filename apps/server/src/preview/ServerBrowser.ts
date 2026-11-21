@@ -248,7 +248,7 @@ export class ServerBrowser extends Context.Service<
 
     readonly profileReporter: Effect.Effect<ProfileReporter, never, Scope.Scope>;
   }
->()("t3/preview/ServerBrowser") {}
+>()("zain/preview/ServerBrowser") {}
 
 interface ViewerState {
   readonly id: string;
@@ -1800,7 +1800,8 @@ const make = Effect.gen(function* () {
         }
         for (let index = 0; index < stopped.count; index += 1) {
           const chunk = await recording.encoder.evaluate(
-            (chunkIndex) => (globalThis as unknown as EncoderWindow).__zainRecorder.chunk(chunkIndex),
+            (chunkIndex) =>
+              (globalThis as unknown as EncoderWindow).__zainRecorder.chunk(chunkIndex),
             index,
           );
           chunks.push(Buffer.from(chunk, "base64"));
