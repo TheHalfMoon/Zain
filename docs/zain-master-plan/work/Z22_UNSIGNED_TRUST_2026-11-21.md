@@ -2,7 +2,7 @@
 
 DATE = 2026-11-21  
 BRANCH = `build/first-working`  
-STATUS = **DONE_UNREVIEWED** (posture + instructions + uninstall diff harness; protocol macros land on next NSIS rebuild)
+STATUS = **DONE_UNREVIEWED** (posture + instructions + uninstall/protocol proven on Half Moon publisher NSIS `7A479DF9…`)
 
 ## Trust posture (no signed / verified claim)
 
@@ -66,7 +66,7 @@ Helper: `scripts/journeys/lib/nsis-install.ts` (`silentNsisInstall`).
 - Start Menu / desktop shortcuts named Zain
 - HKCU uninstall + install-location registry keys for this install
 - AUMID association on the Start Menu shortcut (`WinShell::UninstAppUserModelId` with `io.github.thehalfmoon.zain`)
-- On **next** NSIS rebuilds after this change: `HKCU\Software\Classes\zain` and `zain-dev` protocol handlers (`installer.nsh` `customInstall` / `customUnInstall`)
+- `HKCU\Software\Classes\zain` and `zain-dev` protocol handlers (`installer.nsh` `customInstall` / `customUnInstall`; proven on Half Moon publisher NSIS)
 
 ### User data (kept unless the tester opts to delete)
 
@@ -96,51 +96,59 @@ Do **not** delete other users' profiles or unrelated `TheHalfMoon\*` registry tr
 cd D:\Zain-Dev
 node --experimental-strip-types scripts/journeys/z22-uninstall-diff.ts `
   --installer D:\zain-build\artifacts\Zain-0.1.6-x64.exe `
-  --install-dir D:\zain-build\smoke-install `
-  --artifacts-dir D:\zain-build\z22-uninstall\run3 `
-  --reinstall
+  --install-dir D:\zain-build\z22-uninstall\publisher1\install `
+  --artifacts-dir D:\zain-build\z22-uninstall\publisher1 `
+  --expect-sha256 7A479DF96CAD46C51FC1F78944150EB52BDCFBDB081952D749BA8EA8D9A40C5B
 ```
 
 - Snapshots install-dir files + HKCU uninstall/install keys + protocol keys + Start Menu/desktop shortcuts before install and after uninstall.
 - Prints `Z22_UNINSTALL_DIFF=PASS|FAIL` and writes `z22-uninstall-diff.json` / `.txt` under the artifacts dir.
-- `--reinstall` restores the install dir after a clean uninstall (keeps smoke-install usable).
+- `--reinstall` restores the install dir after a clean uninstall (optional; useful when targeting smoke-install).
 - Does not delete `~/.zain-ide` or project `.zain` outside the test install path.
 
-## Evidence (GATE-PKG-02 run3 — 2026-11-21)
+## Evidence (GATE-PKG-02 publisher1 — 2026-11-21)
 
-| Field                      | Value                                                                                                                         |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Installer SHA-256          | `F5087920554E3A00314F437A1DFF29FB14D594814300B22CE211B6DF4EBC4F19`                                                            |
-| Harness                    | `scripts/journeys/z22-uninstall-diff.ts`                                                                                      |
-| Artifacts dir              | `D:\zain-build\z22-uninstall\run3`                                                                                            |
-| Result                     | **`Z22_UNINSTALL_DIFF=PASS`**                                                                                                 |
-| Protocol on 0.1.6 artifact | Not registered by this NSIS build; harness records `SKIP` for `zain` / `zain-dev`. Macros added in-tree for the next package. |
-| Uninstall helper           | Copies `Uninstall Zain.exe` to `%TEMP%` then runs with `_?=$INSTDIR` (in-place `_?=` leaves residue)                          |
-| Smoke-install              | Restored via `--reinstall` (`D:\zain-build\smoke-install\Zain.exe` present)                                                   |
-| Gates                      | GATE-PKG-02 (this harness); GATE-J01 remains the install/launch journey (`scripts/journeys/j01-install-launch.ts`)            |
+| Field             | Value                                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Installer SHA-256 | `7A479DF96CAD46C51FC1F78944150EB52BDCFBDB081952D749BA8EA8D9A40C5B` (Half Moon publisher `8e01ead8`)                |
+| Harness           | `scripts/journeys/z22-uninstall-diff.ts`                                                                           |
+| Install dir       | `D:\zain-build\z22-uninstall\publisher1\install`                                                                   |
+| Artifacts dir     | `D:\zain-build\z22-uninstall\publisher1`                                                                           |
+| Result            | **`Z22_UNINSTALL_DIFF=PASS`**                                                                                      |
+| Protocol          | **`PASS`** — `zain://` and `zain-dev://` registered on install and removed on uninstall                            |
+| Uninstall helper  | Copies `Uninstall Zain.exe` to `%TEMP%` then runs with `_?=$INSTDIR` (in-place `_?=` leaves residue)               |
+| Gates             | GATE-PKG-02 (this harness); GATE-J01 remains the install/launch journey (`scripts/journeys/j01-install-launch.ts`) |
 
 Summary excerpt (`z22-uninstall-diff.txt`):
 
 ```
 Z22_UNINSTALL_DIFF=PASS
-PASS	installer-sha256
+PASS	installer-sha256	expected 7A479DF9…; actual 7A479DF9…
 PASS	install-produced-files	41 files under install dir
 PASS	install-dir-clean	install dir absent after uninstall
-PASS	shortcut-removed-startMenu
-SKIP	protocol-zain / protocol-zain-dev
+PASS	protocol-zain	protocol zain:// registered on install and removed on uninstall
+PASS	protocol-zain-dev	protocol zain-dev:// registered on install and removed on uninstall
 PASS	uninstall-registry / install-registry
 PASS	aumid-shortcut
-PASS	reinstall	reinstall file count=41
 ```
+
+### Prior evidence (run3 — older SHA, superseded)
+
+| Field             | Value                                                                             |
+| ----------------- | --------------------------------------------------------------------------------- |
+| Installer SHA-256 | `F5087920554E3A00314F437A1DFF29FB14D594814300B22CE211B6DF4EBC4F19`                |
+| Artifacts dir     | `D:\zain-build\z22-uninstall\run3`                                                |
+| Result            | `Z22_UNINSTALL_DIFF=PASS` (protocol `SKIP` — macros not yet in that NSIS package) |
+| Smoke-install     | Restored via `--reinstall`                                                        |
 
 ## Acceptance mapping
 
-| Criterion                                                      | Result                                                       |
-| -------------------------------------------------------------- | ------------------------------------------------------------ |
-| Posture note with no signed/verified claim                     | This file § Trust posture                                    |
-| Private SHA-256 list per build                                 | This file § Private SHA-256 list                             |
-| Install / uninstall instructions                               | This file                                                    |
-| Uninstall removes program files, shortcuts, AUMID registration | run3 PASS                                                    |
-| Protocol handler removed                                       | PASS on next NSIS build; SKIP on 0.1.6                       |
-| User-data dirs remain unless tester opts to delete             | Documented; harness does not delete them (APPDATA Zain kept) |
-| File/registry diff before install vs after uninstall           | `D:\zain-build\z22-uninstall\run3\z22-uninstall-diff.json`   |
+| Criterion                                                      | Result                                                           |
+| -------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Posture note with no signed/verified claim                     | This file § Trust posture                                        |
+| Private SHA-256 list per build                                 | This file § Private SHA-256 list                                 |
+| Install / uninstall instructions                               | This file                                                        |
+| Uninstall removes program files, shortcuts, AUMID registration | publisher1 PASS                                                  |
+| Protocol handler removed                                       | publisher1 PASS (`zain` + `zain-dev`)                            |
+| User-data dirs remain unless tester opts to delete             | Documented; harness does not delete them (APPDATA Zain kept)     |
+| File/registry diff before install vs after uninstall           | `D:\zain-build\z22-uninstall\publisher1\z22-uninstall-diff.json` |
