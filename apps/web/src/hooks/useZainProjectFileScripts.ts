@@ -1,26 +1,26 @@
 import {
-  T3_PROJECT_FILE_NAME,
+  ZAIN_PROJECT_FILE_NAME,
   type EnvironmentId,
-  type T3ProjectFile,
-  type T3ProjectFileScript,
+  type ZainProjectFile,
+  type ZainProjectFileScript,
 } from "@thehalfmoon/contracts";
-import { parseT3ProjectFile } from "@thehalfmoon/shared/t3ProjectFile";
+import { parseZainProjectFile } from "@thehalfmoon/shared/zainProjectFile";
 
 import { useProjectFileQuery } from "~/components/files/projectFilesQueryState";
 
-const NO_SCRIPTS: ReadonlyArray<T3ProjectFileScript> = [];
+const NO_SCRIPTS: ReadonlyArray<ZainProjectFileScript> = [];
 
-export interface T3ProjectFileState {
+export interface ZainProjectFileState {
   status: "loading" | "missing" | "invalid" | "valid";
-  file: T3ProjectFile | null;
-  scripts: ReadonlyArray<T3ProjectFileScript>;
+  file: ZainProjectFile | null;
+  scripts: ReadonlyArray<ZainProjectFileScript>;
 }
 
-export function useT3ProjectFileState(
+export function useZainProjectFileState(
   environmentId: EnvironmentId,
   cwd: string | null,
-): T3ProjectFileState {
-  const query = useProjectFileQuery(environmentId, cwd ?? "", T3_PROJECT_FILE_NAME, cwd !== null);
+): ZainProjectFileState {
+  const query = useProjectFileQuery(environmentId, cwd ?? "", ZAIN_PROJECT_FILE_NAME, cwd !== null);
   const contents = query.data && !query.data.truncated ? query.data.contents : null;
   const isPending = query.isPending;
   if (contents === null) {
@@ -30,16 +30,16 @@ export function useT3ProjectFileState(
       scripts: NO_SCRIPTS,
     } as const;
   }
-  const file = parseT3ProjectFile(contents);
+  const file = parseZainProjectFile(contents);
   if (file === null) {
     return { status: "invalid", file: null, scripts: NO_SCRIPTS } as const;
   }
   return { status: "valid", file, scripts: file.scripts ?? NO_SCRIPTS } as const;
 }
 
-export function useT3ProjectFileScripts(
+export function useZainProjectFileScripts(
   environmentId: EnvironmentId,
   cwd: string | null,
-): ReadonlyArray<T3ProjectFileScript> {
-  return useT3ProjectFileState(environmentId, cwd).scripts;
+): ReadonlyArray<ZainProjectFileScript> {
+  return useZainProjectFileState(environmentId, cwd).scripts;
 }

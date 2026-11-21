@@ -1,5 +1,9 @@
-import { T3_PROJECT_FILE_NAME, type EnvironmentId, type T3ProjectFile } from "@thehalfmoon/contracts";
-import { parseT3ProjectFile } from "@thehalfmoon/shared/t3ProjectFile";
+import {
+  ZAIN_PROJECT_FILE_NAME,
+  type EnvironmentId,
+  type ZainProjectFile,
+} from "@thehalfmoon/contracts";
+import { parseZainProjectFile } from "@thehalfmoon/shared/zainProjectFile";
 import { executeAtomQuery } from "@thehalfmoon/client-runtime/state/runtime";
 
 import {
@@ -8,21 +12,21 @@ import {
 } from "~/components/files/projectFilesQueryState";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 
-export async function readT3ProjectFile(
+export async function readZainProjectFile(
   environmentId: EnvironmentId,
   workspaceRoot: string,
-): Promise<T3ProjectFile | null> {
+): Promise<ZainProjectFile | null> {
   const result = await executeAtomQuery(
     appAtomRegistry,
-    getProjectFileQueryAtom(environmentId, workspaceRoot, T3_PROJECT_FILE_NAME),
+    getProjectFileQueryAtom(environmentId, workspaceRoot, ZAIN_PROJECT_FILE_NAME),
     { reportDefect: false, reportFailure: false },
   );
   const data = resolveProjectFileQueryData(
     environmentId,
     workspaceRoot,
-    T3_PROJECT_FILE_NAME,
+    ZAIN_PROJECT_FILE_NAME,
     result._tag === "Success" ? result.value : null,
   );
   if (data === null || data.exists === false || data.truncated) return null;
-  return parseT3ProjectFile(data.contents);
+  return parseZainProjectFile(data.contents);
 }
