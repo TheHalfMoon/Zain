@@ -23,8 +23,8 @@ Includes Jade theme + Z icons; **does not yet** include F-14 hunk keyboard (`aef
 ## Next agent-eligible
 
 1. NSIS rebuild to ship DiffPanel hunk keyboard
-2. Rename `font-t3-*` → Zain classnames (GATE-ID)
-3. F-14 close remaining KF checklist with Z-17 contrast → GATE-A11Y-01
+2. F-14 close remaining KF checklist with Z-17 contrast → GATE-A11Y-01
+3. GATE-ID-01 full identity audit (font classname scrub done in Z-17 Inc 5; gate still NOT_MET)
 4. R1 C-* inventory when R0 deps allow
 
 No publish without founder approval.

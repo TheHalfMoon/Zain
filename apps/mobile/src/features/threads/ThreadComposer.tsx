@@ -12,7 +12,10 @@ import { settlePromise, squashAtomCommandFailure } from "@thehalfmoon/client-run
 import { AsyncResult } from "effect/reactivity";
 import { useAtomValue } from "@effect/atom-react";
 import { clampFileAttachmentUploadBytes } from "@thehalfmoon/client-runtime/state/attachments";
-import { pastedTextDisposition, replaceTextSelection } from "@thehalfmoon/client-runtime/text-paste";
+import {
+  pastedTextDisposition,
+  replaceTextSelection,
+} from "@thehalfmoon/client-runtime/text-paste";
 import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
@@ -1072,7 +1075,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   ))}
                   {stripAttachments.length > compactAttachmentLimit ? (
                     <View className="size-[30px] items-center justify-center rounded-lg bg-subtle-strong">
-                      <Text className="text-foreground-muted text-2xs font-t3-bold">
+                      <Text className="text-foreground-muted text-2xs font-zain-bold">
                         +{stripAttachments.length - compactAttachmentLimit}
                       </Text>
                     </View>

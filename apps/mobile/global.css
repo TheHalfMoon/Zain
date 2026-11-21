@@ -40,15 +40,21 @@
 }
 
 /* ─── Custom utilities ──────────────────────────────────────────────── */
-@utility font-t3-medium {
+/* Zain identity font utilities (renamed from donor-prefixed font classes). */
+@utility font-zain-medium {
   font-family: var(--font-medium);
 }
 
-@utility font-t3-bold {
+@utility font-zain-semibold {
+  font-family: var(--font-medium);
+  font-weight: 600;
+}
+
+@utility font-zain-bold {
   font-family: var(--font-bold);
 }
 
-@utility font-t3-extrabold {
+@utility font-zain-extrabold {
   font-family: var(--font-bold);
   font-weight: 800;
 }

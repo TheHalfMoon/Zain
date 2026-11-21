@@ -1,7 +1,7 @@
 # Z-17 — Zain design language v1 (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (Increment 4 packaging icons done; JetBrains Mono OFL **BLOCKED**; **GATE-A11Y-01 / GATE-ID-01 still NOT_MET**)
+STATUS = **IN_PROGRESS** (Increment 5 `font-t3-*` → `font-zain-*` done; JetBrains Mono OFL **BLOCKED**; **GATE-A11Y-01 / GATE-ID-01 still NOT_MET**)
 
 ## Contract (read)
 
@@ -197,6 +197,29 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 | JetBrains Mono shipped + license notice            | **BLOCKED** (OFL free; download needs founder approval; SF Mono still default)                |
 | F-14 keyboard / focus walkthrough                  | **Gap** (depends on Z-17 tokens)                                                              |
 | GATE-A11Y-01 / GATE-ID-01                          | Still **NOT_MET** — not claimed                                                               |
+| `font-t3-*` → `font-zain-*` mobile utilities       | **Done Increment 5** — 311 renames / 123 files; apps/web had 0                                |
+
+## Increment 5 deliverables (this slice)
+
+1. Grep: `font-t3` product CSS utilities — **0** hits in `apps/web` (desktop web uses standard `font-medium` / `font-bold` / weight utilities, not donor-prefixed classes).
+2. Live consumers were `apps/mobile` Tailwind/`@utility` classnames (`font-t3-medium|semibold|bold|extrabold`) + TSX call sites.
+3. Renamed **311** occurrences across **123** files: `font-t3-*` → `font-zain-*` in `apps/mobile/global.css` + all TSX consumers (including platform variants `android:font-zain-*` / `ios:font-zain-*`).
+4. Added missing `@utility font-zain-semibold` (was used as `font-t3-semibold` without a prior `@utility` definition).
+5. No dedicated unit tests asserted these classname strings; no NSIS rebuild.
+6. **GATE-ID-01 remains NOT_MET** — classname scrub is one identity surface; full installer/AUMID/CLI/UI audit still owns the gate.
+
+### Rename evidence (Increment 5)
+
+| Metric                        | Value                                       |
+| ----------------------------- | ------------------------------------------- |
+| `font-t3` hits in `apps/web`  | **0** (nothing to rename)                   |
+| Pre-rename `font-t3` hits     | **311** (`apps/mobile` CSS + TSX)           |
+| Files touched                 | **123**                                     |
+| Post-rename `font-t3` in apps | **0**                                       |
+| Post-rename `font-zain` hits  | **311** (+ new semibold utility definition) |
+| Variants                      | medium, semibold, bold, extrabold           |
+| NSIS                          | Not rebuilt (explicit)                      |
+| GATE-ID-01                    | **NOT_MET**                                 |
 
 ## Next increments
 
@@ -204,8 +227,9 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 2. Shrink exception budgets (Pierre/Icons catalogs → data files outside components or CSS vars).
 3. **Unblock JetBrains Mono:** founder approves OFL download → vendor + `DEFAULT_CODE_FONT_STACK` (see BLOCKED section).
 4. Evidence: light/dark screenshots + contrast-check + no-raw-theme-hex report attached to `status_evidence`.
+5. Full GATE-ID-01 identity audit (installer/AUMID/CLI + remaining UI donor scrub) before claiming the gate.
 
 ## Honest gate status
 
 - **GATE-A11Y-01**: NOT_MET — token contrast report green; raw-hex lint green under exceptions; keyboard-only walkthrough + visible focus across kept UI remain F-14.
-- **GATE-ID-01**: NOT_MET — identity scan still owns installer/AUMID/CLI; Z-17 replaced donor T3 in production packaging icon binaries (Inc 4) and quarantined SVG marks (Inc 3), but packaging + UI are not yet claimed clean of all donor brand (nightly/dev icons, mac ictool pass, non-icon identity surfaces).
+- **GATE-ID-01**: NOT_MET — identity scan still owns installer/AUMID/CLI; Z-17 replaced donor T3 in production packaging icon binaries (Inc 4), quarantined SVG marks (Inc 3), and renamed mobile `font-t3-*` → `font-zain-*` (Inc 5), but packaging + UI are not yet claimed clean of all donor brand (nightly/dev icons, mac ictool pass, remaining wire/protocol surfaces). Full audit not green.
