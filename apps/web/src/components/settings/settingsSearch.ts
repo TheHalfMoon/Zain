@@ -1023,6 +1023,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     scope: "project-defaults",
   },
   {
+    id: "checkpoint-quarantine",
+    title: "Checkpoint quarantine",
+    to: "/settings/source-control",
+    searchTerms: [
+      "checkpoint quarantine restore untracked recovered clean zain-checkpoint-quarantine",
+    ],
+    environmentOnly: true,
+  },
+  {
     id: "review-guides",
     title: "Review guides (beta)",
     to: "/settings/source-control",

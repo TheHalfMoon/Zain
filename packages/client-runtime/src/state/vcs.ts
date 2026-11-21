@@ -345,6 +345,16 @@ export function createVcsEnvironmentAtoms<R, E>(
       concurrency: vcsCommandConcurrency,
       onSettled: invalidateRefs,
     }),
+    listCheckpointQuarantines: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:list-checkpoint-quarantines",
+      tag: WS_METHODS.vcsListCheckpointQuarantines,
+    }),
+    restoreCheckpointQuarantineEntry: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:restore-checkpoint-quarantine-entry",
+      tag: WS_METHODS.vcsRestoreCheckpointQuarantineEntry,
+      scheduler: vcsCommandScheduler,
+      concurrency: vcsCommandConcurrency,
+    }),
     createRef: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:create-ref",
       tag: WS_METHODS.vcsCreateRef,

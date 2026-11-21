@@ -307,6 +307,87 @@ describe("cached VCS refs", () => {
     ),
   );
 
+  it.effect("lists and restores checkpoint quarantine entries over VCS RPCs", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const listed = {
+          quarantines: [
+            {
+              createdAt: "2026-11-21T12:00:00.000Z",
+              workspaceCwd: "/repo",
+              checkpointRef: "refs/zain/checkpoints/demo",
+              quarantineDirectory: "/repo/.git/zain-checkpoint-quarantine/stamp",
+              entries: [
+                {
+                  relativePath: "notes.txt",
+                  quarantinePath: "/repo/.git/zain-checkpoint-quarantine/stamp/notes.txt",
+                  bytes: 12,
+                },
+              ],
+            },
+          ],
+        };
+        const client = {
+          [WS_METHODS.vcsListCheckpointQuarantines]: () => Effect.succeed(listed),
+          [WS_METHODS.vcsRestoreCheckpointQuarantineEntry]: () =>
+            Effect.succeed({ restoredPath: "/repo/notes.txt" }),
+        } as unknown as WsRpcProtocolClient;
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: TARGET,
+          state: yield* SubscriptionRef.make(CONNECTED_CONNECTION_STATE),
+          session: yield* SubscriptionRef.make(Option.some(session(client))),
+          prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
+          _environmentId,
+          effect,
+        ) => Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+          run,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+        const runtime = Atom.runtime(
+          Layer.merge(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+            Layer.succeed(Persistence.EnvironmentCacheStore, cacheWithRefs(Option.none())),
+          ),
+        );
+        const atoms = createVcsEnvironmentAtoms(runtime);
+        const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (registry) =>
+          Effect.sync(() => registry.dispose()),
+        );
+
+        const listResult = yield* Effect.promise(() =>
+          atoms.listCheckpointQuarantines.run(registry, {
+            environmentId: TARGET.environmentId,
+            input: { cwd: "/repo" },
+          }),
+        );
+        expect(AsyncResult.isSuccess(listResult)).toBe(true);
+        if (AsyncResult.isSuccess(listResult)) {
+          expect(listResult.value).toEqual(listed);
+        }
+
+        const restoreResult = yield* Effect.promise(() =>
+          atoms.restoreCheckpointQuarantineEntry.run(registry, {
+            environmentId: TARGET.environmentId,
+            input: {
+              cwd: "/repo",
+              quarantineDirectory: "/repo/.git/zain-checkpoint-quarantine/stamp",
+              relativePath: "notes.txt",
+            },
+          }),
+        );
+        expect(AsyncResult.isSuccess(restoreResult)).toBe(true);
+        if (AsyncResult.isSuccess(restoreResult)) {
+          expect(restoreResult.value).toEqual({ restoredPath: "/repo/notes.txt" });
+        }
+      }),
+    ),
+  );
+
   it.effect("invalidates persisted refs when ref-affecting commands settle", () =>
     Effect.scoped(
       Effect.gen(function* () {
