@@ -49,6 +49,7 @@ const ALLOW_PATH_PREFIXES = [
   "cubic.yaml",
   ".coderabbit.yaml",
   "scripts/check-zain-product-identity.mjs",
+  "scripts/check-zain-product-identity.test.mjs",
   "docs/zain-master-plan/work/",
   "pnpm-lock.yaml",
 ];
