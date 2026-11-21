@@ -2,12 +2,18 @@
 
 pub mod cli;
 pub mod doctor;
+pub mod effect_spike;
 pub mod evidence_store;
 pub mod git_topology;
 pub mod identity;
 pub mod project;
 pub mod state;
 
+pub use effect_spike::{
+    DecisionKind, DispatchRequest, DispatchResult, EFFECT_CLASS_ACP_FS_WRITE, EffectSpikeCore,
+    OpenDispatch, OutcomeClass, ProposeRequest, ProposeResult, RECEIPTS_FILE, ReportRequest,
+    ReportResult, ReplayClass, SPIKE_RECEIPT_SCHEMA, SpikeError,
+};
 pub use evidence_store::{
     EvidenceStore, Freshness, LOCK_ACQUIRE_DEADLINE_MS, LOCK_POLL_INTERVAL_MS, MAX_CURRENT_BYTES,
     MAX_MANIFEST_BYTES, MAX_RECORD_BYTES, PRODUCER_CONTRACT_VERSION, PublishedGeneration,
