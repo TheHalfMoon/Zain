@@ -1,4 +1,19 @@
-export const BUILT_IN_THEME_IDS = ["zain-chat", "grove", "ocean", "ember", "iris"] as const;
+/**
+ * First-class built-ins shown in the default theme picker (settings + command palette).
+ * Product default remains `zain-chat` (Jade). Grove / ocean / ember stay optional.
+ */
+export const PICKER_BUILT_IN_THEME_IDS = ["zain-chat", "grove", "ocean", "ember"] as const;
+
+/**
+ * Legacy / hidden built-ins: still resolvable for stored prefs + tests, but not offered
+ * as first-class Zain brand options in the default picker (Z-17: iris is purple).
+ */
+export const LEGACY_BUILT_IN_THEME_IDS = ["iris"] as const;
+
+export const BUILT_IN_THEME_IDS = [
+  ...PICKER_BUILT_IN_THEME_IDS,
+  ...LEGACY_BUILT_IN_THEME_IDS,
+] as const;
 
 export const MOBILE_DEFAULT_THEME_ID = "zain";
 
@@ -25,6 +40,8 @@ export const UNPUBLISHABLE_THEME_IDS: ReadonlySet<string> = new Set([
   MOBILE_DEFAULT_THEME_ID,
 ]);
 
+export type PickerBuiltInThemeId = (typeof PICKER_BUILT_IN_THEME_IDS)[number];
+export type LegacyBuiltInThemeId = (typeof LEGACY_BUILT_IN_THEME_IDS)[number];
 export type BuiltInThemeId = (typeof BUILT_IN_THEME_IDS)[number];
 export type MobileThemeId = (typeof MOBILE_THEME_IDS)[number];
 export type ThemeAppearance = "light" | "dark";
@@ -239,7 +256,7 @@ export const ZAIN_CODE_DARK_THEME_COLORS: ThemeColors = {
 
 /**
  * Product default built-in. Z-17 Increment 2: Jade (was donor pink/magenta).
- * Grove / ocean / ember stay optional; iris remains available but is not default.
+ * Grove / ocean / ember stay optional picker themes; iris is legacy/hidden (Inc 7).
  */
 export const ZAIN_CHAT_THEME: ThemeDefinition = {
   id: "zain-chat",
@@ -781,6 +798,10 @@ export const EMBER_THEME: ThemeDefinition = {
   sidebarArtwork: true,
 };
 
+/**
+ * Legacy purple built-in (Z-17). Kept for resolution / tests / saved prefs only —
+ * not listed in `PICKER_BUILT_IN_THEMES` (Increment 7 demotion).
+ */
 export const IRIS_THEME: ThemeDefinition = {
   id: "iris",
   label: "Iris",
@@ -916,12 +937,21 @@ export const IRIS_THEME: ThemeDefinition = {
   sidebarArtwork: true,
 };
 
-export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [
+/** Themes offered in the default settings / command-palette pickers. */
+export const PICKER_BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [
   ZAIN_CHAT_THEME,
   GROVE_THEME,
   OCEAN_THEME,
   EMBER_THEME,
-  IRIS_THEME,
+];
+
+/** Hidden legacy definitions (iris). Not first-class brand options. */
+export const LEGACY_BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [IRIS_THEME];
+
+/** All resolvable built-ins (picker + legacy). Prefer `PICKER_BUILT_IN_THEMES` for UI lists. */
+export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [
+  ...PICKER_BUILT_IN_THEMES,
+  ...LEGACY_BUILT_IN_THEMES,
 ];
 
 export function getThemeColorsForAppearance(

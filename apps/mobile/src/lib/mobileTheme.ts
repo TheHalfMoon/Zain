@@ -1,5 +1,6 @@
 import {
   BUILT_IN_THEMES,
+  PICKER_BUILT_IN_THEMES,
   ZAIN_CHAT_THEME,
   ZAIN_CODE_LIGHT_THEME_COLORS,
   ZAIN_CODE_DARK_THEME_COLORS,
@@ -28,7 +29,8 @@ export const MOBILE_THEME_OPTIONS: ReadonlyArray<{
 }> = [
   { id: DEFAULT_MOBILE_THEME_ID, label: "Zain" },
   { id: "material-you", label: "Material You" },
-  ...BUILT_IN_THEMES.map((theme) => ({ id: theme.id as MobileThemeId, label: theme.label })),
+  // Picker list excludes legacy iris (Z-17 Inc 7); iris remains resolvable via BUILT_IN_THEMES.
+  ...PICKER_BUILT_IN_THEMES.map((theme) => ({ id: theme.id as MobileThemeId, label: theme.label })),
 ];
 
 export type MobileThemeVariable = keyof ReturnType<typeof createMobileThemeVariables>;

@@ -1,7 +1,7 @@
 # Z-17 — Zain design language v1 (2026-11-21)
 
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (Increment 6 donor splash/channel rasters → Z; JetBrains Mono OFL **BLOCKED**; **GATE-A11Y-01 / GATE-ID-01 still NOT_MET**)
+STATUS = **IN_PROGRESS** (Increment 7 demoted iris from default picker; JetBrains Mono OFL **BLOCKED**; **GATE-A11Y-01 / GATE-ID-01 still NOT_MET**)
 
 ## Contract (read)
 
@@ -44,7 +44,7 @@ node --experimental-strip-types scripts/a11y/no-raw-theme-hex.ts --all-src
 | Tailwind 4 entry               | `apps/web/src/index.css` (`@import "tailwindcss"`, `@theme` / `@theme inline`) | Font stacks, dense text sizes (`2xs`…`5xs`), motion/shadow utilities, maps semantic `--color-*` → CSS vars |
 | Vite Tailwind plugin           | `apps/web/vite/tailwind.ts`                                                    | `@tailwindcss/vite` only — no custom theme file                                                            |
 | Semantic light/dark CSS        | `apps/web/src/index.css` `:root` (~L1115+)                                     | `--background` / `--foreground` / `--primary` / `--ring` / status / unknown → `--zain-*` (Increment 2)     |
-| Runtime theme roles            | `packages/shared/src/themePalettes.ts`                                         | `THEME_COLOR_ROLES`, Jade `ZAIN_CODE_*` + `ZAIN_CHAT_THEME`; built-ins grove/ocean/ember/iris kept         |
+| Runtime theme roles            | `packages/shared/src/themePalettes.ts`                                         | `THEME_COLOR_ROLES`, Jade `ZAIN_CODE_*` + `ZAIN_CHAT_THEME`; picker grove/ocean/ember; iris legacy/hidden  |
 | Theme apply / contrast solvers | `apps/web/src/themePalette.ts`                                                 | Maps roles → `--app-theme-*`; applies custom themes; luminance helpers                                     |
 | Font preferences               | `apps/web/src/appearanceFonts.ts`                                              | `--font-sans` / `--font-mono` defaults (Inter Variable + SF Mono; JetBrains Mono OFL **BLOCKED**)          |
 | Context chips                  | `apps/web/src/lib/contextChipAccents.ts`                                       | Extra CSS vars for chip accents                                                                            |
@@ -74,7 +74,7 @@ node --experimental-strip-types scripts/a11y/no-raw-theme-hex.ts --all-src
 | ------------------------------------------------------ | ----------------------------------------------------------------------- |
 | Default CSS `--primary` was blue (`oklch` hue ~264)    | **Fixed Increment 2** → `--zain-brand` Jade                             |
 | `ZAIN_CHAT_THEME` was pink/magenta                     | **Fixed Increment 2** → Jade hex from token file                        |
-| `iris` built-in is purple                              | Kept optional; **not** product default                                  |
+| `iris` built-in is purple                              | **Inc 7** — demoted to legacy/hidden (not in default picker)            |
 | Grove is nearest to Jade                               | Still available as built-in                                             |
 | No first-class **unknown** status token in CSS `:root` | **Fixed Increment 2** → `--unknown*` + guest mapped away from fuchsia   |
 | Font mono default ≠ JetBrains Mono                     | **BLOCKED** — OFL free, but download needs founder approval (see above) |
@@ -178,7 +178,7 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 | macOS Icon Composer `icons:export` / native shadow / tray polish            | **Gap** — provisional PNG only; full ictool pass still on macOS    |
 | Dev / nightly channel ICOs (`blueprint-windows.ico`, `nightly-windows.ico`) | **Done Increment 6** — provisional channel solid + Z (not ictool)  |
 | Android splash / foreground / monochrome mark                               | **Done Increment 6** — regenerated from Z `text.svg`               |
-| Built-in optional themes ocean/ember/iris donor hues                        | Intentional optional; iris still in picker (not product default)   |
+| Built-in optional themes ocean/ember donor hues; iris purple                | ocean/ember optional picker; **iris legacy/hidden (Inc 7)**        |
 | JetBrains Mono OFL vendor                                                   | **BLOCKED** — founder download approval                            |
 | Full component hex sweep beyond exceptions                                  | Partial — lint enforces; exceptions budgeted                       |
 
@@ -192,7 +192,7 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 | `--zain-*` mapped to `--primary` / theme roles     | Done (Increment 2)                                                                                             |
 | `ZAIN_CHAT_THEME` / `ZAIN_CODE_*` Jade default     | Done                                                                                                           |
 | Shell / sidebar / chat / diff / terminal recolored | Partial — semantic roles + chat preset; component hex sweep still open                                         |
-| Donor blue / pink accents removed from packaged UI | Partial — default + zain-chat; iris/ocean/ember intentional built-ins remain                                   |
+| Donor blue / pink accents removed from packaged UI | Partial — default + zain-chat; ocean/ember optional; iris demoted (Inc 7)                                      |
 | Raw-hex lint outside token file                    | **Done Increment 3** — 0 unlisted / 311 excepted                                                               |
 | App icon / tray redraw                             | **Partial** — Inc 4 prod Jade+Z; Inc 6 Android splash + blueprint/nightly provisional Z; mac ictool still open |
 | JetBrains Mono shipped + license notice            | **BLOCKED** (OFL free; download needs founder approval; SF Mono still default)                                 |
@@ -251,10 +251,29 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 | GATE-ID-01                                                         | **NOT_MET** (not claimed)                                      |
 | GATE-A11Y-01                                                       | **NOT_MET** (contrast half green; F-14 keyboard half separate) |
 
+## Increment 7 deliverables (this slice)
+
+1. Demoted purple `iris` from first-class default theme picker lists (settings `MAINTAINER_THEMES`, command palette, mobile `MOBILE_THEME_OPTIONS`).
+2. Added `PICKER_BUILT_IN_THEME_IDS` / `PICKER_BUILT_IN_THEMES` (zain-chat + grove/ocean/ember) and `LEGACY_BUILT_IN_THEME_IDS` / `LEGACY_BUILT_IN_THEMES` (`iris`) in `packages/shared/src/themePalettes.ts`.
+3. Kept `iris` resolvable via full `BUILT_IN_THEMES` + reserved ids for tests and stored prefs (documented legacy exception).
+4. Default remains Jade / Zain Chat (`zain-chat`) + standard “Zain” card — unchanged.
+5. **GATE-ID-01 still NOT_MET** (not claimed).
+
+### Iris demotion evidence (Increment 7)
+
+| Surface                         | Before                               | After Increment 7                            |
+| ------------------------------- | ------------------------------------ | -------------------------------------------- |
+| Settings maintainer theme cards | zain-chat, grove, ocean, ember, iris | zain-chat, grove, ocean, ember only          |
+| Command palette theme cards     | `BUILT_IN_THEMES` (incl. iris)       | `PICKER_BUILT_IN_THEMES` (no iris)           |
+| Mobile appearance options       | all built-ins incl. iris             | picker built-ins only; iris still resolvable |
+| `getThemeDefinition("iris")`    | works                                | still works (legacy)                         |
+| Product default                 | Jade / zain-chat                     | unchanged                                    |
+| GATE-ID-01                      | NOT_MET                              | **NOT_MET**                                  |
+
 ## Next increments
 
 1. macOS Icon Composer `icons:export` + `icons:check` for shadow-accurate mac/tray and full channel artwork (replace Windows provisional solids).
-2. Shrink exception budgets (Pierre/Icons catalogs → data files outside components or CSS vars); optional remove `iris` from default picker (still optional built-in).
+2. Shrink exception budgets (Pierre/Icons catalogs → data files outside components or CSS vars).
 3. **Unblock JetBrains Mono:** founder approves OFL download → vendor + `DEFAULT_CODE_FONT_STACK` (see BLOCKED section).
 4. Evidence: light/dark screenshots + contrast-check + no-raw-theme-hex report attached to `status_evidence`.
 5. Full GATE-ID-01 identity audit (installer/AUMID/CLI + wire/protocol residue + packaged artifact string scan) before claiming the gate.
@@ -262,4 +281,4 @@ Declared pairings (28) live in `DECLARED_PAIRINGS` and are what the checker asse
 ## Honest gate status
 
 - **GATE-A11Y-01**: NOT_MET — token contrast report green; raw-hex lint green under exceptions; keyboard-only walkthrough + visible focus across kept UI remain F-14.
-- **GATE-ID-01**: NOT_MET — product-identity string scan PASS on source tree, but gate also owns installer/AUMID/CLI/protocol surfaces and a complete “no donor brand asset in packaged UI” claim. Inc 6 removed residual T3 from Android splash + blueprint/nightly tracked rasters (provisional), yet mac ictool fidelity, wire/protocol `T3_CODE_*` / MCP aliases, env strip-list coexistence, and packaged-artifact audit remain open. Full audit not green.
+- **GATE-ID-01**: NOT_MET — product-identity string scan PASS on source tree, but gate also owns installer/AUMID/CLI/protocol surfaces and a complete “no donor brand asset in packaged UI” claim. Inc 6 removed residual T3 from Android splash + blueprint/nightly tracked rasters (provisional); Inc 7 demoted iris purple from the default picker. mac ictool fidelity, wire/protocol `T3_CODE_*` / MCP aliases, env strip-list coexistence, and packaged-artifact audit remain open. Full audit not green.
