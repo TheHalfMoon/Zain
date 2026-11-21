@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 import { ModelRouteAllowableDataClass, ModelRouteProbe } from "@thehalfmoon/contracts";
 import * as Schema from "effect/Schema";
 
+import { DEFAULT_MAX_DURATION_MS, DEFAULT_MAX_TOKENS_PER_SESSION } from "./ModelRouteBudget.ts";
 import {
   provisionalHostedRoute,
   provisionalLocalOpenAiCompatibleRoute,
@@ -23,6 +24,12 @@ export function modelRoutesFilePath(stateDir: string): string {
   return NodePath.join(stateDir, MODEL_ROUTES_FILENAME);
 }
 
+/** Optional on disk so older model-routes.json without budgets still load. */
+const RouteBudgetFields = {
+  maxTokensPerSession: Schema.optionalKey(Schema.Number),
+  maxDurationMs: Schema.optionalKey(Schema.Number),
+};
+
 const LocalOpenAiCompatibleRouteSchema = Schema.Struct({
   id: Schema.String,
   kind: Schema.Literal("local_openai_compatible"),
@@ -31,6 +38,7 @@ const LocalOpenAiCompatibleRouteSchema = Schema.Struct({
   processImage: Schema.NullOr(Schema.String),
   data_classes_allowed: Schema.Array(ModelRouteAllowableDataClass),
   probe: ModelRouteProbe,
+  ...RouteBudgetFields,
 });
 
 const HostedAgentRouteSchema = Schema.Struct({
@@ -41,6 +49,7 @@ const HostedAgentRouteSchema = Schema.Struct({
   effectiveBaseUrl: Schema.NullOr(Schema.String),
   data_classes_allowed: Schema.Array(ModelRouteAllowableDataClass),
   probe: ModelRouteProbe,
+  ...RouteBudgetFields,
 });
 
 export const PersistedModelRouteRecord = Schema.Union([
@@ -64,15 +73,27 @@ export type ModelRoutesLoadResult = {
   readonly filePath: string;
 };
 
+/** Fill missing budget fields so runtime always has concrete caps. */
+export function withBudgetDefaults<
+  T extends { maxTokensPerSession?: number; maxDurationMs?: number },
+>(route: T): T & { maxTokensPerSession: number; maxDurationMs: number } {
+  return {
+    ...route,
+    maxTokensPerSession: route.maxTokensPerSession ?? DEFAULT_MAX_TOKENS_PER_SESSION,
+    maxDurationMs: route.maxDurationMs ?? DEFAULT_MAX_DURATION_MS,
+  };
+}
+
 /** Provisional defaults written once when the store is missing or empty. */
 export function seedProvisionalModelRoutes(): ReadonlyArray<ModelRouteRecord> {
   return [provisionalLocalOpenAiCompatibleRoute(), provisionalHostedRoute("codex")];
 }
 
 export function encodePersistedModelRoutes(routes: ReadonlyArray<ModelRouteRecord>): string {
+  const normalized = routes.map((route) => withBudgetDefaults(route));
   const document: PersistedModelRoutesDocument = {
     version: 1,
-    routes: [...routes] as PersistedModelRoutesDocument["routes"],
+    routes: [...normalized] as PersistedModelRoutesDocument["routes"],
   };
   return `${JSON.stringify(document, null, 2)}\n`;
 }
@@ -91,7 +112,9 @@ export function decodePersistedModelRoutes(raw: string): ReadonlyArray<ModelRout
   }
   try {
     const document = decodeDocument(parsed);
-    return document.routes as ReadonlyArray<ModelRouteRecord>;
+    return document.routes.map((route) =>
+      withBudgetDefaults(route),
+    ) as ReadonlyArray<ModelRouteRecord>;
   } catch {
     return null;
   }

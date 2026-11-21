@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { probeAndRecordLocalRoute, probeLocalOpenAiCompatible } from "./CapabilityProbeRunner.ts";
 import {
+  defaultBudgetFields,
   ModelRouteRegistry,
   unprobedResult,
   type LocalOpenAiCompatibleRoute,
@@ -135,6 +136,7 @@ const localRoute = (baseUrl: string): LocalOpenAiCompatibleRoute => ({
   processImage: null,
   data_classes_allowed: ["public", "private-plan", "private-code"],
   probe: unprobedResult("local"),
+  ...defaultBudgetFields(),
 });
 
 describe("Z-11 CapabilityProbeRunner", () => {

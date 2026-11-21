@@ -12,6 +12,7 @@ import {
 import {
   ModelRouteRegistry,
   unprobedResult,
+  defaultBudgetFields,
   type HostedAgentRoute,
   type LocalOpenAiCompatibleRoute,
 } from "./ModelRouteRegistry.ts";
@@ -24,6 +25,7 @@ const localhostOllama: LocalOpenAiCompatibleRoute = {
   processImage: null,
   data_classes_allowed: ["public", "private-plan", "private-code"],
   probe: unprobedResult("local"),
+  ...defaultBudgetFields(),
 };
 
 const founderCodex: HostedAgentRoute = {
@@ -34,6 +36,7 @@ const founderCodex: HostedAgentRoute = {
   effectiveBaseUrl: "https://chatgpt.com/backend-api",
   data_classes_allowed: ["public", "private-plan", "private-code"],
   probe: unprobedResult("remote"),
+  ...defaultBudgetFields(),
 };
 
 describe("Z-11 HostedEffectiveEndpoint", () => {
@@ -131,6 +134,7 @@ describe("Z-11 HostedEffectiveEndpoint", () => {
       effectiveBaseUrl: "https://api.nararouter.example/v1",
       data_classes_allowed: ["public", "private-code"],
       probe: unprobedResult("remote"),
+      ...defaultBudgetFields(),
     };
     let fetchCalls = 0;
     const result = checkHostedProviderConfigBeforeNetwork(

@@ -13,7 +13,9 @@ import {
   provisionalLocalOpenAiCompatibleRoute,
   toModelRouteSummary,
 } from "./ModelRouteGate.ts";
+import { ModelRouteBudgetTracker } from "./ModelRouteBudget.ts";
 import {
+  defaultBudgetFields,
   ModelRouteRegistry,
   unprobedResult,
   type HostedAgentRoute,
@@ -28,6 +30,7 @@ const publicOnly: HostedAgentRoute = {
   effectiveBaseUrl: null,
   data_classes_allowed: ["public"],
   probe: provisionalHostedRoute("codex").probe,
+  ...defaultBudgetFields(),
 };
 
 it("classifies project data as private-code by default", () => {
@@ -119,6 +122,71 @@ effectIt.effect("allows OpenCode when effective baseURL is localhost", () =>
   }),
 );
 
+effectIt.effect("refuses further turns when the route token budget is exhausted", () =>
+  Effect.gen(function* () {
+    const registry = new ModelRouteRegistry();
+    const tracker = new ModelRouteBudgetTracker();
+    const route = provisionalHostedRoute("codex");
+    tracker.recordTokens(`${route.id}::codex-personal`, route.maxTokensPerSession);
+
+    const error = yield* authorizeBeforeNetworkWithRegistry(
+      registry,
+      {
+        driverKind: "codex",
+        providerInstanceId: "codex-personal",
+      },
+      tracker,
+    ).pipe(Effect.flip);
+
+    expect(isModelRouteAuthorizationError(error)).toBe(true);
+    expect(error.reason).toContain("token budget exhausted");
+  }),
+);
+
+effectIt.effect("refuses further turns when the route time budget is exhausted", () =>
+  Effect.gen(function* () {
+    const registry = new ModelRouteRegistry();
+    const tracker = new ModelRouteBudgetTracker();
+    const route = provisionalHostedRoute("codex");
+    const startedAt = 1_000_000;
+    tracker.ensureSession(`${route.id}::codex-personal`, startedAt);
+
+    const error = yield* authorizeBeforeNetworkWithRegistry(
+      registry,
+      {
+        driverKind: "codex",
+        providerInstanceId: "codex-personal",
+        nowMs: startedAt + route.maxDurationMs,
+      },
+      tracker,
+    ).pipe(Effect.flip);
+
+    expect(isModelRouteAuthorizationError(error)).toBe(true);
+    expect(error.reason).toContain("time budget exhausted");
+  }),
+);
+
+effectIt.effect("allows a turn when the route session is still under budget", () =>
+  Effect.gen(function* () {
+    const registry = new ModelRouteRegistry();
+    const tracker = new ModelRouteBudgetTracker();
+    const route = provisionalHostedRoute("codex");
+    const startedAt = 1_000_000;
+    tracker.ensureSession(`${route.id}::codex-personal`, startedAt);
+    tracker.recordTokens(`${route.id}::codex-personal`, 1_000, startedAt);
+
+    yield* authorizeBeforeNetworkWithRegistry(
+      registry,
+      {
+        driverKind: "codex",
+        providerInstanceId: "codex-personal",
+        nowMs: startedAt + 60_000,
+      },
+      tracker,
+    );
+  }),
+);
+
 it("lists provisional routes for Settings when the registry is empty", () => {
   const listed = listRoutesForDisplay(new ModelRouteRegistry());
   expect(listed.source).toBe("provisional");
@@ -170,6 +238,7 @@ describe("Z-11 probeRouteForDisplay", () => {
       processImage: null,
       data_classes_allowed: ["public", "private-plan", "private-code"],
       probe: unprobedResult("local"),
+      ...defaultBudgetFields(),
     };
     const registry = new ModelRouteRegistry([local]);
     const outcome = await probeRouteForDisplay("local-mock", {

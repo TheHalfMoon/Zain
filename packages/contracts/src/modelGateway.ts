@@ -34,6 +34,8 @@ export const ModelRouteSummary = Schema.Struct({
   label: Schema.String,
   data_classes_allowed: Schema.Array(ModelRouteAllowableDataClass),
   probe: ModelRouteProbe,
+  maxTokensPerSession: Schema.optional(Schema.Number),
+  maxDurationMs: Schema.optional(Schema.Number),
   baseUrl: Schema.optional(Schema.String),
   driverKind: Schema.optional(Schema.String),
 });

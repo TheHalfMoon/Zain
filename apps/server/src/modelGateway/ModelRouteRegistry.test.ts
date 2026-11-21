@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   authorizeRoute,
+  defaultBudgetFields,
   ModelRouteRegistry,
   raiseDataClass,
   unprobedResult,
@@ -17,6 +18,7 @@ const localUnprobed: LocalOpenAiCompatibleRoute = {
   processImage: null,
   data_classes_allowed: ["public", "private-plan", "private-code"],
   probe: unprobedResult("local"),
+  ...defaultBudgetFields(),
 };
 
 const hostedPublicOnly: HostedAgentRoute = {
@@ -34,6 +36,7 @@ const hostedPublicOnly: HostedAgentRoute = {
     latency_p50_ms: 400,
     locality: "remote",
   },
+  ...defaultBudgetFields(),
 };
 
 describe("Z-11 ModelRouteRegistry", () => {

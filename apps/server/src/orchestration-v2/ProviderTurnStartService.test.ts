@@ -1677,6 +1677,8 @@ effectIt.effect(
           latency_p50_ms: 400,
           locality: "remote",
         },
+        maxTokensPerSession: 500_000,
+        maxDurationMs: 1_800_000,
       };
       const harness = makeLocalCommandHarness({
         text: "Continue",

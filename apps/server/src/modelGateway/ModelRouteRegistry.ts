@@ -1,7 +1,9 @@
 /**
- * Z-11: typed model routes with data_classes_allowed and probe fields.
+ * Z-11: typed model routes with data_classes_allowed, probe fields, and session budgets.
  * authorizeRoute fails closed for unknown classes or unmet probe needs.
  */
+
+import { defaultBudgetFields, type ModelRouteBudgetLimits } from "./ModelRouteBudget.ts";
 
 /** Founder-visible data classes (06-MODELS §2). `secrets` is never allowed on a route. */
 export const KNOWN_DATA_CLASSES = ["public", "private-plan", "private-code", "secrets"] as const;
@@ -43,7 +45,7 @@ export type LocalOpenAiCompatibleRoute = {
   readonly processImage: string | null;
   readonly data_classes_allowed: ReadonlyArray<AllowableDataClass>;
   readonly probe: RouteProbeResult;
-};
+} & ModelRouteBudgetLimits;
 
 /** Hosted agent CLI (Codex, ACP family) with its own T3 adapter. */
 export type HostedAgentRoute = {
@@ -56,7 +58,10 @@ export type HostedAgentRoute = {
   readonly effectiveBaseUrl: string | null;
   readonly data_classes_allowed: ReadonlyArray<AllowableDataClass>;
   readonly probe: RouteProbeResult;
-};
+} & ModelRouteBudgetLimits;
+
+/** Re-export for callers constructing routes. */
+export { defaultBudgetFields };
 
 export type ModelRouteRecord = LocalOpenAiCompatibleRoute | HostedAgentRoute;
 

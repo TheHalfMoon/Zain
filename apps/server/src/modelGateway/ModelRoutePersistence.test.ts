@@ -13,7 +13,8 @@ import {
   saveModelRoutesFile,
   seedProvisionalModelRoutes,
 } from "./ModelRoutePersistence.ts";
-import { ModelRouteRegistry, unprobedResult } from "./ModelRouteRegistry.ts";
+import { DEFAULT_MAX_DURATION_MS, DEFAULT_MAX_TOKENS_PER_SESSION } from "./ModelRouteBudget.ts";
+import { defaultBudgetFields, ModelRouteRegistry, unprobedResult } from "./ModelRouteRegistry.ts";
 import type { LocalOpenAiCompatibleRoute } from "./ModelRouteRegistry.ts";
 
 const scratchDirs: string[] = [];
@@ -43,6 +44,7 @@ const localRoute: LocalOpenAiCompatibleRoute = {
     tool_calls: "pass",
     latency_p50_ms: 42,
   },
+  ...defaultBudgetFields(),
 };
 
 describe("Z-11 ModelRoutePersistence", () => {
@@ -120,5 +122,46 @@ describe("Z-11 ModelRoutePersistence", () => {
     bindRegistryPersistence(reloaded, filePath);
     expect(reloaded.get(localRoute.id)).toEqual(localRoute);
     expect(reloaded.get(seedProvisionalModelRoutes()[0]!.id)).toBeUndefined();
+  });
+
+  it("persists maxTokensPerSession and maxDurationMs; fills defaults when omitted", () => {
+    const stateDir = makeScratchDir();
+    const filePath = modelRoutesFilePath(stateDir);
+    const custom: LocalOpenAiCompatibleRoute = {
+      ...localRoute,
+      id: "local:budgeted",
+      maxTokensPerSession: 12_345,
+      maxDurationMs: 67_890,
+    };
+    saveModelRoutesFile(filePath, [custom]);
+    const loaded = loadModelRoutesFile(filePath);
+    expect(loaded.routes[0]).toMatchObject({
+      id: "local:budgeted",
+      maxTokensPerSession: 12_345,
+      maxDurationMs: 67_890,
+    });
+
+    const withoutBudgets = {
+      version: 1 as const,
+      routes: [
+        {
+          id: "local:legacy",
+          kind: "local_openai_compatible" as const,
+          label: "Legacy",
+          baseUrl: "http://127.0.0.1:1/v1",
+          processImage: null,
+          data_classes_allowed: ["public" as const],
+          probe: unprobedResult("local"),
+        },
+      ],
+    };
+    NodeFS.writeFileSync(filePath, `${JSON.stringify(withoutBudgets, null, 2)}\n`, "utf8");
+    const legacy = loadModelRoutesFile(filePath);
+    expect(legacy.status).toBe("loaded");
+    expect(legacy.routes[0]).toMatchObject({
+      id: "local:legacy",
+      maxTokensPerSession: DEFAULT_MAX_TOKENS_PER_SESSION,
+      maxDurationMs: DEFAULT_MAX_DURATION_MS,
+    });
   });
 });

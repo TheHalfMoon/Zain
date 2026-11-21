@@ -8,6 +8,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import {
+  sharedModelRouteBudgetTracker,
+  defaultBudgetFields,
+  type ModelRouteBudgetTracker,
+} from "./ModelRouteBudget.ts";
 import { probeAndRecordLocalRoute, type CapabilityProbeOptions } from "./CapabilityProbeRunner.ts";
 import {
   checkHostedProviderConfigBeforeNetwork,
@@ -76,6 +81,7 @@ export function provisionalHostedRoute(driverKind: string): HostedAgentRoute {
     effectiveBaseUrl: null,
     data_classes_allowed: ["public", "private-plan", "private-code"],
     probe: unprobedResult("remote"),
+    ...defaultBudgetFields(),
   };
 }
 
@@ -89,6 +95,7 @@ export function provisionalLocalOpenAiCompatibleRoute(): LocalOpenAiCompatibleRo
     processImage: null,
     data_classes_allowed: ["public", "private-plan", "private-code"],
     probe: unprobedResult("local"),
+    ...defaultBudgetFields(),
   };
 }
 
@@ -122,6 +129,8 @@ export function toModelRouteSummary(route: ModelRouteRecord) {
     label: route.label,
     data_classes_allowed: [...route.data_classes_allowed],
     probe: { ...route.probe },
+    maxTokensPerSession: route.maxTokensPerSession,
+    maxDurationMs: route.maxDurationMs,
   };
   if (route.kind === "local_openai_compatible") {
     return { ...base, baseUrl: route.baseUrl };
@@ -229,6 +238,8 @@ export type AuthorizeBeforeNetworkInput = {
    * effective-endpoint checks. When omitted, only the route record is used.
    */
   readonly providerConfig?: Omit<HostedProviderConfig, "driverKind">;
+  /** Injected clock for session duration budget checks (tests). */
+  readonly nowMs?: number;
 };
 
 export interface ModelRouteGateShape {
@@ -248,7 +259,11 @@ function resolveRoute(registry: ModelRouteRegistry, driverKind: string): ModelRo
 
 export const authorizeBeforeNetworkWithRegistry = Effect.fn(
   "ModelRouteGate.authorizeBeforeNetworkWithRegistry",
-)(function* (registry: ModelRouteRegistry, input: AuthorizeBeforeNetworkInput) {
+)(function* (
+  registry: ModelRouteRegistry,
+  input: AuthorizeBeforeNetworkInput,
+  budgetTracker: ModelRouteBudgetTracker = sharedModelRouteBudgetTracker,
+) {
   const dataClass = classifyProjectDataClass(input.callerDataClass);
   const route = resolveRoute(registry, input.driverKind);
   const result = authorizeRoute(route, {
@@ -282,30 +297,51 @@ export const authorizeBeforeNetworkWithRegistry = Effect.fn(
       registryRoutes: registry.list(),
     },
   );
-  if (endpoint.ok) return;
+  if (!endpoint.ok) {
+    yield* Effect.logWarning("model-gateway.endpoint-refused", {
+      routeId: route.id,
+      providerInstanceId: input.providerInstanceId,
+      driverKind: input.driverKind,
+      dataClass,
+      reason: endpoint.reason,
+    });
+    return yield* new ModelRouteAuthorizationError({
+      routeId: route.id,
+      dataClass,
+      reason: endpoint.reason,
+    });
+  }
 
-  yield* Effect.logWarning("model-gateway.endpoint-refused", {
-    routeId: route.id,
-    providerInstanceId: input.providerInstanceId,
-    driverKind: input.driverKind,
-    dataClass,
-    reason: endpoint.reason,
-  });
-  return yield* new ModelRouteAuthorizationError({
-    routeId: route.id,
-    dataClass,
-    reason: endpoint.reason,
-  });
+  // Z-11: refuse further turns when the route's session token/time budget is exhausted.
+  const budget = budgetTracker.check(route, input.providerInstanceId, input.nowMs);
+  if (!budget.ok) {
+    yield* Effect.logWarning("model-gateway.budget-exhausted", {
+      routeId: route.id,
+      providerInstanceId: input.providerInstanceId,
+      driverKind: input.driverKind,
+      dataClass,
+      reason: budget.reason,
+    });
+    return yield* new ModelRouteAuthorizationError({
+      routeId: route.id,
+      dataClass,
+      reason: budget.reason,
+    });
+  }
 });
 
 /** Production default: shared empty registry + provisional hosted routes (private-code allowed). */
 export const layer: Layer.Layer<ModelRouteGate> = layerFromRegistry(sharedModelRouteRegistry);
 
-export function layerFromRegistry(registry: ModelRouteRegistry): Layer.Layer<ModelRouteGate> {
+export function layerFromRegistry(
+  registry: ModelRouteRegistry,
+  budgetTracker: ModelRouteBudgetTracker = sharedModelRouteBudgetTracker,
+): Layer.Layer<ModelRouteGate> {
   return Layer.succeed(
     ModelRouteGate,
     ModelRouteGate.of({
-      authorizeBeforeNetwork: (input) => authorizeBeforeNetworkWithRegistry(registry, input),
+      authorizeBeforeNetwork: (input) =>
+        authorizeBeforeNetworkWithRegistry(registry, input, budgetTracker),
     }),
   );
 }

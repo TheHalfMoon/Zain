@@ -19,6 +19,8 @@ export const CLIENT_DEFAULT_MODEL_ROUTES: ReadonlyArray<ModelRouteSummary> = [
       latency_p50_ms: null,
       locality: "local",
     },
+    maxTokensPerSession: 500_000,
+    maxDurationMs: 1_800_000,
     baseUrl: "http://127.0.0.1:11434/v1",
   },
   {
@@ -34,6 +36,8 @@ export const CLIENT_DEFAULT_MODEL_ROUTES: ReadonlyArray<ModelRouteSummary> = [
       latency_p50_ms: null,
       locality: "remote",
     },
+    maxTokensPerSession: 500_000,
+    maxDurationMs: 1_800_000,
     driverKind: "codex",
   },
 ];
