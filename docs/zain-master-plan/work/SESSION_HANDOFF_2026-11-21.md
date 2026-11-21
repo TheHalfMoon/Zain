@@ -1,42 +1,63 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = `3d109a1a` (+ later if present)
+HEAD = `af3e2055` (+ later if present)
 
 ## Implementation ledger
 
-| Area                       | State                                                                                                                                                    |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Q-04 Windows NSIS          | DONE — `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` SHA256 `F5087920…`                                                                                   |
-| Q-06 Clerk launch crash    | DONE — `dfee8ec2`                                                                                                                                        |
-| Q-05 FWB core              | PASS (install/launch/terminal/worktree/diff); sidebar brand **Zain**                                                                                     |
-| Q-05 provider turn         | **PASS** — `FIRST_WORKING_BUILD_PASSED` (`D:\zain-build\fwb01-artifacts-provider2`)                                                                      |
-| FWB-01 status              | **`FIRST_WORKING_BUILD_PASSED`**                                                                                                                         |
-| Z-27 quarantine            | DONE APIs + WS RPCs (`bb5e59f8`) + Settings UI (`638f60ee`)                                                                                              |
-| Z-13 external editor       | Unit suite PASS; installed journey pending                                                                                                               |
-| Identity — Connect/Chat UI | DONE `ebace0e3`                                                                                                                                          |
-| Identity — server CLI      | DONE `a2b62236` + `docs/user/zain-connect-troubleshooting.md`                                                                                            |
-| Identity gate              | `scripts/check-zain-product-identity.mjs` → PASS at `3d109a1a`                                                                                           |
-| Identity exceptions        | Theme id `t3-chat` migration in flight; `RelayT3Chat*` / `T3CHAT_*` contract symbols still pending coordinated rename; external `t3.chat` URLs preserved |
+| Area                                        | State                                                                        |
+| ------------------------------------------- | ---------------------------------------------------------------------------- |
+| Q-04 Windows NSIS                           | DONE — `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` SHA256 `F5087920…`       |
+| Q-05 / FWB-01                               | **`FIRST_WORKING_BUILD_PASSED`** — `D:\zain-build\fwb01-artifacts-provider2` |
+| Q-06 Clerk + wordmark                       | DONE                                                                         |
+| Z-27 quarantine                             | DONE APIs + WS (`bb5e59f8`) + Settings UI (`638f60ee`)                       |
+| Z-13 external editor                        | Unit PASS + installed journey **`J13_PASSED`** (`af3e2055`)                  |
+| Z-30 journey harness                        | **IN_PROGRESS** — scaffold + J01 wired (`e304810e`); J06/J18/J21 stubbed     |
+| Identity — Connect/Chat UI                  | DONE `ebace0e3`                                                              |
+| Identity — server CLI + troubleshooting doc | DONE `a2b62236`                                                              |
+| Identity — theme `zain-chat`                | DONE `7b58c000` (legacy `t3-chat` / `t3-chat-dark` migration reads)          |
+| Identity — `RelayZainChat*` / `ZAIN_CHAT_*` | DONE `0584bbf7` (wire JSON keys + `t3.chat` URLs preserved)                  |
+| Identity gate                               | PASS                                                                         |
 
-## Recent commits this session
+## Session commits (newest first)
 
-1. `ebace0e3` — Connect/Chat UI + CLI command surfaces → Zain
-2. `a2b62236` — Server CLI / Connect troubleshooting → Zain
-3. `bb5e59f8` — VCS WS quarantine list/restore RPCs
-4. `638f60ee` — client-runtime + Settings checkpoint quarantine UI
-5. `de05ca24` — Harden FWB provider smoke (model picker)
-6. `3d109a1a` — Record FIRST_WORKING_BUILD_PASSED
+- `af3e2055` — Z-13 external-editor journey + fake `code.exe` argv recorder
+- `e304810e` — Z-30 journey harness scaffold (J01 + stubs)
+- `0584bbf7` — RelayT3Chat → RelayZainChat contracts
+- `8d9152a6` — handoff refresh
+- `7b58c000` — theme `t3-chat` → `zain-chat`
+- `3d109a1a` — FWB provider pass evidence
+- `de05ca24` — FWB provider smoke picker harden
+- `638f60ee` / `bb5e59f8` — Z-27 UI + WS
+- `a2b62236` / `ebace0e3` — Connect/CLI rebrand
 
-## Tests / smoke evidence
+## How to re-verify
 
-- FWB: `FWB_RESULTS={"launch":"PASS","terminal":"PASS","worktree":"PASS","diff":"PASS","provider":"PASS"}`
-- Identity gate PASS
-- invocation/triage/ConnectReachability/up.connect/CloudLink suites PASS earlier this session
+```powershell
+# FWB / Q-05
+node --experimental-strip-types --experimental-sqlite scripts/smoke-fwb01.ts `
+  --executable D:\zain-build\smoke-install\Zain.exe `
+  --workspace D:\zain-build\smoke-workspace `
+  --artifacts-dir D:\zain-build\fwb01-artifacts-provider2
+
+# Z-30 J01
+node --experimental-strip-types scripts/journeys/j01-install-launch.ts `
+  --executable D:\zain-build\smoke-install\Zain.exe `
+  --workspace D:\zain-build\journey-j01-workspace `
+  --artifacts-dir D:\zain-build\journey-j01\runN
+
+# Z-13
+node --experimental-strip-types scripts/journeys/j13-external-editor.ts `
+  --executable D:\zain-build\smoke-install\Zain.exe `
+  --artifacts-dir D:\zain-build\journey-j13\runN
+
+node scripts/check-zain-product-identity.mjs
+```
 
 ## Next eligible
 
-1. Finish `t3-chat` → `zain-chat` theme migration with storage allowlist
-2. Coordinated `RelayT3Chat` / `T3CHAT_*` rename (contracts + consumers)
-3. Z-13 installed journey + Z-30 harness
-4. Continue R0b daily-driver polish / installer re-qualification if theme ships into package
+1. Flesh out Z-30 J06 (needs Z-31 per-hunk accept/reject verification), J18, J21
+2. Z-31 per-hunk accept/reject on installed build
+3. Z-22 unsigned trust / uninstall instructions
+4. Z-14 performance baseline
+5. Continue R0b → R0 product polish (identity residue only where intentional exceptions remain: env `T3CHAT_*` deploy keys, external t3.chat URLs, legacy theme storage keys)
