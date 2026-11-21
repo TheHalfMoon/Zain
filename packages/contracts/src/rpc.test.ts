@@ -44,4 +44,29 @@ describe("WebSocket RPC contracts", () => {
     expect(Exit.isSuccess(decode({ ...request, path: null }))).toBe(true);
     expect(Exit.isFailure(decode({ ...request, path: "/repo/.git/hooks" }))).toBe(true);
   });
+
+  it("registers checkpoint quarantine list and restore RPCs", () => {
+    const list = WsRpcGroup.requests.get(WS_METHODS.vcsListCheckpointQuarantines);
+    const restore = WsRpcGroup.requests.get(WS_METHODS.vcsRestoreCheckpointQuarantineEntry);
+    if (list === undefined) throw new Error("vcs.listCheckpointQuarantines is not registered");
+    if (restore === undefined) {
+      throw new Error("vcs.restoreCheckpointQuarantineEntry is not registered");
+    }
+
+    const decodeList = Schema.decodeUnknownExit(list.payloadSchema);
+    const decodeRestore = Schema.decodeUnknownExit(restore.payloadSchema);
+
+    expect(Exit.isSuccess(decodeList({ cwd: "D:\\repo" }))).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decodeRestore({
+          cwd: "D:\\repo",
+          quarantineDirectory: "D:\\repo\\.git\\zain-checkpoint-quarantine\\stamp",
+          relativePath: "keep-me.txt",
+        }),
+      ),
+    ).toBe(true);
+    expect(Exit.isFailure(decodeList({}))).toBe(true);
+    expect(Exit.isFailure(decodeRestore({ cwd: "D:\\repo" }))).toBe(true);
+  });
 });

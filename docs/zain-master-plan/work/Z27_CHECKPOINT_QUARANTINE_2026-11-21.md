@@ -13,5 +13,5 @@
 
 ## Remaining
 
-- Wire UI / WS method to list and restore quarantines
+- Wire UI surface to call `vcs.listCheckpointQuarantines` / `vcs.restoreCheckpointQuarantineEntry`
 - Optional mirror into `ServerConfig.stateDir`

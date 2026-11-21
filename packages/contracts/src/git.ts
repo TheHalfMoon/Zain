@@ -202,6 +202,48 @@ export const VcsInitInput = Schema.Struct({
 });
 export type VcsInitInput = typeof VcsInitInput.Type;
 
+/** One quarantined file recovered before `git clean` during checkpoint restore. */
+export const CheckpointQuarantineEntry = Schema.Struct({
+  relativePath: TrimmedNonEmptyStringSchema,
+  quarantinePath: TrimmedNonEmptyStringSchema,
+  bytes: NonNegativeInt,
+});
+export type CheckpointQuarantineEntry = typeof CheckpointQuarantineEntry.Type;
+
+/** A quarantine stamp under `{git-common-dir}/zain-checkpoint-quarantine/`. */
+export const CheckpointQuarantineListing = Schema.Struct({
+  createdAt: TrimmedNonEmptyStringSchema,
+  workspaceCwd: TrimmedNonEmptyStringSchema,
+  checkpointRef: TrimmedNonEmptyStringSchema,
+  quarantineDirectory: TrimmedNonEmptyStringSchema,
+  entries: Schema.Array(CheckpointQuarantineEntry),
+});
+export type CheckpointQuarantineListing = typeof CheckpointQuarantineListing.Type;
+
+export const VcsListCheckpointQuarantinesInput = Schema.Struct({
+  cwd: TrimmedNonEmptyStringSchema,
+});
+export type VcsListCheckpointQuarantinesInput = typeof VcsListCheckpointQuarantinesInput.Type;
+
+export const VcsListCheckpointQuarantinesResult = Schema.Struct({
+  quarantines: Schema.Array(CheckpointQuarantineListing),
+});
+export type VcsListCheckpointQuarantinesResult = typeof VcsListCheckpointQuarantinesResult.Type;
+
+export const VcsRestoreCheckpointQuarantineEntryInput = Schema.Struct({
+  cwd: TrimmedNonEmptyStringSchema,
+  quarantineDirectory: TrimmedNonEmptyStringSchema,
+  relativePath: TrimmedNonEmptyStringSchema,
+});
+export type VcsRestoreCheckpointQuarantineEntryInput =
+  typeof VcsRestoreCheckpointQuarantineEntryInput.Type;
+
+export const VcsRestoreCheckpointQuarantineEntryResult = Schema.Struct({
+  restoredPath: TrimmedNonEmptyStringSchema,
+});
+export type VcsRestoreCheckpointQuarantineEntryResult =
+  typeof VcsRestoreCheckpointQuarantineEntryResult.Type;
+
 const VcsStatusChangeRequest = Schema.Struct({
   number: PositiveInt,
   title: TrimmedNonEmptyStringSchema,

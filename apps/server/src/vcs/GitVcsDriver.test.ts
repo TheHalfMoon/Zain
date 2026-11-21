@@ -1208,15 +1208,29 @@ it.effect("quarantines untracked non-ignored files instead of destroying them on
 
     const listed = yield* CheckpointQuarantine.listCheckpointQuarantines(path.join(root, ".git"));
     assert.equal(listed.length, 1);
+    assert.strictEqual(listed[0]?.quarantineDirectory, stampDir);
+    assert.deepStrictEqual(
+      listed[0]?.entries.map((entry) => entry.relativePath),
+      ["keep-me.txt"],
+    );
     yield* CheckpointQuarantine.restoreCheckpointQuarantineEntry({
       workspaceCwd: root,
       quarantineDirectory: stampDir,
       relativePath: "keep-me.txt",
+      gitCommonDir: path.join(root, ".git"),
     });
     assert.strictEqual(
       yield* fileSystem.readFileString(path.join(root, "keep-me.txt")),
       "user work\n",
     );
+
+    const escape = yield* CheckpointQuarantine.restoreCheckpointQuarantineEntry({
+      workspaceCwd: root,
+      quarantineDirectory: path.join(root, "not-quarantine"),
+      relativePath: "keep-me.txt",
+      gitCommonDir: path.join(root, ".git"),
+    }).pipe(Effect.exit);
+    assert.isTrue(Exit.isFailure(escape));
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 

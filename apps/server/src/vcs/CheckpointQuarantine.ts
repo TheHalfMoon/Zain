@@ -29,6 +29,11 @@ export interface CheckpointQuarantineManifest {
   }>;
 }
 
+/** Manifest plus the stamp directory path used for restore RPCs. */
+export interface CheckpointQuarantineListing extends CheckpointQuarantineManifest {
+  readonly quarantineDirectory: string;
+}
+
 export interface QuarantineUntrackedInput {
   readonly cwd: string;
   readonly gitCommonDir: string;
@@ -198,22 +203,29 @@ export const listCheckpointQuarantines = Effect.fn("vcs.listCheckpointQuarantine
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = path.join(gitCommonDir, QUARANTINE_DIR_NAME);
-  if (!(yield* fileSystem.exists(root))) return [] as ReadonlyArray<CheckpointQuarantineManifest>;
+  if (!(yield* fileSystem.exists(root))) return [] as ReadonlyArray<CheckpointQuarantineListing>;
   const stamps = yield* fileSystem.readDirectory(root);
-  const manifests: CheckpointQuarantineManifest[] = [];
+  const listings: CheckpointQuarantineListing[] = [];
   for (const stamp of stamps) {
-    const manifestPath = path.join(root, stamp, "manifest.json");
+    const quarantineDirectory = path.join(root, stamp);
+    const manifestPath = path.join(quarantineDirectory, "manifest.json");
     if (!(yield* fileSystem.exists(manifestPath))) continue;
     const raw = yield* fileSystem.readFileString(manifestPath).pipe(Effect.option);
     if (Option.isNone(raw)) continue;
     try {
-      manifests.push(JSON.parse(raw.value) as CheckpointQuarantineManifest);
+      const manifest = JSON.parse(raw.value) as CheckpointQuarantineManifest;
+      listings.push({ ...manifest, quarantineDirectory });
     } catch {
       // skip corrupt manifests
     }
   }
-  return manifests;
+  return listings;
 });
+
+const isPathInside = (pathApi: Path.Path, root: string, candidate: string): boolean => {
+  const relative = pathApi.relative(root, candidate);
+  return relative === "" || (!pathApi.isAbsolute(relative) && !relative.startsWith(".."));
+};
 
 /** Copy a quarantined relative path back into the workspace (does not delete the quarantine copy). */
 export const restoreCheckpointQuarantineEntry = Effect.fn("vcs.restoreCheckpointQuarantineEntry")(
@@ -221,11 +233,26 @@ export const restoreCheckpointQuarantineEntry = Effect.fn("vcs.restoreCheckpoint
     readonly workspaceCwd: string;
     readonly quarantineDirectory: string;
     readonly relativePath: string;
+    /** When set, refuse quarantine directories outside this repo's quarantine root. */
+    readonly gitCommonDir?: string;
   }) {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const operation = "GitVcsDriver.checkpoints.restoreQuarantineEntry";
-    const source = path.join(input.quarantineDirectory, input.relativePath);
+    const quarantineDirectory = path.resolve(input.quarantineDirectory);
+    if (input.gitCommonDir !== undefined) {
+      const quarantineRoot = path.join(input.gitCommonDir, QUARANTINE_DIR_NAME);
+      if (!isPathInside(path, quarantineRoot, quarantineDirectory)) {
+        return yield* new VcsProcessExitError({
+          operation,
+          command: "quarantine restore",
+          cwd: input.workspaceCwd,
+          exitCode: 1,
+          detail: `Refusing to restore from outside the checkpoint quarantine: ${input.quarantineDirectory}`,
+        });
+      }
+    }
+    const source = path.join(quarantineDirectory, input.relativePath);
     const destination = path.resolve(input.workspaceCwd, input.relativePath);
     if (!(yield* fileSystem.exists(source))) {
       return yield* new VcsProcessExitError({
@@ -237,8 +264,7 @@ export const restoreCheckpointQuarantineEntry = Effect.fn("vcs.restoreCheckpoint
       });
     }
     // Refuse path escape outside the workspace.
-    const relative = path.relative(input.workspaceCwd, destination);
-    if (path.isAbsolute(relative) || relative.startsWith("..")) {
+    if (!isPathInside(path, input.workspaceCwd, destination)) {
       return yield* new VcsProcessExitError({
         operation,
         command: "quarantine restore",

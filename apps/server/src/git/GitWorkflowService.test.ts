@@ -1,17 +1,39 @@
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
+import { CheckpointRef } from "@thehalfmoon/contracts";
 
 import * as ServerConfig from "../config.ts";
+import * as CheckpointQuarantine from "../vcs/CheckpointQuarantine.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as GitManager from "./GitManager.ts";
 import * as GitWorkflowService from "./GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+
+const workflowTestLayer = (prefix: string) =>
+  GitWorkflowService.layer.pipe(
+    Layer.provide(
+      Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
+        resolve: () => Effect.succeed({ kind: "git" } as VcsDriverRegistry.VcsDriverHandle),
+        detect: () => Effect.succeed({ kind: "git" } as VcsDriverRegistry.VcsDriverHandle),
+      }),
+    ),
+    Layer.provide(Layer.mock(GitManager.GitManager)({})),
+    Layer.provideMerge(GitVcsDriver.layer),
+    Layer.provideMerge(VcsProcess.layer),
+    Layer.provideMerge(
+      ServerConfig.layerTest(process.cwd(), { prefix }).pipe(
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowService", (it) => {
   it.effect("finds a name among the refs of every namespace", () =>
@@ -34,26 +56,47 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
         (refName) => workflow.hasRefNamed({ cwd, refName }),
       );
       assert.deepEqual(found, [true, true, true, true, false, false]);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        GitWorkflowService.layer.pipe(
-          Layer.provide(
-            Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
-              resolve: () => Effect.succeed({ kind: "git" } as VcsDriverRegistry.VcsDriverHandle),
-            }),
-          ),
-          Layer.provide(Layer.mock(GitManager.GitManager)({})),
-          Layer.provideMerge(GitVcsDriver.layer),
-          Layer.provideMerge(VcsProcess.layer),
-          Layer.provideMerge(
-            ServerConfig.layerTest(process.cwd(), { prefix: "zain-ref-named-" }).pipe(
-              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-            ),
-          ),
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, Effect.provide(workflowTestLayer("zain-ref-named-"))),
+  );
+
+  it.effect("lists and restores checkpoint quarantines for a workspace cwd", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workflow = yield* GitWorkflowService.GitWorkflowService;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "zain-workflow-quarantine-",
+      });
+      for (const args of [
+        ["init", "-b", "main"],
+        ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+      ]) {
+        yield* git.execute({ operation: "test.setupRepo", cwd, args });
+      }
+      const checkpointRef = CheckpointRef.make("refs/zain/checkpoints/workflow-quarantine");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      yield* fileSystem.writeFileString(path.join(cwd, "keep-me.txt"), "user work\n");
+      assert.isTrue(
+        yield* driver.checkpoints.restoreCheckpoint({
+          cwd,
+          checkpointRef,
+          fallbackToHead: false,
+        }),
+      );
+
+      const listed = yield* workflow.listCheckpointQuarantines({ cwd });
+      assert.equal(listed.quarantines.length, 1);
+      const quarantine = listed.quarantines[0]!;
+      assert.ok(quarantine.quarantineDirectory.includes(CheckpointQuarantine.QUARANTINE_DIR_NAME));
+
+      const restored = yield* workflow.restoreCheckpointQuarantineEntry({
+        cwd,
+        quarantineDirectory: quarantine.quarantineDirectory,
+        relativePath: "keep-me.txt",
+      });
+      assert.strictEqual(yield* fileSystem.readFileString(restored.restoredPath), "user work\n");
+    }).pipe(Effect.scoped, Effect.provide(workflowTestLayer("zain-workflow-quarantine-"))),
   );
 });

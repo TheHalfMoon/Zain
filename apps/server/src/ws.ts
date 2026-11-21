@@ -3114,6 +3114,10 @@ export const layerWsRpc = (
             .preparePullRequestThread(input)
             .pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
         [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
+        [WS_METHODS.vcsListCheckpointQuarantines]: (input) =>
+          gitWorkflow.listCheckpointQuarantines(input),
+        [WS_METHODS.vcsRestoreCheckpointQuarantineEntry]: (input) =>
+          gitWorkflow.restoreCheckpointQuarantineEntry(input),
         [WS_METHODS.vcsCreateWorktree]: (input) =>
           gitWorkflow.createWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
         [WS_METHODS.vcsRemoveWorktree]: (input) =>

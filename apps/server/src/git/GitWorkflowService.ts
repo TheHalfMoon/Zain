@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 
 import {
   GitManagerError,
@@ -12,6 +13,8 @@ import {
   type VcsCreateRefResult,
   type VcsCreateWorktreeInput,
   type VcsCreateWorktreeResult,
+  type VcsListCheckpointQuarantinesInput,
+  type VcsListCheckpointQuarantinesResult,
   type VcsListRefsInput,
   type VcsListRefsResult,
   type GitManagerServiceError,
@@ -20,6 +23,8 @@ import {
   type GitPullRequestRefInput,
   type VcsPullResult,
   type VcsRemoveWorktreeInput,
+  type VcsRestoreCheckpointQuarantineEntryInput,
+  type VcsRestoreCheckpointQuarantineEntryResult,
   type GitResolvePullRequestResult,
   type GitRunStackedActionInput,
   type GitRunStackedActionResult,
@@ -27,9 +32,11 @@ import {
   type VcsStatusLocalResult,
   type VcsStatusRemoteResult,
   type VcsStatusResult,
+  type VcsProcessExitError,
 } from "@thehalfmoon/contracts";
 
 import * as GitManager from "./GitManager.ts";
+import * as CheckpointQuarantine from "../vcs/CheckpointQuarantine.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
@@ -74,6 +81,15 @@ export class GitWorkflowService extends Context.Service<
     readonly listRefs: (
       input: VcsListRefsInput,
     ) => Effect.Effect<VcsListRefsResult, GitCommandError>;
+    readonly listCheckpointQuarantines: (
+      input: VcsListCheckpointQuarantinesInput,
+    ) => Effect.Effect<VcsListCheckpointQuarantinesResult, GitCommandError>;
+    readonly restoreCheckpointQuarantineEntry: (
+      input: VcsRestoreCheckpointQuarantineEntryInput,
+    ) => Effect.Effect<
+      VcsRestoreCheckpointQuarantineEntryResult,
+      GitCommandError | VcsProcessExitError
+    >;
     readonly createWorktree: (
       input: VcsCreateWorktreeInput,
       options?: GitVcsDriver.CreateWorktreeOptions,
@@ -176,6 +192,7 @@ export const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const gitManager = yield* GitManager.GitManager;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
 
   // Nested projects and path aliases must share the checkout's branch-mutation lease.
   const withCheckoutLease = <A, E, R>(rootPath: string, effect: Effect.Effect<A, E, R>) =>
@@ -183,6 +200,21 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => rootPath),
       Effect.flatMap((cwd) => withWorkspaceLease(cwd, effect)),
     );
+
+  // Git may report a relative common dir from a physical cwd that differs from a symlink.
+  const resolveWorkspaceGitCommonDir = Effect.fn("GitWorkflowService.resolveWorkspaceGitCommonDir")(
+    function* (cwd: string) {
+      const result = yield* git.execute({
+        operation: "GitWorkflowService.resolveWorkspaceGitCommonDir",
+        cwd,
+        args: ["rev-parse", "--git-common-dir"],
+      });
+      const gitCommonDir = result.stdout.trim();
+      if (path.isAbsolute(gitCommonDir)) return gitCommonDir;
+      const physicalCwd = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
+      return path.resolve(physicalCwd, gitCommonDir);
+    },
+  );
 
   const ensureGit = Effect.fn("GitWorkflowService.ensureGit")(function* (
     operation: string,
@@ -409,6 +441,34 @@ export const make = Effect.gen(function* () {
           isGitRepository ? git.listRefs(input) : Effect.succeed(nonRepositoryListRefs()),
         ),
       );
+    }),
+    listCheckpointQuarantines: Effect.fn("GitWorkflowService.listCheckpointQuarantines")(
+      function* (input) {
+        if (
+          !(yield* detectGitRepositoryForCommand(
+            "GitWorkflowService.listCheckpointQuarantines",
+            input.cwd,
+          ))
+        ) {
+          return { quarantines: [] };
+        }
+        const gitCommonDir = yield* resolveWorkspaceGitCommonDir(input.cwd);
+        const quarantines = yield* CheckpointQuarantine.listCheckpointQuarantines(gitCommonDir);
+        return { quarantines };
+      },
+    ),
+    restoreCheckpointQuarantineEntry: Effect.fn(
+      "GitWorkflowService.restoreCheckpointQuarantineEntry",
+    )(function* (input) {
+      yield* ensureGitCommand("GitWorkflowService.restoreCheckpointQuarantineEntry", input.cwd);
+      const gitCommonDir = yield* resolveWorkspaceGitCommonDir(input.cwd);
+      const restoredPath = yield* CheckpointQuarantine.restoreCheckpointQuarantineEntry({
+        workspaceCwd: input.cwd,
+        quarantineDirectory: input.quarantineDirectory,
+        relativePath: input.relativePath,
+        gitCommonDir,
+      });
+      return { restoredPath };
     }),
     createWorktree: Effect.fn("GitWorkflowService.createWorktree")(function (input, options) {
       return ensureGitCommand("GitWorkflowService.createWorktree", input.cwd).pipe(

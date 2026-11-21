@@ -132,6 +132,8 @@ import {
   VcsCreateWorktreeInput,
   VcsCreateWorktreeResult,
   VcsInitInput,
+  VcsListCheckpointQuarantinesInput,
+  VcsListCheckpointQuarantinesResult,
   VcsListRefsInput,
   VcsListRefsResult,
   GitManagerServiceError,
@@ -141,6 +143,8 @@ import {
   GitPullRequestRefInput,
   VcsPullResult,
   VcsRemoveWorktreeInput,
+  VcsRestoreCheckpointQuarantineEntryInput,
+  VcsRestoreCheckpointQuarantineEntryResult,
   GitResolvePullRequestResult,
   GitRunStackedActionInput,
   VcsStatusInput,
@@ -452,6 +456,8 @@ export const WS_METHODS = {
   vcsPull: "vcs.pull",
   vcsRefreshStatus: "vcs.refreshStatus",
   vcsListRefs: "vcs.listRefs",
+  vcsListCheckpointQuarantines: "vcs.listCheckpointQuarantines",
+  vcsRestoreCheckpointQuarantineEntry: "vcs.restoreCheckpointQuarantineEntry",
   vcsCreateWorktree: "vcs.createWorktree",
   vcsRemoveWorktree: "vcs.removeWorktree",
   vcsCreateRef: "vcs.createRef",
@@ -1531,6 +1537,21 @@ const WsVcsInitRpc = Rpc.make(WS_METHODS.vcsInit, {
   error: Schema.Union([VcsError, EnvironmentAuthorizationError]),
 });
 
+const WsVcsListCheckpointQuarantinesRpc = Rpc.make(WS_METHODS.vcsListCheckpointQuarantines, {
+  payload: VcsListCheckpointQuarantinesInput,
+  success: VcsListCheckpointQuarantinesResult,
+  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsVcsRestoreCheckpointQuarantineEntryRpc = Rpc.make(
+  WS_METHODS.vcsRestoreCheckpointQuarantineEntry,
+  {
+    payload: VcsRestoreCheckpointQuarantineEntryInput,
+    success: VcsRestoreCheckpointQuarantineEntryResult,
+    error: Schema.Union([GitCommandError, VcsError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsReviewGetBranchCommitsRpc = Rpc.make(WS_METHODS.reviewGetBranchCommits, {
   payload: ReviewBranchCommitsInput,
   success: ReviewBranchCommitsResult,
@@ -2136,6 +2157,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsGitResolvePullRequestRpc,
   WsGitPreparePullRequestThreadRpc,
   WsVcsListRefsRpc,
+  WsVcsListCheckpointQuarantinesRpc,
+  WsVcsRestoreCheckpointQuarantineEntryRpc,
   WsVcsCreateWorktreeRpc,
   WsVcsRemoveWorktreeRpc,
   WsVcsCreateRefRpc,
