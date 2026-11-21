@@ -1,38 +1,38 @@
 ﻿# Session handoff — 2026-11-21
 
 BRANCH = `build/first-working`
-HEAD = tip after model-route persistence increment
+HEAD = `1a7b6b44` (+ later)
 
 ## Verdict
 
-Long autonomous session: **R0a FWB passed**, **Z-30 DONE_UNREVIEWED**, R0b core features shipped, identity migrations done, installer rebuilt, **Z-11 IN_PROGRESS** (registry + turn gate + probes + Settings list + Settings Probe + `<stateDir>/model-routes.json` persistence).
+This autonomous session closed **R0a**, drove **R0b/Z-30 to DONE_UNREVIEWED**, and advanced **R0 Z-11** through registry, gate, probes, Settings, persistence, and hosted URL preflight.
 
 ## Installer
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
 SHA256 `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E`
 
-## Z-11 progress
+## Z-11 (IN_PROGRESS — substantial)
 
-| Piece                                      | Commit     |
-| ------------------------------------------ | ---------- |
-| Route registry sketch                      | `c44f4502` |
-| Turn-start authorizeRoute                  | `0c193ad0` |
-| Capability probe runner                    | `cb76bac2` |
-| Settings → Providers → Model gateway list  | `c5d772d5` |
-| Settings Probe (`modelGateway.probeRoute`) | `4035ee86` |
-| Persist routes (`model-routes.json`)       | tip        |
+| Piece                           | State                                                                         |
+| ------------------------------- | ----------------------------------------------------------------------------- |
+| Route registry + authorizeRoute | done                                                                          |
+| Turn-start gate                 | done                                                                          |
+| Local capability probes         | done                                                                          |
+| Settings list + Probe           | done                                                                          |
+| `<stateDir>/model-routes.json`  | done                                                                          |
+| Hosted effective URL preflight  | done (`31d4d030`) — refuses nararouter / unauthorized remotes with zero fetch |
 
-Still open for Z-11: founder edit UI for data classes, hosted effective-URL preflight, OpenCode local lane binding, GATE-MODEL evidence.
+Still open: OpenCode local lane process-image binding, per-route budgets, 20-fixture capability report, founder UI to edit allowlists.
 
 ## Z-30
 
-J01/J06/J18/J21 **PASSED**. Evidence `work/Z30_JOURNEY_HARNESS_2026-11-21.md`.
+**DONE_UNREVIEWED** — J01/J06/J18/J21 PASSED.
 
 ## Next
 
-1. Z-11 founder edit UI / hosted URL preflight / GATE-MODEL
-2. R0 recovery / a11y / Z-14 finish
-3. Founder review of DONE_UNREVIEWED (Z-22, Z-30, Z-31)
+1. Z-11 budgets + local process-image binding
+2. R0 recovery / a11y
+3. Founder review of DONE_UNREVIEWED gates
 
 No publish without founder approval.
