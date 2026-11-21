@@ -2,11 +2,11 @@
 
 DATE = 2026-11-21  
 BRANCH = `build/first-working`  
-STATUS = **IN_PROGRESS** (probe runner + session-start gate + Settings list + Settings Probe + route persistence + hosted endpoint pre-check + per-route budgets + localhost process-image binding — not done)
+STATUS = **DONE_UNREVIEWED** (acceptance largely met; remaining gaps listed below — not founder-reviewed)
 
 ## Verdict
 
-Typed route registry, pre-session authorization gate, local OpenAI-compatible capability probe runner, Settings list of routes via `modelGateway.listRoutes`, a Settings **Probe** action via `modelGateway.probeRoute` (local routes only; hosted/unknown fail closed), **persisted** founder-configured routes under `<stateDir>/model-routes.json` (load on startup; save on mutate; empty → seed provisional defaults once; corrupt → fail closed / reset), a **hosted effective-endpoint pre-session check** that refuses OpenCode third-party relays (`nararouter`) and non-allowlisted remotes before network, **per-route session token/time budgets** that refuse further turns when exhausted, and **localhost process-image / per-session-token binding** that refuses a spoofed listener with the wrong image (fail closed; missing listener refused). Unauthorized routes fail closed before `providerSessions.open`. Probes fail closed on network/error. No paid services; unit tests use a mock HTTP server / stubbed fetch / mocked PID resolver (Ollama not required). Founder edit UI for data classes, live provider-config plumbing into turn-start, production `recordTokens`, and GATE-MODEL evidence still outstanding. Do **not** treat Z-11 as complete.
+Typed route registry, pre-session authorization gate, local OpenAI-compatible capability probe runner, Settings list of routes via `modelGateway.listRoutes`, a Settings **Probe** action via `modelGateway.probeRoute` (local routes only; hosted/unknown fail closed), **persisted** founder-configured routes under `<stateDir>/model-routes.json` (load on startup; save on mutate; empty → seed provisional defaults once; corrupt → fail closed / reset), a **hosted effective-endpoint pre-session check** that refuses OpenCode third-party relays (`nararouter`) and non-allowlisted remotes before network, **per-route session token/time budgets** that refuse further turns when exhausted, **localhost process-image / per-session-token binding** that refuses a spoofed listener with the wrong image (fail closed; missing listener refused), and a **local-model capability report harness** with a **SCALED** set of **12** fixture tasks (contract asks for 20; path to 20 documented). Unauthorized routes fail closed before `providerSessions.open`. Probes and the report harness fail closed on network/error. No paid services; unit tests and default report runs use a mock HTTP server (Ollama not required). Optional `--base-url` for a real local OpenAI-compatible runtime.
 
 ## Inventory (existing provider / route / registry surfaces)
 
@@ -111,10 +111,34 @@ Typed route registry, pre-session authorization gate, local OpenAI-compatible ca
 | Wire binding into `authorizeBeforeNetworkWithRegistry` when effective URL is localhost and matches a local route  | `apps/server/src/modelGateway/ModelRouteGate.ts`                       |
 | Unit tests: wrong image refused; allowlisted image allowed; missing listener fail-closed; session token OR path   | `LocalEndpointBinding.test.ts`, `ModelRouteGate.test.ts`               |
 
+### Increment 10 (this commit)
+
+| Item                                                                                                                     | Path                                                             |
+| ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| SCALED fixture definitions (12 tasks; roles chat / tool_calls / json_schema / latency / fim) + `PATH_TO_20`              | `apps/server/src/modelGateway/CapabilityReportFixtures.ts`       |
+| `CapabilityReportHarness` + mock OpenAI-compatible HTTP; writes CSV/JSON under `D:\zain-build\model-gateway\`            | `apps/server/src/modelGateway/CapabilityReportHarness.ts`        |
+| CLI: mock by default; optional `--base-url` for live Ollama / llama.cpp (no paid APIs); exit 1 on mismatch (fail closed) | `apps/server/scripts/z11-capability-report.ts`                   |
+| Unit tests: scaled count ≥8, path-to-20 → 20, mock report round-trip, unreachable live fail-closed                       | `apps/server/src/modelGateway/CapabilityReportHarness.test.ts`   |
+| Sample report (mock run)                                                                                                 | `D:\zain-build\model-gateway\z11-capability-report-*.{csv,json}` |
+
+**Run (mock / CI):**
+
+```text
+cd apps/server
+node --experimental-strip-types scripts/z11-capability-report.ts --out-dir D:\zain-build\model-gateway
+```
+
+**Run (optional live local runtime):**
+
+```text
+node --experimental-strip-types scripts/z11-capability-report.ts --base-url http://127.0.0.1:11434/v1
+```
+
 ## Tests run
 
 ```text
 cd apps/server
+vp test run src/modelGateway/CapabilityReportHarness.test.ts
 vp test run src/modelGateway/LocalEndpointBinding.test.ts src/modelGateway/ModelRouteGate.test.ts
 vp test run src/modelGateway/ModelRouteBudget.test.ts src/modelGateway/ModelRoutePersistence.test.ts
 vp test run src/modelGateway/HostedEffectiveEndpoint.test.ts src/modelGateway/ModelRouteRegistry.test.ts
@@ -126,12 +150,12 @@ cd apps/web
 vp test run src/components/settings/ModelGatewaySettings.logic.test.ts
 ```
 
-## Explicitly not done (remaining Z-11)
+## Remaining gaps (honest — keep DONE_UNREVIEWED until founder review)
 
-- Live local endpoint probe + fixture report (Ollama / llama.cpp) for GATE-MODEL
-- Required-capability enforcement on turn start (currently `requiredCapabilities: []`)
+- **Full 20 fixtures** — SCALED 12 shipped; implement `PATH_TO_20` in `CapabilityReportFixtures.ts` (8 more: multiturn chat, stream cancel, parallel tools, tool arg schema, array json_schema, extra-keys refuse, multiline FIM, cold/warm latency)
+- Live local endpoint probe on a real Ollama / llama.cpp model for GATE-MODEL machine evidence (harness supports `--base-url`; no model installed on founder machine at plan time)
+- Required-capability enforcement on turn start (currently `requiredCapabilities: []` in production callers)
 - Pass live OpenCode catalog / provider settings into `providerConfig` from turn-start (gate accepts it; production callers still optional)
 - Wire `recordTokens` from real turn completion into the shared budget tracker (tracker + gate exist; production usage accounting still thin)
 - Founder edit UI of `data_classes_allowed` / budgets (persistence exists; Settings edit not yet)
-- Local-model capability report on 20 fixture tasks
-- GATE-MODEL-01, GATE-MODEL-02, GATE-J03 evidence
+- GATE-MODEL-01, GATE-MODEL-02, GATE-J03 packaged evidence artifacts

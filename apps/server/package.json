@@ -31,7 +31,8 @@
     "record:kiro-replay": "node scripts/record-kiro-acp-replay-fixture.ts",
     "record:muse-replay": "node scripts/record-muse-msp-replay-fixture.ts",
     "generate": "graphqlgen",
-    "generate:expo-schema": "node scripts/fetch-expo-schema.ts"
+    "generate:expo-schema": "node scripts/fetch-expo-schema.ts",
+    "z11:capability-report": "node --experimental-strip-types scripts/z11-capability-report.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.284",
@@ -95,8 +96,8 @@
     "graphql": "16.14.1",
     "vite-plus": "catalog:"
   },
+  "optionalDependencies": {},
   "engines": {
     "node": "^22.16 || ^23.11 || >=24.10"
-  },
-  "optionalDependencies": {}
+  }
 }
