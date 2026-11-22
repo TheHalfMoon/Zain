@@ -36,10 +36,17 @@ fn chunk_envelope_json_shape_parses_as_value() {
 }
 
 #[test]
-fn fencing_epoch_json_shape_is_u64() {
-    let json = r#"{"fencing_epoch":1}"#;
-    let value: serde_json::Value = serde_json::from_str(json).expect("epoch fixture");
-    assert_eq!(value["fencing_epoch"], 1);
+fn fencing_epoch_type_round_trips_and_rejects_stale() {
+    let current = FencingEpoch::INITIAL.bump();
+    assert_eq!(current.get(), 1);
+    assert!(current.accepts(FencingEpoch::new(1)));
+    assert!(current.accepts(FencingEpoch::new(2)));
+    assert!(!current.accepts(FencingEpoch::new(0)));
+
+    let encoded = serde_json::to_string(&current).expect("encode");
+    assert_eq!(encoded, "1");
+    let decoded: FencingEpoch = serde_json::from_str(&encoded).expect("decode");
+    assert_eq!(decoded, current);
 }
 
 #[test]

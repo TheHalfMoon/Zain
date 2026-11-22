@@ -9,6 +9,35 @@ pub const PROTOCOL_VERSION_V2: u8 = 2;
 pub const MAX_CAPABILITY_ITEMS: usize = 64;
 pub const MAX_PROTOCOL_ERROR_TEXT_BYTES: usize = 1_024;
 
+/// Core-minted connection fencing epoch (07 §3 / SEC-09).
+///
+/// Frames carrying a lower epoch than the Core's current epoch must be refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FencingEpoch(u64);
+
+impl FencingEpoch {
+    pub const INITIAL: Self = Self(0);
+
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// Mint the next epoch after a successful exclusive data-root lock / handshake.
+    pub const fn bump(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+
+    /// Returns true when `frame` is acceptable for the Core's current epoch.
+    pub const fn accepts(self, frame: Self) -> bool {
+        frame.0 >= self.0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct ProtocolVersion(u8);
