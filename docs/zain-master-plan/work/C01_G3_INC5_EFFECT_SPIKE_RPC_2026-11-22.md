@@ -30,15 +30,21 @@ Inc4 proved Health against packaged `zain-core`. Product GO still needs Trusted 
 | `mediateCodexExecApproval` Core receipt           | PASS (vp test when Core present)                      |
 | Missing Core fail-closed                          | PASS                                                  |
 
+## Live adapter wire (this increment)
+
+| Seam   | Host                                   | Status                                                                                                                                                            |
+| ------ | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **S2** | `CodexAdapterV2` `execCommandApproval` | **PARTIAL** — calls `recordCodexApprovalThroughCore` after human decision; soft-skip if Core absent unless `ZAIN_REQUIRE_CORE_MEDIATION=1` (then die/fail-closed) |
+| **S3** | ACP `writeTextFile` hosts              | **ABSENT** — helpers ready (`mediateAcpFsWrite`); hosts not yet calling them                                                                                      |
+
 ## Explicit non-claims
 
-- Live `CodexAdapterV2` / ACP `writeTextFile` hosts not yet calling these helpers on every path (wire continues).
+- Not every Codex approval surface (fileChange/permissions/applyPatch) is mediated yet — only `execCommandApproval`.
 - Not C-02 protocol kinds; not C-03 rusqlite ledger; not C-06 full CoreBridge lifecycle.
 - Spike propose currently ALLOW-shaped (library policy); A2 approval UX still separate.
 
 ## Next
 
-1. Call `mediateCodexExecApproval` from Codex `execCommandApproval` after human accept (fail-closed when `ZAIN_REQUIRE_CORE_MEDIATION=1`).
-2. Provide ACP `writeTextFile` hosts that call `mediateAcpFsWrite`.
-3. OS kill of effect-spike process → reconcile UNKNOWN.
-4. Founder go/no-go for C-01 product CONDITIONAL GO.
+1. Mediate remaining Codex approval handlers + ACP `writeTextFile` hosts via `mediateAcpFsWrite`.
+2. OS kill of effect-spike process → reconcile UNKNOWN.
+3. Founder go/no-go for C-01 product CONDITIONAL GO.
