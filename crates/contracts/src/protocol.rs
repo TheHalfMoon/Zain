@@ -514,6 +514,8 @@ pub struct RequestFields<P> {
     pub protocol_version: ProtocolVersion,
     pub principal: Principal,
     pub launch_id: u64,
+    /// Wire name remains `request_id` for v1; `cmd_id` accepted as alias (07 §3 / C-02).
+    #[serde(alias = "cmd_id")]
     pub request_id: u64,
     pub payload: P,
 }
@@ -524,6 +526,7 @@ pub struct ResponseFields<P> {
     pub protocol_version: ProtocolVersion,
     pub principal: Principal,
     pub launch_id: u64,
+    #[serde(alias = "cmd_id")]
     pub request_id: u64,
     pub payload: P,
 }
@@ -534,6 +537,7 @@ pub struct EventFields<P> {
     pub protocol_version: ProtocolVersion,
     pub principal: Principal,
     pub launch_id: u64,
+    #[serde(alias = "cmd_id")]
     pub request_id: u64,
     pub payload: P,
 }
@@ -624,7 +628,9 @@ pub struct CancelEnvelope {
     pub protocol_version: ProtocolVersion,
     pub principal: Principal,
     pub launch_id: u64,
+    #[serde(alias = "cmd_id")]
     pub request_id: u64,
+    #[serde(alias = "target_cmd_id")]
     pub target_request_id: u64,
 }
 

@@ -91,6 +91,43 @@ fn protocol_v2_constant_equals_two() {
 }
 
 #[test]
+fn cmd_id_alias_deserializes_as_request_id() {
+    let json = r#"{
+        "protocol_version": 2,
+        "kind": "request",
+        "principal": "desktop_host",
+        "launch_id": 7,
+        "cmd_id": 42,
+        "operation": "health",
+        "payload": {}
+    }"#;
+    let decoded: ProtocolEnvelope = serde_json::from_str(json).expect("cmd_id alias");
+    match decoded {
+        ProtocolEnvelope::Request(RequestEnvelope::Health(fields)) => {
+            assert_eq!(fields.request_id, 42);
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    let cancel = r#"{
+        "protocol_version": 1,
+        "kind": "cancel",
+        "principal": "desktop_host",
+        "launch_id": 7,
+        "cmd_id": 9,
+        "target_cmd_id": 8
+    }"#;
+    let decoded: ProtocolEnvelope = serde_json::from_str(cancel).expect("cancel aliases");
+    match decoded {
+        ProtocolEnvelope::Cancel(fields) => {
+            assert_eq!(fields.request_id, 9);
+            assert_eq!(fields.target_request_id, 8);
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
 fn chunk_reassembler_joins_in_order_and_rejects_gaps() {
     let mut reassembler = ChunkReassembler::new();
     assert_eq!(
