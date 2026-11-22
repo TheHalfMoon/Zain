@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use zain_contracts::{
     CancelEnvelope, CancelResponsePayload, CancellationOutcome, CapabilitiesResponsePayload,
-    CapabilityList, EventEnvelope, EventFields, FencingEpoch, HealthObservationEventPayload,
-    HealthResponsePayload, HealthStatus, IdReplayError, IdReplayGuard,
-    ObserveHealthResponsePayload, Principal, ProtocolVersion, RequestEnvelope, ResponseEnvelope,
-    ResponseFields, VersionResponsePayload,
+    CapabilityList, EffectProposeRequestPayload, EventEnvelope, EventFields, FencingEpoch,
+    HealthObservationEventPayload, HealthResponsePayload, HealthStatus, IdReplayError,
+    IdReplayGuard, ObserveHealthResponsePayload, Principal, ProtocolVersion, RequestEnvelope,
+    ResponseEnvelope, ResponseFields, VersionResponsePayload,
 };
 
 pub const MAX_IN_FLIGHT_REQUESTS: usize = 32;
@@ -51,6 +51,7 @@ enum OperationKind {
     Version,
     Capabilities,
     ObserveHealth,
+    EffectPropose,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +73,7 @@ pub struct PendingRequest {
     launch_id: u64,
     request_id: u64,
     operation: OperationKind,
+    effect_propose: Option<EffectProposeRequestPayload>,
 }
 
 impl PendingRequest {
@@ -81,6 +83,14 @@ impl PendingRequest {
 
     pub fn request_id(&self) -> u64 {
         self.request_id
+    }
+
+    pub fn is_effect_propose(&self) -> bool {
+        self.operation == OperationKind::EffectPropose
+    }
+
+    pub fn effect_propose(&self) -> Option<&EffectProposeRequestPayload> {
+        self.effect_propose.as_ref()
     }
 }
 
@@ -260,6 +270,10 @@ impl HandshakeState {
         request: RequestEnvelope,
     ) -> Result<PendingRequest, StateError> {
         let (launch_id, request_id, operation) = request_identity(&request);
+        let effect_propose = match &request {
+            RequestEnvelope::EffectPropose(fields) => Some(fields.payload.clone()),
+            _ => None,
+        };
         self.validate_launch(launch_id)?;
         // Preview before budgets so a rejected id does not advance the high-water mark.
         map_replay(self.cmd_replay.check(request_id))?;
@@ -291,6 +305,7 @@ impl HandshakeState {
             launch_id,
             request_id,
             operation,
+            effect_propose,
         })
     }
 
@@ -365,7 +380,27 @@ impl HandshakeState {
                     payload: ObserveHealthResponsePayload {},
                 }))
             }
+            OperationKind::EffectPropose => Err(StateError::PendingRequestMismatch {
+                request_id: pending.request_id,
+            }),
         }
+    }
+
+    /// Complete an in-flight request after an external handler (e.g. framed effect + ledger).
+    pub fn complete_pending(&mut self, pending: PendingRequest) -> Result<(), StateError> {
+        self.validate_launch(pending.launch_id)?;
+        let entry = *self.in_flight.get(&pending.request_id).ok_or(
+            StateError::PendingRequestNoLongerInFlight {
+                request_id: pending.request_id,
+            },
+        )?;
+        if entry.operation != pending.operation || entry.status != InFlightStatus::Pending {
+            return Err(StateError::PendingRequestMismatch {
+                request_id: pending.request_id,
+            });
+        }
+        self.finish_request(pending.request_id);
+        Ok(())
     }
 
     pub fn cancel(&mut self, cancel: CancelEnvelope) -> Result<ResponseEnvelope, StateError> {
@@ -480,6 +515,11 @@ fn request_identity(request: &RequestEnvelope) -> (u64, u64, OperationKind) {
             fields.launch_id,
             fields.request_id,
             OperationKind::ObserveHealth,
+        ),
+        RequestEnvelope::EffectPropose(fields) => (
+            fields.launch_id,
+            fields.request_id,
+            OperationKind::EffectPropose,
         ),
     }
 }

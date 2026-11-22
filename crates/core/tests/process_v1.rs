@@ -4,12 +4,14 @@ use std::io::Write;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::time::{SystemTime, UNIX_EPOCH};
 use zain_contracts::{
     CancelEnvelope, CancellationOutcome, CapabilitiesRequestPayload, Capability,
-    HealthRequestPayload, HealthStatus, MAX_PAYLOAD_BYTES, ObserveHealthRequestPayload, Principal,
-    ProtocolEnvelope, ProtocolErrorCode, ProtocolErrorEnvelope, ProtocolErrorPayload,
-    ProtocolErrorText, ProtocolVersion, RequestEnvelope, RequestFields, ResponseEnvelope,
-    VersionRequestPayload, encode_frame, read_frame,
+    EffectProposeRequestPayload, HealthRequestPayload, HealthStatus, MAX_PAYLOAD_BYTES,
+    ObserveHealthRequestPayload, Principal, ProtocolEnvelope, ProtocolErrorCode,
+    ProtocolErrorEnvelope, ProtocolErrorPayload, ProtocolErrorText, ProtocolVersion,
+    RequestEnvelope, RequestFields, ResponseEnvelope, VersionRequestPayload, encode_frame,
+    read_frame,
 };
 
 const LAUNCH_ID: u64 = 71;
@@ -23,6 +25,16 @@ fn spawn_core() -> Child {
         .stderr(Stdio::piped())
         .spawn()
         .expect("owned Core binary must spawn")
+}
+
+fn spawn_core_with_data_root(data_root: &std::path::Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_zain-core"))
+        .args(["--data-root", data_root.to_str().expect("utf8 path")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("owned Core binary must spawn with --data-root")
 }
 
 fn request_fields<P>(request_id: u64, payload: P) -> RequestFields<P> {
@@ -137,6 +149,7 @@ fn health_version_and_capabilities_round_trip_over_owned_process() {
                     Capability::Capabilities,
                     Capability::HealthObservation,
                     Capability::Cancellation,
+                    Capability::EffectPropose,
                 ]
             );
         }
@@ -273,4 +286,40 @@ fn desktop_inbound_protocol_error_kind_is_rejected() {
     });
     send(&mut child, &inbound);
     assert!(!wait_for_exit(&mut child));
+}
+
+#[test]
+fn effect_propose_appends_ledger_under_data_root() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time")
+        .as_nanos();
+    let data_root = std::env::temp_dir().join(format!("zain-core-effect-propose-{nanos}"));
+    std::fs::create_dir_all(&data_root).expect("temp data root");
+    let mut child = spawn_core_with_data_root(&data_root);
+    send(
+        &mut child,
+        &ProtocolEnvelope::Request(RequestEnvelope::EffectPropose(request_fields(
+            1,
+            EffectProposeRequestPayload {
+                logical_operation_id: "op-1".to_string(),
+                effect_class: "acp.fs.write".to_string(),
+                exact_target: "file.txt".to_string(),
+                input_digest: "a".repeat(64),
+                project_id: "proj".to_string(),
+            },
+        ))),
+    );
+    match receive(&mut child) {
+        ProtocolEnvelope::Response(ResponseEnvelope::EffectPropose(fields)) => {
+            assert_eq!(fields.payload.decision, "ALLOW");
+            assert_eq!(fields.payload.ledger_seq, 1);
+            assert_eq!(fields.payload.ledger_hash.len(), 64);
+            assert!(fields.payload.grant_id.starts_with("grant-1-"));
+        }
+        other => panic!("unexpected response: {other:?}"),
+    }
+    assert!(!close_input_and_wait(&mut child)); // stdin EOF → TruncatedPrefix fail-closed
+    assert!(data_root.join("zain-ledger.sqlite3").exists());
+    let _ = std::fs::remove_dir_all(data_root);
 }

@@ -143,6 +143,7 @@ fn canonical_profile() -> CoreProfile {
             Capability::Capabilities,
             Capability::HealthObservation,
             Capability::Cancellation,
+            Capability::EffectPropose,
         ])
         .expect("canonical test capabilities must fit budget"),
     )

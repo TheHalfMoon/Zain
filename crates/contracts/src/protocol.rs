@@ -369,6 +369,7 @@ pub enum Capability {
     Capabilities,
     HealthObservation,
     Cancellation,
+    EffectPropose,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -611,6 +612,27 @@ pub struct CapabilitiesRequestPayload {}
 #[serde(deny_unknown_fields)]
 pub struct ObserveHealthRequestPayload {}
 
+/// Framed `effect.propose` (C-02/C-04 entry). Thin product path onto the ledger.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectProposeRequestPayload {
+    pub logical_operation_id: String,
+    pub effect_class: String,
+    pub exact_target: String,
+    pub input_digest: String,
+    pub project_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectProposeResponsePayload {
+    pub decision: String,
+    pub grant_id: String,
+    pub replay_class: String,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HealthResponsePayload {
@@ -657,6 +679,8 @@ pub enum RequestEnvelope {
     Version(RequestFields<VersionRequestPayload>),
     Capabilities(RequestFields<CapabilitiesRequestPayload>),
     ObserveHealth(RequestFields<ObserveHealthRequestPayload>),
+    #[serde(rename = "effect.propose")]
+    EffectPropose(RequestFields<EffectProposeRequestPayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -667,6 +691,8 @@ pub enum ResponseEnvelope {
     Capabilities(ResponseFields<CapabilitiesResponsePayload>),
     ObserveHealth(ResponseFields<ObserveHealthResponsePayload>),
     Cancel(ResponseFields<CancelResponsePayload>),
+    #[serde(rename = "effect.propose")]
+    EffectPropose(ResponseFields<EffectProposeResponsePayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

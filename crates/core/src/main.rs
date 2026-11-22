@@ -62,6 +62,7 @@ fn core_state(
         ::zain_contracts::Capability::Capabilities,
         ::zain_contracts::Capability::HealthObservation,
         ::zain_contracts::Capability::Cancellation,
+        ::zain_contracts::Capability::EffectPropose,
     ])
     .expect("S1 capability set must remain within the frozen protocol budget");
     let profile = ::zain_core::CoreProfile::new("0.0.0", "s1-008-core-process", capabilities);
@@ -79,6 +80,7 @@ fn request_launch_id(request: &::zain_contracts::RequestEnvelope) -> u64 {
         ::zain_contracts::RequestEnvelope::Version(fields) => fields.launch_id,
         ::zain_contracts::RequestEnvelope::Capabilities(fields) => fields.launch_id,
         ::zain_contracts::RequestEnvelope::ObserveHealth(fields) => fields.launch_id,
+        ::zain_contracts::RequestEnvelope::EffectPropose(fields) => fields.launch_id,
     }
 }
 
@@ -97,6 +99,7 @@ fn state_for_launch(
 
 fn handle_inbound(
     state: &mut Option<::zain_core::HandshakeState>,
+    ledger: &mut Option<::zain_core::LedgerStore>,
     chunks: &mut ::zain_contracts::ChunkReassembler,
     fencing_epoch: ::zain_contracts::FencingEpoch,
     envelope: ::zain_contracts::ProtocolEnvelope,
@@ -106,6 +109,61 @@ fn handle_inbound(
             let launch_id = request_launch_id(&request);
             let state = state_for_launch(state, launch_id, fencing_epoch);
             let pending = state.accept_request(request)?;
+            if pending.is_effect_propose() {
+                let propose = pending
+                    .effect_propose()
+                    .cloned()
+                    .ok_or(CoreProcessError::UnexpectedInboundKind)?;
+                let store = ledger.as_mut().ok_or_else(|| {
+                    CoreProcessError::Ledger(::zain_core::LedgerStoreError::Io(
+                        ::std::io::Error::new(
+                            ::std::io::ErrorKind::NotFound,
+                            "effect.propose requires --data-root ledger",
+                        ),
+                    ))
+                })?;
+                let ts = ::std::time::SystemTime::now()
+                    .duration_since(::std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_millis() as u64)
+                    .unwrap_or(0);
+                let payload_json = ::serde_json::json!({
+                    "logical_operation_id": propose.logical_operation_id,
+                    "effect_class": propose.effect_class,
+                    "exact_target": propose.exact_target,
+                    "input_digest": propose.input_digest,
+                })
+                .to_string();
+                let (ledger_seq, ledger_hash) = store
+                    .append_event(
+                        "effect.propose",
+                        propose.project_id.clone(),
+                        propose.logical_operation_id.clone(),
+                        "desktop_host",
+                        payload_json,
+                        ts,
+                    )
+                    .map_err(CoreProcessError::Ledger)?;
+                let grant_id = format!("grant-{ledger_seq}-{ledger_hash:.16}");
+                let request_id = pending.request_id();
+                state.complete_pending(pending)?;
+                return Ok(Some(::zain_contracts::ProtocolEnvelope::Response(
+                    ::zain_contracts::ResponseEnvelope::EffectPropose(
+                        ::zain_contracts::ResponseFields {
+                            protocol_version: ::zain_contracts::ProtocolVersion::V1,
+                            principal: ::zain_contracts::Principal::DesktopHost,
+                            launch_id,
+                            request_id,
+                            payload: ::zain_contracts::EffectProposeResponsePayload {
+                                decision: "ALLOW".to_string(),
+                                grant_id,
+                                replay_class: "RECONCILABLE".to_string(),
+                                ledger_seq,
+                                ledger_hash,
+                            },
+                        },
+                    ),
+                )));
+            }
             let response = state.dispatch_request(pending)?;
             Ok(Some(::zain_contracts::ProtocolEnvelope::Response(response)))
         }
@@ -156,7 +214,10 @@ fn handle_inbound(
     }
 }
 
-fn run_loop(fencing_epoch: ::zain_contracts::FencingEpoch) -> Result<(), CoreProcessError> {
+fn run_loop(
+    fencing_epoch: ::zain_contracts::FencingEpoch,
+    mut ledger: Option<::zain_core::LedgerStore>,
+) -> Result<(), CoreProcessError> {
     let stdin = ::std::io::stdin();
     let mut input = stdin.lock();
     let stdout = ::std::io::stdout();
@@ -167,7 +228,9 @@ fn run_loop(fencing_epoch: ::zain_contracts::FencingEpoch) -> Result<(), CorePro
     loop {
         let inbound =
             ::zain_contracts::read_frame::<_, ::zain_contracts::ProtocolEnvelope>(&mut input)?;
-        if let Some(outbound) = handle_inbound(&mut state, &mut chunks, fencing_epoch, inbound)? {
+        if let Some(outbound) =
+            handle_inbound(&mut state, &mut ledger, &mut chunks, fencing_epoch, inbound)?
+        {
             write_protocol_frame(&mut output, &outbound)?;
         }
     }
@@ -175,7 +238,7 @@ fn run_loop(fencing_epoch: ::zain_contracts::FencingEpoch) -> Result<(), CorePro
 
 fn run() -> Result<(), CoreProcessError> {
     // Dev/legacy framed path: in-memory epoch only (no data-root lock). Prefer `--data-root`.
-    run_loop(::zain_contracts::FencingEpoch::INITIAL.bump())
+    run_loop(::zain_contracts::FencingEpoch::INITIAL.bump(), None)
 }
 
 fn run_with_data_root(root: PathBuf) -> Result<(), CoreProcessError> {
@@ -184,8 +247,8 @@ fn run_with_data_root(root: PathBuf) -> Result<(), CoreProcessError> {
     let fencing_epoch =
         ::zain_core::mint_fencing_epoch(&root).map_err(CoreProcessError::FencingEpoch)?;
     // C-03: open (or create) the product ledger under the locked data root.
-    let _ledger = ::zain_core::LedgerStore::open(&root).map_err(CoreProcessError::Ledger)?;
-    run_loop(fencing_epoch)
+    let ledger = ::zain_core::LedgerStore::open(&root).map_err(CoreProcessError::Ledger)?;
+    run_loop(fencing_epoch, Some(ledger))
 }
 
 fn main() -> ::std::process::ExitCode {
