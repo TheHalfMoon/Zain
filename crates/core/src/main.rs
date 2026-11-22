@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use ::std::io::Write as _;
+
 enum CoreProcessError {
     Frame(::zain_contracts::FrameError),
     State(::zain_core::StateError),
@@ -113,6 +115,32 @@ fn run() -> Result<(), CoreProcessError> {
     }
 }
 
-fn main() -> Result<(), CoreProcessError> {
-    run()
+fn main() -> ::std::process::ExitCode {
+    let mut args = ::std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("--effect-spike") => {
+            let Some(root) = args.next() else {
+                let _ = ::std::writeln!(
+                    ::std::io::stderr(),
+                    "usage: zain-core --effect-spike <receipts-root>"
+                );
+                return ::std::process::ExitCode::from(2);
+            };
+            ::zain_core::effect_spike_rpc::run_effect_spike_rpc(::std::path::PathBuf::from(root))
+        }
+        Some(other) => {
+            let _ = ::std::writeln!(
+                ::std::io::stderr(),
+                "unknown argument `{other}`; use framed stdin protocol or --effect-spike <root>"
+            );
+            ::std::process::ExitCode::from(2)
+        }
+        None => match run() {
+            Ok(()) => ::std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                let _ = ::std::writeln!(::std::io::stderr(), "zain-core exited: {error:?}");
+                ::std::process::ExitCode::from(1)
+            }
+        },
+    }
 }

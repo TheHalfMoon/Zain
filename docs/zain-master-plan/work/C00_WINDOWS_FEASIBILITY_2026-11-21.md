@@ -2,7 +2,7 @@
 
 ```text
 TASK     = C-00
-STATUS   = IN_PROGRESS (FG-01/02/03 CONDITIONAL GO incl. NtCreateFile-relative; FG-04 NO-GO→Y-10; interactive GetAssertion open)
+STATUS   = DONE_UNREVIEWED (CONDITIONAL GO — see work/C00_CLOSEOUT_2026-11-22.md)
 BRANCH   = build/first-working
 HOST     = Windows 11 (build 26300 family per founder env)
 ARTIFACT = D:\zain-build\c00-spike\
@@ -17,7 +17,7 @@ Throwaway spikes (no product Core): Job Object containment incl. ConPTY children
 | ID        | Spike                                                                                                  | In-tree today                                                                                                          | Inc 1 result                                                                                                     | Weaker claim if NO-GO                                                                    |
 | --------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | **FG-01** | Job Object at creation for ConPTY children (`PROC_THREAD_ATTRIBUTE_JOB_LIST`, `KILL_ON_JOB_CLOSE`)     | **ABSENT** product ProcessHost (C-25). Reference only in specs/R13.                                                    | **CONDITIONAL GO** — basic + job-at-creation + ConPTY combo proven (FG-01c). Nested job / quiescence still OPEN. | 17 §3: `taskkill`-style best effort; process effects stay UNKNOWN; R1 claim text says so |
-| **FG-02** | Core-owned approval surface + `webauthn.dll` `WebAuthNAuthenticatorGetAssertion` verified in Rust      | **ABSENT** (`zain-approve` not present). Desktop Preview passkeys exist but electron-webauthn stripped (Q-03/F-20).    | **CONDITIONAL GO** — dll+UVPA present; **GetAssertion NOT RUN** (interactive)                                    | 17 §4.5 → A2/A3 if GetAssertion NO-GO; never silent A1                                   |
+| **FG-02** | Core-owned approval surface + `webauthn.dll` `WebAuthNAuthenticatorGetAssertion` verified in Rust      | **ABSENT** (`zain-approve` not present). Desktop Preview passkeys exist but electron-webauthn stripped (Q-03/F-20).    | **CONDITIONAL GO** substrate; FG-02b GetAssertion **BLOCKED** → **A2 selected** for closeout                     | 17 §4.5 / 07 §4 → **A2** (not silent A1); A3 not selected                                |
 | **FG-03** | Handle-relative no-reparse file ops (NtCreateFile relative + reparse reject)                           | **ABSENT** product fs-gate (H-08).                                                                                     | **CONDITIONAL GO** — NtCreateFile-relative + reparse/final-path (FG-03b); product H-08 still ABSENT              | Block H-08 product until helper ships                                                    |
 | **FG-04** | Chromium session proxy covers fetch/XHR/WS/workers/beacons/subresources/redirects                      | **PARTIAL** — Y-00 Preview hardening (CDP cookie deny, BrowserImport quarantine); full connection-level proxy is Y-10. | **NO-GO** for full proxy → Y-10                                                                                  | Fail-closed browser egress claims deferred; Y-10 residual                                |
 | **FG-05** | (Catalog FG-01..05 — treat remaining as ConPTY nested-job + quiescence attestation companion to FG-01) | **ABSENT**                                                                                                             | **NOT RUN**                                                                                                      | Same as FG-01 weaker claim                                                               |
@@ -134,14 +134,33 @@ Proven:
 
 **Disposition:** FG-02 **CONDITIONAL GO** for platform WebAuthn **substrate**. A1 product claim still blocked until interactive GetAssertion + Core-owned surface. Do **not** silently claim A1.
 
-## Next increments
+## FG-01d job tree kill (2026-11-22)
 
-1. FG-02b: interactive `WebAuthNAuthenticatorGetAssertion` (founder UP) or honest NO-GO → A2.
-2. Optional FG-01d: nested Server job + per-launch job + quiescence stub.
-3. Y-10 when browser egress productization starts.
-4. Consider C-00 DONE_UNREVIEWED once FG-02b dispositioned and weaker claims for FG-04 recorded in 17/claim templates.
+Path: `D:\zain-build\c00-spike\fg01d\Fg01d.exe`
+
+Proven: parent created with `PROC_THREAD_ATTRIBUTE_JOB_LIST` → `IsProcessInJob` true; `TerminateJobObject` → `WaitForSingleObject` signaled (`GO fg01d-job-kills-tree-parent`, `FG01D_EXIT=0`). Nested outer+inner Server jobs and quiescence attestation still open for C-25.
+
+## FG-02b interactive GetAssertion (2026-11-22)
+
+See [`C00_FG02B_WEBAUTHN_2026-11-22.md`](./C00_FG02B_WEBAUTHN_2026-11-22.md).
+
+- UVPA=1, api=9; `GetAssertion` called; founder Hello gesture required; **no completed assertion** (harness hung → killed).
+- Disposition: FG-02b **BLOCKED**; C-00 closeout selects **A2** weaker approval claim.
+
+## Closeout
+
+**DONE_UNREVIEWED CONDITIONAL GO** — [`C00_CLOSEOUT_2026-11-22.md`](./C00_CLOSEOUT_2026-11-22.md). FG-04 remains **NO-GO → Y-10**. C-01 product entry eligible under conditional C-00 + F-10/F-13/F-16.
+
+## Residuals (not C-00 blockers)
+
+1. Founder Hello to reopen **A1** path (optional).
+2. FG-01 nested jobs + quiescence → **C-25**.
+3. H-08 product fs-gate.
+4. **Y-10** browser egress proxy.
+5. Independent T2 review before `DONE`.
 
 ## Non-claims
 
-- No C-25 / H-08 / C-13 product code.
-- Does not unblock C-01 product GO alone (F-10 packaging + F-13 walkthrough landed; remaining C-00 FGs still open).
+- No C-25 / H-08 / C-13 / Y-10 product code.
+- Conditional feasibility ≠ full security acceptance.
+- A1 WebAuthn product readiness **not** claimed.

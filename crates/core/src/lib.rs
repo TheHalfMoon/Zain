@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod doctor;
 pub mod effect_spike;
+pub mod effect_spike_rpc;
 pub mod evidence_store;
 pub mod git_topology;
 pub mod identity;
