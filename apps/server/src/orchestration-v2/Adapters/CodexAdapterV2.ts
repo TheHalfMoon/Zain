@@ -5443,6 +5443,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
               ),
             );
+            const approved =
+              resolved === "accept" ||
+              resolved === "acceptForSession" ||
+              resolved === "acceptAlways";
+            yield* afterCodexApprovalDecision({
+              logicalOperationId: `codex-file-change:${payload.threadId}:${payload.itemId}`,
+              command: payload.reason ?? "file_change",
+              approved,
+            });
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("file-change");
             }
@@ -5729,6 +5738,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
               ),
             );
+            const approved =
+              resolved === "accept" ||
+              resolved === "acceptForSession" ||
+              resolved === "acceptAlways";
+            yield* afterCodexApprovalDecision({
+              logicalOperationId: `codex-apply-patch:${payload.conversationId}:${payload.callId}`,
+              command: "apply_patch",
+              approved,
+            });
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("file-change");
             }
