@@ -140,6 +140,7 @@ pub enum ChunkReassemblyError {
     UnexpectedSeq { stream_id: u64, expected: u32, got: u32 },
     Oversized { stream_id: u64, bytes: usize, max: usize },
     EmptyFinalChunk { stream_id: u64 },
+    InvalidBase64,
 }
 
 impl fmt::Display for ChunkReassemblyError {
@@ -164,6 +165,7 @@ impl fmt::Display for ChunkReassemblyError {
             Self::EmptyFinalChunk { stream_id } => {
                 write!(formatter, "chunk stream {stream_id}: empty final payload")
             }
+            Self::InvalidBase64 => write!(formatter, "chunk bytes are not valid base64"),
         }
     }
 }
@@ -178,6 +180,57 @@ pub struct ChunkReassembler {
 struct ChunkStreamBuffer {
     next_seq: u32,
     parts: Vec<u8>,
+}
+
+/// Decode standard base64 (no URL alphabet). Used for chunk wire payloads.
+pub fn decode_chunk_base64(input: &str) -> Result<Vec<u8>, ChunkReassemblyError> {
+    fn value(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    let filtered: Vec<u8> = input
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    if filtered.len() % 4 != 0 {
+        return Err(ChunkReassemblyError::InvalidBase64);
+    }
+    let mut out = Vec::with_capacity(filtered.len() / 4 * 3);
+    for chunk in filtered.chunks_exact(4) {
+        let (a, b, c, d) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+        let pad = usize::from(c == b'=') + usize::from(d == b'=');
+        let av = value(a).ok_or(ChunkReassemblyError::InvalidBase64)?;
+        let bv = value(b).ok_or(ChunkReassemblyError::InvalidBase64)?;
+        let cv = if c == b'=' {
+            0
+        } else {
+            value(c).ok_or(ChunkReassemblyError::InvalidBase64)?
+        };
+        let dv = if d == b'=' {
+            0
+        } else {
+            value(d).ok_or(ChunkReassemblyError::InvalidBase64)?
+        };
+        let n = (u32::from(av) << 18)
+            | (u32::from(bv) << 12)
+            | (u32::from(cv) << 6)
+            | u32::from(dv);
+        out.push(((n >> 16) & 0xff) as u8);
+        if pad < 2 {
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        if pad < 1 {
+            out.push((n & 0xff) as u8);
+        }
+    }
+    Ok(out)
 }
 
 impl ChunkReassembler {

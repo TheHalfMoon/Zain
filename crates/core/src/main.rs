@@ -8,6 +8,7 @@ enum CoreProcessError {
     State(::zain_core::StateError),
     DataRoot(::zain_core::data_root_lock::DataRootLockError),
     FencingEpoch(::zain_core::FencingEpochStoreError),
+    Chunk(::zain_contracts::ChunkReassemblyError),
     UnexpectedInboundKind,
 }
 
@@ -20,6 +21,7 @@ impl ::std::fmt::Debug for CoreProcessError {
             Self::FencingEpoch(error) => {
                 formatter.debug_tuple("FencingEpoch").field(error).finish()
             }
+            Self::Chunk(error) => formatter.debug_tuple("Chunk").field(error).finish(),
             Self::UnexpectedInboundKind => formatter.debug_tuple("UnexpectedInboundKind").finish(),
         }
     }
@@ -93,25 +95,59 @@ fn state_for_launch(
 
 fn handle_inbound(
     state: &mut Option<::zain_core::HandshakeState>,
+    chunks: &mut ::zain_contracts::ChunkReassembler,
     fencing_epoch: ::zain_contracts::FencingEpoch,
     envelope: ::zain_contracts::ProtocolEnvelope,
-) -> Result<::zain_contracts::ProtocolEnvelope, CoreProcessError> {
+) -> Result<Option<::zain_contracts::ProtocolEnvelope>, CoreProcessError> {
     match envelope {
         ::zain_contracts::ProtocolEnvelope::Request(request) => {
             let launch_id = request_launch_id(&request);
             let state = state_for_launch(state, launch_id, fencing_epoch);
             let pending = state.accept_request(request)?;
             let response = state.dispatch_request(pending)?;
-            Ok(::zain_contracts::ProtocolEnvelope::Response(response))
+            Ok(Some(::zain_contracts::ProtocolEnvelope::Response(response)))
         }
         ::zain_contracts::ProtocolEnvelope::Cancel(cancel) => {
             let state = state_for_launch(state, cancel.launch_id, fencing_epoch);
             let response = state.cancel(cancel)?;
-            Ok(::zain_contracts::ProtocolEnvelope::Response(response))
+            Ok(Some(::zain_contracts::ProtocolEnvelope::Response(response)))
+        }
+        ::zain_contracts::ProtocolEnvelope::Chunk(chunk) => {
+            let handshake = state_for_launch(state, chunk.launch_id, fencing_epoch);
+            if let Some(frame_epoch) = chunk.fencing_epoch {
+                handshake.validate_frame_epoch(frame_epoch)?;
+            }
+            let bytes = ::zain_contracts::decode_chunk_base64(&chunk.bytes)
+                .map_err(CoreProcessError::Chunk)?;
+            let finished = chunks
+                .push(chunk.stream_id, chunk.seq, chunk.last, &bytes)
+                .map_err(CoreProcessError::Chunk)?;
+            match finished {
+                None => Ok(None),
+                Some(payload) => {
+                    // Reassembly path is live; product payload dispatch waits on framed effect kinds.
+                    let _ = payload;
+                    let message = ::zain_contracts::ProtocolErrorText::try_from(
+                        "chunk stream reassembled; no framed payload handler yet",
+                    )
+                    .expect("static protocol error text fits budget");
+                    Ok(Some(::zain_contracts::ProtocolEnvelope::ProtocolError(
+                        ::zain_contracts::ProtocolErrorEnvelope {
+                            protocol_version: ::zain_contracts::ProtocolVersion::V1,
+                            principal: ::zain_contracts::Principal::DesktopHost,
+                            launch_id: chunk.launch_id,
+                            request_id: None,
+                            payload: ::zain_contracts::ProtocolErrorPayload {
+                                code: ::zain_contracts::ProtocolErrorCode::UnsupportedOperation,
+                                message,
+                            },
+                        },
+                    )))
+                }
+            }
         }
         ::zain_contracts::ProtocolEnvelope::Response(_)
         | ::zain_contracts::ProtocolEnvelope::Event(_)
-        | ::zain_contracts::ProtocolEnvelope::Chunk(_)
         | ::zain_contracts::ProtocolEnvelope::ProtocolError(_) => {
             Err(CoreProcessError::UnexpectedInboundKind)
         }
@@ -124,12 +160,14 @@ fn run_loop(fencing_epoch: ::zain_contracts::FencingEpoch) -> Result<(), CorePro
     let stdout = ::std::io::stdout();
     let mut output = stdout.lock();
     let mut state = None;
+    let mut chunks = ::zain_contracts::ChunkReassembler::new();
 
     loop {
         let inbound =
             ::zain_contracts::read_frame::<_, ::zain_contracts::ProtocolEnvelope>(&mut input)?;
-        let outbound = handle_inbound(&mut state, fencing_epoch, inbound)?;
-        write_protocol_frame(&mut output, &outbound)?;
+        if let Some(outbound) = handle_inbound(&mut state, &mut chunks, fencing_epoch, inbound)? {
+            write_protocol_frame(&mut output, &outbound)?;
+        }
     }
 }
 

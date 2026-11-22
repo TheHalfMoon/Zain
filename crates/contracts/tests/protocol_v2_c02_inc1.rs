@@ -128,6 +128,14 @@ fn cmd_id_alias_deserializes_as_request_id() {
 }
 
 #[test]
+fn decode_chunk_base64_round_trips_ascii() {
+    let encoded = "aGVsbG8="; // "hello"
+    let decoded = decode_chunk_base64(encoded).expect("base64");
+    assert_eq!(decoded, b"hello");
+    assert!(decode_chunk_base64("@@@@").is_err());
+}
+
+#[test]
 fn chunk_reassembler_joins_in_order_and_rejects_gaps() {
     let mut reassembler = ChunkReassembler::new();
     assert_eq!(
