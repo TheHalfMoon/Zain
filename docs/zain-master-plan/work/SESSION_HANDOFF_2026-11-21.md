@@ -1,23 +1,26 @@
 ﻿# Session handoff — 2026-11-22
 
 BRANCH = `build/first-working`  
-HEAD = tip after C-02 Inc1 (see `git log -1`)
+HEAD = `2998abee` (C-02 data-root lock)
 
 ## Verdict
 
-**C-00 DONE_UNREVIEWED CONDITIONAL · C-01 DONE_UNREVIEWED CONDITIONAL thin spike · C-02 IN_PROGRESS.**  
+**C-00 / C-01 DONE_UNREVIEWED CONDITIONAL · C-02 IN_PROGRESS.**  
 FG-02b→**A2**; FG-04 **NO-GO→Y-10**. GATE-A11Y-01 MET.
 
-## Latest
+## Session engineering progress
 
-- C-01 closed scoped thin spike (S2 Codex surfaces + Antigravity S3 + OS-kill UNKNOWN)
-- C-02 inventory + `PROTOCOL_VERSION_V2` constant; v1 still rejects version 2 on the wire
+| Area | Result                                                                      |
+| ---- | --------------------------------------------------------------------------- |
+| C-00 | CONDITIONAL GO closeout; A2 selected; FG-04→Y-10                            |
+| C-01 | Thin spike DONE_UNREVIEWED; S2 Codex + Antigravity S3 + OS-kill UNKNOWN     |
+| C-02 | Inventory; `PROTOCOL_VERSION_V2`; `FencingEpoch`; create_new data-root lock |
 
-## Next C-02 increments
+## Next
 
-1. `fencing_epoch` on handshake + stale-epoch reject
-2. Direction-tagged `cmd_id` / `core_req_id` + PROTO-01 replay
-3. Chunk frames (60 KiB / 64 KiB cap)
-4. Data-root exclusive OS lock (T16)
+1. Wire `fencing_epoch` onto handshake frames; persist/fsync
+2. Direction-tagged ids + PROTO-01 replay
+3. Chunk frames; native LockFileEx/flock upgrade
+4. C-06 CoreBridge lifecycle when C-02 allows
 
 No publish. Independent review required before T2 `DONE`.
