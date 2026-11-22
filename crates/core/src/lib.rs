@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cli;
+pub mod data_root_lock;
 pub mod doctor;
 pub mod effect_spike;
 pub mod effect_spike_rpc;
