@@ -24,6 +24,8 @@ fn profile() -> CoreProfile {
             Capability::HealthObservation,
             Capability::Cancellation,
             Capability::EffectPropose,
+            Capability::EffectDispatch,
+            Capability::EffectReport,
         ])
         .expect("fixture capability list is bounded"),
     )

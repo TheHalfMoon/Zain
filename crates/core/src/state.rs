@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use zain_contracts::{
     CancelEnvelope, CancelResponsePayload, CancellationOutcome, CapabilitiesResponsePayload,
-    CapabilityList, EffectProposeRequestPayload, EventEnvelope, EventFields, FencingEpoch,
+    CapabilityList, EffectDispatchRequestPayload, EffectProposeRequestPayload,
+    EffectReportRequestPayload, EventEnvelope, EventFields, FencingEpoch,
     HealthObservationEventPayload, HealthResponsePayload, HealthStatus, IdReplayError,
     IdReplayGuard, ObserveHealthResponsePayload, Principal, ProtocolVersion, RequestEnvelope,
     ResponseEnvelope, ResponseFields, VersionResponsePayload,
@@ -52,6 +53,8 @@ enum OperationKind {
     Capabilities,
     ObserveHealth,
     EffectPropose,
+    EffectDispatch,
+    EffectReport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +77,8 @@ pub struct PendingRequest {
     request_id: u64,
     operation: OperationKind,
     effect_propose: Option<EffectProposeRequestPayload>,
+    effect_dispatch: Option<EffectDispatchRequestPayload>,
+    effect_report: Option<EffectReportRequestPayload>,
 }
 
 impl PendingRequest {
@@ -89,8 +94,24 @@ impl PendingRequest {
         self.operation == OperationKind::EffectPropose
     }
 
+    pub fn is_effect_dispatch(&self) -> bool {
+        self.operation == OperationKind::EffectDispatch
+    }
+
+    pub fn is_effect_report(&self) -> bool {
+        self.operation == OperationKind::EffectReport
+    }
+
     pub fn effect_propose(&self) -> Option<&EffectProposeRequestPayload> {
         self.effect_propose.as_ref()
+    }
+
+    pub fn effect_dispatch(&self) -> Option<&EffectDispatchRequestPayload> {
+        self.effect_dispatch.as_ref()
+    }
+
+    pub fn effect_report(&self) -> Option<&EffectReportRequestPayload> {
+        self.effect_report.as_ref()
     }
 }
 
@@ -270,9 +291,11 @@ impl HandshakeState {
         request: RequestEnvelope,
     ) -> Result<PendingRequest, StateError> {
         let (launch_id, request_id, operation) = request_identity(&request);
-        let effect_propose = match &request {
-            RequestEnvelope::EffectPropose(fields) => Some(fields.payload.clone()),
-            _ => None,
+        let (effect_propose, effect_dispatch, effect_report) = match &request {
+            RequestEnvelope::EffectPropose(fields) => (Some(fields.payload.clone()), None, None),
+            RequestEnvelope::EffectDispatch(fields) => (None, Some(fields.payload.clone()), None),
+            RequestEnvelope::EffectReport(fields) => (None, None, Some(fields.payload.clone())),
+            _ => (None, None, None),
         };
         self.validate_launch(launch_id)?;
         // Preview before budgets so a rejected id does not advance the high-water mark.
@@ -306,6 +329,8 @@ impl HandshakeState {
             request_id,
             operation,
             effect_propose,
+            effect_dispatch,
+            effect_report,
         })
     }
 
@@ -380,7 +405,9 @@ impl HandshakeState {
                     payload: ObserveHealthResponsePayload {},
                 }))
             }
-            OperationKind::EffectPropose => Err(StateError::PendingRequestMismatch {
+            OperationKind::EffectPropose
+            | OperationKind::EffectDispatch
+            | OperationKind::EffectReport => Err(StateError::PendingRequestMismatch {
                 request_id: pending.request_id,
             }),
         }
@@ -520,6 +547,16 @@ fn request_identity(request: &RequestEnvelope) -> (u64, u64, OperationKind) {
             fields.launch_id,
             fields.request_id,
             OperationKind::EffectPropose,
+        ),
+        RequestEnvelope::EffectDispatch(fields) => (
+            fields.launch_id,
+            fields.request_id,
+            OperationKind::EffectDispatch,
+        ),
+        RequestEnvelope::EffectReport(fields) => (
+            fields.launch_id,
+            fields.request_id,
+            OperationKind::EffectReport,
         ),
     }
 }

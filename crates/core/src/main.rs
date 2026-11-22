@@ -63,6 +63,8 @@ fn core_state(
         ::zain_contracts::Capability::HealthObservation,
         ::zain_contracts::Capability::Cancellation,
         ::zain_contracts::Capability::EffectPropose,
+        ::zain_contracts::Capability::EffectDispatch,
+        ::zain_contracts::Capability::EffectReport,
     ])
     .expect("S1 capability set must remain within the frozen protocol budget");
     let profile = ::zain_core::CoreProfile::new("0.0.0", "s1-008-core-process", capabilities);
@@ -81,7 +83,27 @@ fn request_launch_id(request: &::zain_contracts::RequestEnvelope) -> u64 {
         ::zain_contracts::RequestEnvelope::Capabilities(fields) => fields.launch_id,
         ::zain_contracts::RequestEnvelope::ObserveHealth(fields) => fields.launch_id,
         ::zain_contracts::RequestEnvelope::EffectPropose(fields) => fields.launch_id,
+        ::zain_contracts::RequestEnvelope::EffectDispatch(fields) => fields.launch_id,
+        ::zain_contracts::RequestEnvelope::EffectReport(fields) => fields.launch_id,
     }
+}
+
+fn now_millis() -> u64 {
+    ::std::time::SystemTime::now()
+        .duration_since(::std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn require_ledger<'a>(
+    ledger: &'a mut Option<::zain_core::LedgerStore>,
+) -> Result<&'a mut ::zain_core::LedgerStore, CoreProcessError> {
+    ledger.as_mut().ok_or_else(|| {
+        CoreProcessError::Ledger(::zain_core::LedgerStoreError::Io(::std::io::Error::new(
+            ::std::io::ErrorKind::NotFound,
+            "framed effects require --data-root ledger",
+        )))
+    })
 }
 
 fn state_for_launch(
@@ -114,18 +136,7 @@ fn handle_inbound(
                     .effect_propose()
                     .cloned()
                     .ok_or(CoreProcessError::UnexpectedInboundKind)?;
-                let store = ledger.as_mut().ok_or_else(|| {
-                    CoreProcessError::Ledger(::zain_core::LedgerStoreError::Io(
-                        ::std::io::Error::new(
-                            ::std::io::ErrorKind::NotFound,
-                            "effect.propose requires --data-root ledger",
-                        ),
-                    ))
-                })?;
-                let ts = ::std::time::SystemTime::now()
-                    .duration_since(::std::time::UNIX_EPOCH)
-                    .map(|duration| duration.as_millis() as u64)
-                    .unwrap_or(0);
+                let store = require_ledger(ledger)?;
                 let payload_json = ::serde_json::json!({
                     "logical_operation_id": propose.logical_operation_id,
                     "effect_class": propose.effect_class,
@@ -140,7 +151,7 @@ fn handle_inbound(
                         propose.logical_operation_id.clone(),
                         "desktop_host",
                         payload_json,
-                        ts,
+                        now_millis(),
                     )
                     .map_err(CoreProcessError::Ledger)?;
                 let grant_id = format!("grant-{ledger_seq}-{ledger_hash:.16}");
@@ -157,6 +168,87 @@ fn handle_inbound(
                                 decision: "ALLOW".to_string(),
                                 grant_id,
                                 replay_class: "RECONCILABLE".to_string(),
+                                ledger_seq,
+                                ledger_hash,
+                            },
+                        },
+                    ),
+                )));
+            }
+            if pending.is_effect_dispatch() {
+                let dispatch = pending
+                    .effect_dispatch()
+                    .cloned()
+                    .ok_or(CoreProcessError::UnexpectedInboundKind)?;
+                let store = require_ledger(ledger)?;
+                let payload_json = ::serde_json::json!({
+                    "grant_id": dispatch.grant_id,
+                    "execution_identity": dispatch.execution_identity,
+                })
+                .to_string();
+                let (ledger_seq, ledger_hash) = store
+                    .append_event(
+                        "effect.dispatch",
+                        dispatch.project_id.clone(),
+                        dispatch.grant_id.clone(),
+                        "desktop_host",
+                        payload_json,
+                        now_millis(),
+                    )
+                    .map_err(CoreProcessError::Ledger)?;
+                let dispatch_id = format!("dispatch-{ledger_seq}-{ledger_hash:.16}");
+                let request_id = pending.request_id();
+                state.complete_pending(pending)?;
+                return Ok(Some(::zain_contracts::ProtocolEnvelope::Response(
+                    ::zain_contracts::ResponseEnvelope::EffectDispatch(
+                        ::zain_contracts::ResponseFields {
+                            protocol_version: ::zain_contracts::ProtocolVersion::V1,
+                            principal: ::zain_contracts::Principal::DesktopHost,
+                            launch_id,
+                            request_id,
+                            payload: ::zain_contracts::EffectDispatchResponsePayload {
+                                dispatch_id,
+                                ledger_seq,
+                                ledger_hash,
+                            },
+                        },
+                    ),
+                )));
+            }
+            if pending.is_effect_report() {
+                let report = pending
+                    .effect_report()
+                    .cloned()
+                    .ok_or(CoreProcessError::UnexpectedInboundKind)?;
+                let store = require_ledger(ledger)?;
+                let payload_json = ::serde_json::json!({
+                    "dispatch_id": report.dispatch_id,
+                    "outcome": report.outcome,
+                    "postcondition_digest": report.postcondition_digest,
+                })
+                .to_string();
+                let (ledger_seq, ledger_hash) = store
+                    .append_event(
+                        "effect.report",
+                        report.project_id.clone(),
+                        report.dispatch_id.clone(),
+                        "desktop_host",
+                        payload_json,
+                        now_millis(),
+                    )
+                    .map_err(CoreProcessError::Ledger)?;
+                let request_id = pending.request_id();
+                let outcome = report.outcome.clone();
+                state.complete_pending(pending)?;
+                return Ok(Some(::zain_contracts::ProtocolEnvelope::Response(
+                    ::zain_contracts::ResponseEnvelope::EffectReport(
+                        ::zain_contracts::ResponseFields {
+                            protocol_version: ::zain_contracts::ProtocolVersion::V1,
+                            principal: ::zain_contracts::Principal::DesktopHost,
+                            launch_id,
+                            request_id,
+                            payload: ::zain_contracts::EffectReportResponsePayload {
+                                outcome,
                                 ledger_seq,
                                 ledger_hash,
                             },

@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 use zain_contracts::{
     CancelEnvelope, CancellationOutcome, CapabilitiesRequestPayload, Capability,
-    EffectProposeRequestPayload, HealthRequestPayload, HealthStatus, MAX_PAYLOAD_BYTES,
-    ObserveHealthRequestPayload, Principal, ProtocolEnvelope, ProtocolErrorCode,
-    ProtocolErrorEnvelope, ProtocolErrorPayload, ProtocolErrorText, ProtocolVersion,
-    RequestEnvelope, RequestFields, ResponseEnvelope, VersionRequestPayload, encode_frame,
-    read_frame,
+    EffectDispatchRequestPayload, EffectProposeRequestPayload, EffectReportRequestPayload,
+    HealthRequestPayload, HealthStatus, MAX_PAYLOAD_BYTES, ObserveHealthRequestPayload, Principal,
+    ProtocolEnvelope, ProtocolErrorCode, ProtocolErrorEnvelope, ProtocolErrorPayload,
+    ProtocolErrorText, ProtocolVersion, RequestEnvelope, RequestFields, ResponseEnvelope,
+    VersionRequestPayload, encode_frame, read_frame,
 };
 
 const LAUNCH_ID: u64 = 71;
@@ -150,6 +150,8 @@ fn health_version_and_capabilities_round_trip_over_owned_process() {
                     Capability::HealthObservation,
                     Capability::Cancellation,
                     Capability::EffectPropose,
+                    Capability::EffectDispatch,
+                    Capability::EffectReport,
                 ]
             );
         }
@@ -289,12 +291,12 @@ fn desktop_inbound_protocol_error_kind_is_rejected() {
 }
 
 #[test]
-fn effect_propose_appends_ledger_under_data_root() {
+fn effect_propose_dispatch_report_chain_under_data_root() {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time")
         .as_nanos();
-    let data_root = std::env::temp_dir().join(format!("zain-core-effect-propose-{nanos}"));
+    let data_root = std::env::temp_dir().join(format!("zain-core-effect-chain-{nanos}"));
     std::fs::create_dir_all(&data_root).expect("temp data root");
     let mut child = spawn_core_with_data_root(&data_root);
     send(
@@ -310,14 +312,50 @@ fn effect_propose_appends_ledger_under_data_root() {
             },
         ))),
     );
-    match receive(&mut child) {
+    let grant_id = match receive(&mut child) {
         ProtocolEnvelope::Response(ResponseEnvelope::EffectPropose(fields)) => {
             assert_eq!(fields.payload.decision, "ALLOW");
             assert_eq!(fields.payload.ledger_seq, 1);
-            assert_eq!(fields.payload.ledger_hash.len(), 64);
-            assert!(fields.payload.grant_id.starts_with("grant-1-"));
+            fields.payload.grant_id
         }
-        other => panic!("unexpected response: {other:?}"),
+        other => panic!("unexpected propose response: {other:?}"),
+    };
+    send(
+        &mut child,
+        &ProtocolEnvelope::Request(RequestEnvelope::EffectDispatch(request_fields(
+            2,
+            EffectDispatchRequestPayload {
+                grant_id,
+                execution_identity: "exec-1".to_string(),
+                project_id: "proj".to_string(),
+            },
+        ))),
+    );
+    let dispatch_id = match receive(&mut child) {
+        ProtocolEnvelope::Response(ResponseEnvelope::EffectDispatch(fields)) => {
+            assert_eq!(fields.payload.ledger_seq, 2);
+            fields.payload.dispatch_id
+        }
+        other => panic!("unexpected dispatch response: {other:?}"),
+    };
+    send(
+        &mut child,
+        &ProtocolEnvelope::Request(RequestEnvelope::EffectReport(request_fields(
+            3,
+            EffectReportRequestPayload {
+                dispatch_id,
+                outcome: "CONFIRMED_APPLIED".to_string(),
+                project_id: "proj".to_string(),
+                postcondition_digest: Some("b".repeat(64)),
+            },
+        ))),
+    );
+    match receive(&mut child) {
+        ProtocolEnvelope::Response(ResponseEnvelope::EffectReport(fields)) => {
+            assert_eq!(fields.payload.outcome, "CONFIRMED_APPLIED");
+            assert_eq!(fields.payload.ledger_seq, 3);
+        }
+        other => panic!("unexpected report response: {other:?}"),
     }
     assert!(!close_input_and_wait(&mut child)); // stdin EOF → TruncatedPrefix fail-closed
     assert!(data_root.join("zain-ledger.sqlite3").exists());

@@ -370,6 +370,8 @@ pub enum Capability {
     HealthObservation,
     Cancellation,
     EffectPropose,
+    EffectDispatch,
+    EffectReport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -633,6 +635,40 @@ pub struct EffectProposeResponsePayload {
     pub ledger_hash: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectDispatchRequestPayload {
+    pub grant_id: String,
+    pub execution_identity: String,
+    pub project_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectDispatchResponsePayload {
+    pub dispatch_id: String,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectReportRequestPayload {
+    pub dispatch_id: String,
+    pub outcome: String,
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postcondition_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectReportResponsePayload {
+    pub outcome: String,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HealthResponsePayload {
@@ -681,6 +717,10 @@ pub enum RequestEnvelope {
     ObserveHealth(RequestFields<ObserveHealthRequestPayload>),
     #[serde(rename = "effect.propose")]
     EffectPropose(RequestFields<EffectProposeRequestPayload>),
+    #[serde(rename = "effect.dispatch")]
+    EffectDispatch(RequestFields<EffectDispatchRequestPayload>),
+    #[serde(rename = "effect.report")]
+    EffectReport(RequestFields<EffectReportRequestPayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -693,6 +733,10 @@ pub enum ResponseEnvelope {
     Cancel(ResponseFields<CancelResponsePayload>),
     #[serde(rename = "effect.propose")]
     EffectPropose(ResponseFields<EffectProposeResponsePayload>),
+    #[serde(rename = "effect.dispatch")]
+    EffectDispatch(ResponseFields<EffectDispatchResponsePayload>),
+    #[serde(rename = "effect.report")]
+    EffectReport(ResponseFields<EffectReportResponsePayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
