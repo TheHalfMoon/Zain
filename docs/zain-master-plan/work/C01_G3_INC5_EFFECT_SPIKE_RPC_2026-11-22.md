@@ -45,6 +45,6 @@ Inc4 proved Health against packaged `zain-core`. Product GO still needs Trusted 
 
 ## Next
 
-1. Mediate remaining Codex approval handlers + ACP `writeTextFile` hosts via `mediateAcpFsWrite`.
+1. Mediate remaining Codex approval handlers; extend ACP write mediation beyond Antigravity.
 2. OS kill of effect-spike process → reconcile UNKNOWN.
 3. Founder go/no-go for C-01 product CONDITIONAL GO.

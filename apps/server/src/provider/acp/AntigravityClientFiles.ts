@@ -5,6 +5,9 @@ import type * as Path from "effect/Path";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
+import { recordAcpFsWriteThroughCore } from "../../coreBridge/recordAcpFsWriteThroughCore.ts";
+import { CoreBridgeError } from "../../coreBridge/CoreBridge.ts";
+
 const CLIENT_FILE_MAX_BYTES = 8 * 1024 * 1024;
 
 function isInsideRoot(path: Path.Path, root: string, candidate: string): boolean {
@@ -107,5 +110,56 @@ export const readAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.r
     const start = Math.max(0, (line ?? 1) - 1);
     const end = limit === undefined ? lines.length : Math.min(lines.length, start + limit);
     return { content: lines.slice(start, end).join("\n") };
+  },
+);
+
+export const writeAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.writeTextFile")(
+  function* (input: {
+    readonly fileSystem: FileSystem.FileSystem;
+    readonly path: Path.Path;
+    readonly allowedRoots: ReadonlyArray<string>;
+    readonly request: EffectAcpSchema.WriteTextFileRequest;
+  }): Effect.fn.Return<EffectAcpSchema.WriteTextFileResponse, EffectAcpErrors.AcpError> {
+    const filePath = yield* resolveClientFilePath({ ...input, requestPath: input.request.path });
+    const contents = input.request.content;
+    if (typeof contents !== "string") {
+      return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+        `Write to '${input.request.path}' requires UTF-8 text content.`,
+      );
+    }
+    if (Buffer.byteLength(contents, "utf8") > CLIENT_FILE_MAX_BYTES) {
+      return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+        `Write to '${input.request.path}' exceeds ${CLIENT_FILE_MAX_BYTES} bytes.`,
+      );
+    }
+
+    yield* recordAcpFsWriteThroughCore({
+      logicalOperationId: `acp-fs-write:${filePath}`,
+      exactTarget: filePath,
+      contents,
+      principal: "antigravity-acp",
+      performWrite: () =>
+        input.fileSystem
+          .writeFileString(filePath, contents)
+          .pipe(
+            Effect.mapError(() =>
+              EffectAcpErrors.AcpRequestError.internalError(
+                `Could not write '${input.request.path}'.`,
+              ),
+            ),
+          ),
+    }).pipe(
+      Effect.mapError((error) =>
+        error instanceof CoreBridgeError
+          ? EffectAcpErrors.AcpRequestError.internalError(
+              `Trusted Core refused ACP write for '${input.request.path}': ${error.message}`,
+            )
+          : EffectAcpErrors.AcpRequestError.internalError(
+              `Could not write '${input.request.path}'.`,
+            ),
+      ),
+    );
+
+    return {};
   },
 );
