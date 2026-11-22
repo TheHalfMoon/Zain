@@ -35,7 +35,7 @@ Inc4 proved Health against packaged `zain-core`. Product GO still needs Trusted 
 | Seam   | Host                                   | Status                                                                                                                                                            |
 | ------ | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **S2** | `CodexAdapterV2` `execCommandApproval` | **PARTIAL** — calls `recordCodexApprovalThroughCore` after human decision; soft-skip if Core absent unless `ZAIN_REQUIRE_CORE_MEDIATION=1` (then die/fail-closed) |
-| **S3** | ACP `writeTextFile` hosts              | **ABSENT** — helpers ready (`mediateAcpFsWrite`); hosts not yet calling them                                                                                      |
+| **S3** | Antigravity ACP `writeTextFile`        | **PARTIAL** — `writeAntigravityClientTextFile` → `recordAcpFsWriteThroughCore` / `mediateAcpFsWrite`                                                              |
 
 ## Explicit non-claims
 
