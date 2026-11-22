@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 
 use ::std::io::Write as _;
+use ::std::path::PathBuf;
 
 enum CoreProcessError {
     Frame(::zain_contracts::FrameError),
     State(::zain_core::StateError),
+    DataRoot(::zain_core::data_root_lock::DataRootLockError),
+    FencingEpoch(::zain_core::FencingEpochStoreError),
     UnexpectedInboundKind,
 }
 
@@ -13,6 +16,10 @@ impl ::std::fmt::Debug for CoreProcessError {
         match self {
             Self::Frame(error) => formatter.debug_tuple("Frame").field(error).finish(),
             Self::State(error) => formatter.debug_tuple("State").field(error).finish(),
+            Self::DataRoot(error) => formatter.debug_tuple("DataRoot").field(error).finish(),
+            Self::FencingEpoch(error) => {
+                formatter.debug_tuple("FencingEpoch").field(error).finish()
+            }
             Self::UnexpectedInboundKind => formatter.debug_tuple("UnexpectedInboundKind").finish(),
         }
     }
@@ -41,7 +48,10 @@ fn write_protocol_frame(
         .map_err(|error| ::zain_contracts::FrameError::Io { kind: error.kind() })
 }
 
-fn core_state(launch_id: u64) -> ::zain_core::HandshakeState {
+fn core_state(
+    launch_id: u64,
+    fencing_epoch: ::zain_contracts::FencingEpoch,
+) -> ::zain_core::HandshakeState {
     let capabilities = ::zain_contracts::CapabilityList::try_from(vec![
         ::zain_contracts::Capability::Health,
         ::zain_contracts::Capability::Version,
@@ -51,7 +61,12 @@ fn core_state(launch_id: u64) -> ::zain_core::HandshakeState {
     ])
     .expect("S1 capability set must remain within the frozen protocol budget");
     let profile = ::zain_core::CoreProfile::new("0.0.0", "s1-008-core-process", capabilities);
-    ::zain_core::HandshakeState::new(launch_id, profile, ::zain_contracts::HealthStatus::Healthy)
+    ::zain_core::HandshakeState::with_fencing_epoch(
+        launch_id,
+        profile,
+        ::zain_contracts::HealthStatus::Healthy,
+        fencing_epoch,
+    )
 }
 
 fn request_launch_id(request: &::zain_contracts::RequestEnvelope) -> u64 {
@@ -66,9 +81,10 @@ fn request_launch_id(request: &::zain_contracts::RequestEnvelope) -> u64 {
 fn state_for_launch(
     state: &mut Option<::zain_core::HandshakeState>,
     launch_id: u64,
+    fencing_epoch: ::zain_contracts::FencingEpoch,
 ) -> &mut ::zain_core::HandshakeState {
     if state.is_none() {
-        *state = Some(core_state(launch_id));
+        *state = Some(core_state(launch_id, fencing_epoch));
     }
     state
         .as_mut()
@@ -77,18 +93,19 @@ fn state_for_launch(
 
 fn handle_inbound(
     state: &mut Option<::zain_core::HandshakeState>,
+    fencing_epoch: ::zain_contracts::FencingEpoch,
     envelope: ::zain_contracts::ProtocolEnvelope,
 ) -> Result<::zain_contracts::ProtocolEnvelope, CoreProcessError> {
     match envelope {
         ::zain_contracts::ProtocolEnvelope::Request(request) => {
             let launch_id = request_launch_id(&request);
-            let state = state_for_launch(state, launch_id);
+            let state = state_for_launch(state, launch_id, fencing_epoch);
             let pending = state.accept_request(request)?;
             let response = state.dispatch_request(pending)?;
             Ok(::zain_contracts::ProtocolEnvelope::Response(response))
         }
         ::zain_contracts::ProtocolEnvelope::Cancel(cancel) => {
-            let state = state_for_launch(state, cancel.launch_id);
+            let state = state_for_launch(state, cancel.launch_id, fencing_epoch);
             let response = state.cancel(cancel)?;
             Ok(::zain_contracts::ProtocolEnvelope::Response(response))
         }
@@ -101,7 +118,7 @@ fn handle_inbound(
     }
 }
 
-fn run() -> Result<(), CoreProcessError> {
+fn run_loop(fencing_epoch: ::zain_contracts::FencingEpoch) -> Result<(), CoreProcessError> {
     let stdin = ::std::io::stdin();
     let mut input = stdin.lock();
     let stdout = ::std::io::stdout();
@@ -111,9 +128,22 @@ fn run() -> Result<(), CoreProcessError> {
     loop {
         let inbound =
             ::zain_contracts::read_frame::<_, ::zain_contracts::ProtocolEnvelope>(&mut input)?;
-        let outbound = handle_inbound(&mut state, inbound)?;
+        let outbound = handle_inbound(&mut state, fencing_epoch, inbound)?;
         write_protocol_frame(&mut output, &outbound)?;
     }
+}
+
+fn run() -> Result<(), CoreProcessError> {
+    // Dev/legacy framed path: in-memory epoch only (no data-root lock). Prefer `--data-root`.
+    run_loop(::zain_contracts::FencingEpoch::INITIAL.bump())
+}
+
+fn run_with_data_root(root: PathBuf) -> Result<(), CoreProcessError> {
+    let _lock = ::zain_core::data_root_lock::DataRootLock::acquire(&root)
+        .map_err(CoreProcessError::DataRoot)?;
+    let fencing_epoch =
+        ::zain_core::mint_fencing_epoch(&root).map_err(CoreProcessError::FencingEpoch)?;
+    run_loop(fencing_epoch)
 }
 
 fn main() -> ::std::process::ExitCode {
@@ -127,12 +157,28 @@ fn main() -> ::std::process::ExitCode {
                 );
                 return ::std::process::ExitCode::from(2);
             };
-            ::zain_core::effect_spike_rpc::run_effect_spike_rpc(::std::path::PathBuf::from(root))
+            ::zain_core::effect_spike_rpc::run_effect_spike_rpc(PathBuf::from(root))
+        }
+        Some("--data-root") => {
+            let Some(root) = args.next() else {
+                let _ = ::std::writeln!(
+                    ::std::io::stderr(),
+                    "usage: zain-core --data-root <path>"
+                );
+                return ::std::process::ExitCode::from(2);
+            };
+            match run_with_data_root(PathBuf::from(root)) {
+                Ok(()) => ::std::process::ExitCode::SUCCESS,
+                Err(error) => {
+                    let _ = ::std::writeln!(::std::io::stderr(), "zain-core exited: {error:?}");
+                    ::std::process::ExitCode::from(1)
+                }
+            }
         }
         Some(other) => {
             let _ = ::std::writeln!(
                 ::std::io::stderr(),
-                "unknown argument `{other}`; use framed stdin protocol or --effect-spike <root>"
+                "unknown argument `{other}`; use framed stdin protocol, --data-root <path>, or --effect-spike <root>"
             );
             ::std::process::ExitCode::from(2)
         }

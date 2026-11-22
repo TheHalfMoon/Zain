@@ -13,10 +13,13 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use crate::data_root_lock::DataRootLock;
 use crate::effect_spike::{
     DecisionKind, DispatchRequest, EffectSpikeCore, OutcomeClass, ProposeRequest, ReportRequest,
     SpikeError,
 };
+use crate::fencing_epoch_store::mint_fencing_epoch;
+use zain_contracts::FencingEpoch;
 
 #[derive(Debug)]
 enum RpcError {
@@ -57,6 +60,7 @@ fn json_get_str<'a>(
 
 fn handle_command(
     core: &mut EffectSpikeCore,
+    fencing_epoch: FencingEpoch,
     command: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<serde_json::Value, RpcError> {
     let op = json_get_str(command, "op")?;
@@ -182,12 +186,27 @@ fn handle_command(
             "op": "ping",
             "decision_allow": DecisionKind::Allow.as_str(),
             "root": core.root().display().to_string(),
+            "fencing_epoch": fencing_epoch.get(),
         })),
         other => Err(RpcError::UnknownCommand(other.to_string())),
     }
 }
 
 pub fn run_effect_spike_rpc(root: PathBuf) -> ExitCode {
+    let _lock = match DataRootLock::acquire(&root) {
+        Ok(lock) => lock,
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "effect-spike data-root lock failed: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let fencing_epoch = match mint_fencing_epoch(&root) {
+        Ok(epoch) => epoch,
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "effect-spike fencing epoch mint failed: {error}");
+            return ExitCode::from(2);
+        }
+    };
     let mut core = match EffectSpikeCore::open(root) {
         Ok(core) => core,
         Err(error) => {
@@ -232,7 +251,7 @@ pub fn run_effect_spike_rpc(root: PathBuf) -> ExitCode {
                 continue;
             }
         };
-        let response = match handle_command(&mut core, object) {
+        let response = match handle_command(&mut core, fencing_epoch, object) {
             Ok(value) => value,
             Err(error) => serde_json::json!({ "ok": false, "error": error.to_string() }),
         };
