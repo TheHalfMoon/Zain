@@ -1,34 +1,33 @@
 ﻿# Session handoff — 2026-11-22
 
 BRANCH = `build/first-working`  
-HEAD = tip after C-00 closeout + CoreBridge Inc4 (see git log)
+HEAD = tip after C-01 Inc5 (see `git log -1`)
 
 ## Verdict
 
-**GATE-A11Y-01 MET · F-10/F-13 DONE_UNREVIEWED · C-00 DONE_UNREVIEWED CONDITIONAL GO · C-01 product wire IN_PROGRESS.**  
-NSIS `31DE1055…` ships `zain-core` beside `server.asar`.  
-C-00: FG-01/02/03 **CONDITIONAL GO**; FG-02b **BLOCKED** → **A2 selected**; FG-04 **NO-GO → Y-10**.  
-F-10 packaging ≠ runtime authority. F-13 hosts ≠ Core mediation (ABSENT S1–S8).
+**GATE-A11Y-01 MET · F-10/F-13 DONE_UNREVIEWED · C-00 DONE_UNREVIEWED CONDITIONAL GO · C-01 Inc4–5 IN_PROGRESS.**  
+C-00: FG-01/02/03 CONDITIONAL; FG-02b→**A2**; FG-04 **NO-GO→Y-10**.  
+CoreBridge Health + `--effect-spike` JSONL mediation helpers landed. Live Codex/ACP adapter hosts not fully wired yet.
 
 ## Installer / Core
 
-`D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
-SHA256 `31DE10554CAF948A6DAD7EB971B5BC089662EA94CE4DF4B6156D4C563F28C248`  
-Core `resources/zain-core/zain-core.exe` SHA256 `08694F8A…`
+NSIS SHA256 `31DE1055…`  
+Built Core: `D:\zain-build\rust-target\x86_64-pc-windows-msvc\release\zain-core.exe`  
+Smoke Core SHA256 `08694F8A…`
 
-## Evidence this session
+## Evidence
 
-- `work/C00_FG02B_WEBAUTHN_2026-11-22.md`
 - `work/C00_CLOSEOUT_2026-11-22.md`
-- `work/F10_ENGINEERING_REVIEW_2026-11-22.md`
-- `work/F13_ENGINEERING_REVIEW_2026-11-22.md`
-- `apps/server/src/coreBridge/*` — Health probe fail-closed (C-01 Inc4 / C-06 precursor)
+- `work/C00_FG02B_WEBAUTHN_2026-11-22.md`
+- `work/C01_G3_INC4_COREBRIDGE_HEALTH_2026-11-22.md`
+- `work/C01_G3_INC5_EFFECT_SPIKE_RPC_2026-11-22.md`
+- `work/F10_ENGINEERING_REVIEW_2026-11-22.md` / `F13_ENGINEERING_REVIEW_2026-11-22.md`
 
 ## Next
 
-1. Finish C-01: effect protocol/spike IPC + live S2/S3 fail-closed wire
-2. Negative CoreBridge suite (crash, bad version, malformed) + OS kill of Core
-3. Y-10 residual (do not claim browser egress)
-4. Continue R1 catalog in dependency order
+1. Wire `mediateCodexExecApproval` into Codex `execCommandApproval` (fail-closed with `ZAIN_REQUIRE_CORE_MEDIATION=1`)
+2. ACP `writeTextFile` hosts → `mediateAcpFsWrite`
+3. Process-loss UNKNOWN against live effect-spike process
+4. Continue R1 (C-02 / C-06 / H-08 / Y-10 residuals as deps allow)
 
-No publish without founder approval. Independent review still required before any T2 `DONE`.
+No publish. Independent review still required before T2 `DONE`.
