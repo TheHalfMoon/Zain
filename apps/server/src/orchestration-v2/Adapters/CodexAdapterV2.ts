@@ -53,8 +53,7 @@ import {
 } from "@thehalfmoon/shared/model";
 import { appendGeneratedImageEmbeds } from "@thehalfmoon/shared/generatedImageMarkdown";
 import { resolveSpawnCommand } from "@thehalfmoon/shared/shell";
-import { recordCodexApprovalThroughCore } from "../../coreBridge/recordCodexApprovalThroughCore.ts";
-import { CoreBridgeError } from "../../coreBridge/CoreBridge.ts";
+import { afterCodexApprovalDecision } from "../../coreBridge/codexCoreMediation.ts";
 import type {
   ChatAttachment,
   OrchestrationV2AppThread,
@@ -5363,6 +5362,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
               ),
             );
+            const approved =
+              resolved === "accept" ||
+              resolved === "acceptForSession" ||
+              resolved === "acceptAlways";
+            yield* afterCodexApprovalDecision({
+              logicalOperationId: `codex-item-exec:${payload.threadId}:${payload.itemId}`,
+              command: payload.command ?? payload.reason ?? "command",
+              approved,
+            });
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("command");
             }
@@ -5648,28 +5656,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               resolved === "accept" ||
               resolved === "acceptForSession" ||
               resolved === "acceptAlways";
-            // C-01 S2: record approval under Trusted Core when available.
-            // Fail-closed (die) when ZAIN_REQUIRE_CORE_MEDIATION=1 and Core refuses.
-            yield* recordCodexApprovalThroughCore({
+            yield* afterCodexApprovalDecision({
               logicalOperationId: `codex-exec:${payload.conversationId}:${payload.callId}`,
               command: payload.command,
               approved,
-              principal: "codex-adapter-v2",
-            }).pipe(
-              Effect.catchAll((error) =>
-                Effect.gen(function* () {
-                  const environment = yield* HostProcess.Environment;
-                  if (
-                    error instanceof CoreBridgeError &&
-                    environment.ZAIN_REQUIRE_CORE_MEDIATION === "1"
-                  ) {
-                    return yield* Effect.die(error);
-                  }
-                  // Optional mediation: soft-skip when Core is absent and not required.
-                  return;
-                }),
-              ),
-            );
+            });
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("command");
             }
