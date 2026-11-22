@@ -39,6 +39,11 @@ export type CoreBridgeProbeOptions = ResolveZainCorePathInput & {
   readonly timeoutMs?: number;
   readonly launchId?: number;
   readonly requestId?: number;
+  /**
+   * When set, spawn `zain-core --data-root <path>` so SEC-09 OS lock + fencing
+   * epoch mint apply (C-02). Omit for legacy framed probes without a data root.
+   */
+  readonly dataRoot?: string;
   /** Injected spawn for tests. */
   readonly spawn?: typeof NodeChildProcess.spawn;
   /** Child env; defaults to the resolver `env` input. */
@@ -106,9 +111,14 @@ export const probeCoreHealth = async (
     payload: {},
   };
 
+  const spawnArgs =
+    typeof options.dataRoot === "string" && options.dataRoot.length > 0
+      ? ["--data-root", options.dataRoot]
+      : [];
+
   let child: NodeChildProcess.ChildProcess;
   try {
-    child = spawn(corePath, [], {
+    child = spawn(corePath, spawnArgs, {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       env: childEnv,
@@ -201,7 +211,7 @@ export const probeCoreHealth = async (
             );
             return;
           }
-          if (frame.protocol_version !== 1) {
+          if (frame.protocol_version !== 1 && frame.protocol_version !== 2) {
             fail(
               "unsupported_protocol",
               `unexpected protocol_version ${String(frame.protocol_version)}`,
