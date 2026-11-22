@@ -2,7 +2,7 @@
 
 ```text
 TASK     = C-00
-STATUS   = IN_PROGRESS (FG-01/02/03 CONDITIONAL GO; FG-04 NO-GO→Y-10; FG-03b + interactive GetAssertion open)
+STATUS   = IN_PROGRESS (FG-01/02/03 CONDITIONAL GO incl. NtCreateFile-relative; FG-04 NO-GO→Y-10; interactive GetAssertion open)
 BRANCH   = build/first-working
 HOST     = Windows 11 (build 26300 family per founder env)
 ARTIFACT = D:\zain-build\c00-spike\
@@ -90,7 +90,23 @@ Proven:
 
 **Not proven:** `NtCreateFile` relative to a held root handle (`FILE_OPEN_REPARSE_POINT` + no-follow walk) — still required for H-08 / full FG-03. This probe validates the **final-path authority check** half only.
 
-**Disposition:** FG-03 **CONDITIONAL GO (policy half)**. Relative-handle half **OPEN**.
+**Disposition:** FG-03 **CONDITIONAL GO (policy half)** — superseded/extended by FG-03b below.
+
+## FG-03b NtCreateFile relative-to-root (2026-11-22)
+
+Path: `D:\zain-build\c00-spike\fg03b\Fg03b.exe` (reuses `fg03\root` junction fixture)
+
+Proven:
+
+- Hold root via `CreateFileW` (backup semantics)
+- `NtCreateFile` with `OBJECT_ATTRIBUTES.RootDirectory` + relative `inner\file.txt` → final path under root (`PASS`)
+- Relative `linkout` **without** `FILE_OPEN_REPARSE_POINT` follows junction and **escapes**
+- Relative `linkout` **with** `FILE_OPEN_REPARSE_POINT` opens link node under root
+- `GO fg03b-ntcreatefile-relative-root` · `FG03B_EXIT=0`
+
+**Still not product H-08:** no ADS/device/8.3/case/mount rejection suite; no atomic rename helper; not wired as sole write path.
+
+**Disposition:** FG-03 **CONDITIONAL GO** for relative-handle + reparse-aware open on this Win11 host.
 
 ## FG-04 Chromium session proxy (2026-11-22)
 
@@ -121,9 +137,9 @@ Proven:
 ## Next increments
 
 1. FG-02b: interactive `WebAuthNAuthenticatorGetAssertion` (founder UP) or honest NO-GO → A2.
-2. FG-03b: `NtCreateFile` relative-to-root handle (true H-08 shape).
-3. Optional FG-01d: nested Server job + per-launch job + quiescence stub.
-4. Y-10 when browser egress productization starts.
+2. Optional FG-01d: nested Server job + per-launch job + quiescence stub.
+3. Y-10 when browser egress productization starts.
+4. Consider C-00 DONE_UNREVIEWED once FG-02b dispositioned and weaker claims for FG-04 recorded in 17/claim templates.
 
 ## Non-claims
 
