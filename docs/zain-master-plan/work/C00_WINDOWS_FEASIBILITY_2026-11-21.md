@@ -76,12 +76,41 @@ Note: child exit code observed `3221225794` (`0xC0000142`) after terminate/wait 
 
 **Disposition:** FG-01 **CONDITIONAL GO** for ConPTY job-at-creation on this Win11 host. Not a product ProcessHost.
 
+## FG-03 reparse / final-path reject (2026-11-22)
+
+Path: `D:\zain-build\c00-spike\fg03\` (`Fg03.cs`, junction fixture under `root\linkout` → `escape-target`)
+
+Proven:
+
+- Hold root directory handle; `GetFinalPathNameByHandle` baseline
+- In-root file open stays under root (`PASS in-root open`)
+- Following a junction **escapes** the root (`escaped=True`)
+- `FILE_FLAG_OPEN_REPARSE_POINT` opens the link node without following (`reparseOpenFinal` under root)
+- Policy: reject any open whose final path escapes the grant (`GO fg03-reject-escaped-reparse-follow`, `FG03_EXIT=0`)
+
+**Not proven:** `NtCreateFile` relative to a held root handle (`FILE_OPEN_REPARSE_POINT` + no-follow walk) — still required for H-08 / full FG-03. This probe validates the **final-path authority check** half only.
+
+**Disposition:** FG-03 **CONDITIONAL GO (policy half)**. Relative-handle half **OPEN**.
+
+## FG-04 Chromium session proxy (2026-11-22)
+
+Map vs 19 §1 / Y-00 (`work/Y00_PREVIEW_HARDENING_2026-11-21.md`):
+
+| Request class                                                                 | Y-00 / in-tree today                                      | Full C-00/Y-10 proxy                    |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------- |
+| Cookie CDP reads                                                              | **Denied** in CdpRelay (Inc1)                             | N/A (deny, not proxy)                   |
+| Browser cookie import                                                         | **Quarantined** default-off (Inc2); readers still in tree | Strip remains Y-00 residual             |
+| Agent partition isolation                                                     | **GAP** (BRW-AT-04 FAIL posture)                          | Required for honest agent egress claims |
+| fetch/XHR/WS/workers/beacons/subresources/redirects via Server loopback proxy | **ABSENT** (Y-10)                                         | Required for FG-04 GO                   |
+
+**Disposition:** FG-04 **NO-GO** for connection-level session proxy on this pass. Weaker claim: defer to **Y-10**; do not assert SEC-20 product coverage from Y-00 alone. Y-00 Inc1–2 remain valuable Preview hardening, not a substitute.
+
 ## Next increments
 
 1. FG-02: minimal Rust `webauthn.dll` GetAssertion (or honest NO-GO → A2).
-2. FG-03: tiny NtCreateFile relative + reparse reject probe.
-3. FG-04: map Y-00 surfaces vs 19 §1 request-type matrix; defer heavy proxy to Y-10.
-4. Optional FG-01d: nested Server job + per-launch job + quiescence stub.
+2. FG-03b: `NtCreateFile` relative-to-root handle (true H-08 shape).
+3. Optional FG-01d: nested Server job + per-launch job + quiescence stub.
+4. Y-10 when browser egress productization starts.
 
 ## Non-claims
 

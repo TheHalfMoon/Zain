@@ -1,18 +1,17 @@
-﻿# Session handoff — 2026-11-21 / 2026-11-22
+﻿# Session handoff — 2026-11-22
 
 BRANCH = `build/first-working`
-HEAD = tip after F-10 NSIS prove + C-00 FG-01b (see git log)
+HEAD = tip (see `git log -1`)
 
 ## Verdict
 
-**GATE-A11Y-01 MET · F-14/F-13 DONE_UNREVIEWED · F-10 DONE_UNREVIEWED (packaging) · C-00 IN_PROGRESS.**  
-`zain-core.exe` ships beside `server.asar` on NSIS `31DE1055…`. FG-01 CONDITIONAL GO (basic + job-at-creation); ConPTY / FG-02..05 open. C-01 product still NO-GO.
+**GATE-A11Y-01 MET · F-13/F-14/F-10 DONE_UNREVIEWED · C-00 IN_PROGRESS.**  
+Installer ships `zain-core` beside `server.asar` (`31DE1055…`). FG-01 CONDITIONAL GO (basic + JOB_LIST + ConPTY). FG-03 CONDITIONAL GO (final-path reject). FG-04 NO-GO → Y-10. FG-02 open. C-01 product still NO-GO.
 
 ## Installer
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
-SHA256 `31DE10554CAF948A6DAD7EB971B5BC089662EA94CE4DF4B6156D4C563F28C248`  
-Smoke: `resources/zain-core/zain-core.exe` + `resources/server.asar` present.
+SHA256 `31DE10554CAF948A6DAD7EB971B5BC089662EA94CE4DF4B6156D4C563F28C248`
 
 ## Founder blockers
 
@@ -24,9 +23,8 @@ Smoke: `resources/zain-core/zain-core.exe` + `resources/server.asar` present.
 
 ## Next agent-eligible
 
-1. C-00 FG-01c ConPTY job inheritance
-2. C-00 FG-02 WebAuthn (or honest A2 NO-GO) / FG-03 fs-gate / FG-04 proxy map
-3. Y-00 residuals
-4. C-01 product wire only after C-00 disposition
+1. C-00 FG-02 WebAuthn (or A2 NO-GO) + FG-03b NtCreateFile relative
+2. Y-00 agent partition / strip residuals
+3. C-01 product wire only after C-00 disposition
 
 No publish without founder approval.
