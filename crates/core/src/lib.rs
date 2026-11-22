@@ -42,6 +42,11 @@ pub use project::{
 pub use fencing_epoch_store::{
     EPOCH_FILE_NAME, FencingEpochStoreError, load_fencing_epoch, mint_fencing_epoch,
 };
+pub use ledger::{
+    HashHex, LEDGER_DB_FILE_NAME, LEDGER_ENVELOPE_VERSION, LEDGER_SCHEMA_VERSION, LedgerEnvelope,
+    LedgerHashError, LedgerStore, LedgerStoreError, envelope_hash, genesis_prev_hash,
+    payload_digest, verify_envelope_hash,
+};
 pub use state::{
     CoreProfile, HandshakeState, MAX_HEALTH_WATCHES, MAX_IN_FLIGHT_REQUESTS, MAX_TERMINAL_RESULTS,
     PendingRequest, StateError,

@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 
-//! C-03 ledger — envelope hash chain (17 §5) before rusqlite persistence.
+//! C-03 ledger — envelope hash chain (17 §5) + rusqlite store.
 //!
-//! Honest scope: pure hash/chain helpers + unit tests. SQLite open/migrations
-//! land in a later C-03 increment. Spike JSONL receipts are not this ledger.
+//! Spike JSONL receipts are not this ledger.
+
+mod store;
+
+pub use store::{LEDGER_DB_FILE_NAME, LEDGER_SCHEMA_VERSION, LedgerStore, LedgerStoreError};
 
 use sha2::{Digest, Sha256};
 
