@@ -5,6 +5,8 @@ use std::io::{Error, ErrorKind, Read, Write};
 pub const LENGTH_PREFIX_BYTES: usize = 4;
 pub const MAX_PAYLOAD_BYTES: usize = 65_536;
 pub const MAX_WIRE_FRAME_BYTES: usize = LENGTH_PREFIX_BYTES + MAX_PAYLOAD_BYTES;
+/// Soft threshold from 07 §3: payloads above this should use chunk frames.
+pub const CHUNK_SOFT_LIMIT_BYTES: usize = 60 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {

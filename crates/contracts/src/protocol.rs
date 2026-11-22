@@ -9,6 +9,36 @@ pub const PROTOCOL_VERSION_V2: u8 = 2;
 pub const MAX_CAPABILITY_ITEMS: usize = 64;
 pub const MAX_PROTOCOL_ERROR_TEXT_BYTES: usize = 1_024;
 
+/// Server→Core command id space (07 §3). Strictly increasing; replay-checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CmdId(u64);
+
+impl CmdId {
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Core→Server request id space (07 §3). Separate from [`CmdId`]; replay-checked by Server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CoreReqId(u64);
+
+impl CoreReqId {
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// Core-minted connection fencing epoch (07 §3 / SEC-09).
 ///
 /// Frames carrying a lower epoch than the Core's current epoch must be refused.
@@ -36,6 +66,68 @@ impl FencingEpoch {
     pub const fn accepts(self, frame: Self) -> bool {
         frame.0 >= self.0
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdReplayError {
+    Replay { id: u64, last: u64 },
+    NotStrictlyIncreasing { id: u64, last: u64 },
+}
+
+impl fmt::Display for IdReplayError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Replay { id, last } => {
+                write!(formatter, "replayed id {id} (last accepted {last})")
+            }
+            Self::NotStrictlyIncreasing { id, last } => {
+                write!(
+                    formatter,
+                    "id {id} is not strictly greater than last accepted {last}"
+                )
+            }
+        }
+    }
+}
+
+/// PROTO-01: reject replayed or non-increasing direction-tagged ids.
+#[derive(Debug, Default, Clone)]
+pub struct IdReplayGuard {
+    last: Option<u64>,
+}
+
+impl IdReplayGuard {
+    pub const fn new() -> Self {
+        Self { last: None }
+    }
+
+    pub fn observe(&mut self, id: u64) -> Result<(), IdReplayError> {
+        if let Some(last) = self.last {
+            if id == last {
+                return Err(IdReplayError::Replay { id, last });
+            }
+            if id < last {
+                return Err(IdReplayError::NotStrictlyIncreasing { id, last });
+            }
+        }
+        self.last = Some(id);
+        Ok(())
+    }
+
+    pub fn last(&self) -> Option<u64> {
+        self.last
+    }
+}
+
+/// Chunk frame payload (07 §3). Wire kind lands with full ProtocolEnvelope v2.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChunkFrame {
+    pub stream_id: u64,
+    pub seq: u32,
+    pub last: bool,
+    /// Base64 of the chunk bytes (JSON-safe).
+    pub bytes: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

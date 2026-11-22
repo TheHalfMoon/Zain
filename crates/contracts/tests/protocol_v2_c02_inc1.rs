@@ -26,13 +26,31 @@ fn v1_still_rejects_protocol_version_2_json() {
 }
 
 #[test]
-fn chunk_envelope_json_shape_parses_as_value() {
-    let json = r#"{"kind":"chunk","stream_id":1,"seq":0,"last":true,"bytes":"AA=="}"#;
-    let value: serde_json::Value = serde_json::from_str(json).expect("chunk fixture");
-    assert_eq!(value["kind"], "chunk");
-    assert_eq!(value["stream_id"], 1);
-    assert_eq!(value["seq"], 0);
-    assert_eq!(value["last"], true);
+fn chunk_frame_round_trips() {
+    let chunk = ChunkFrame {
+        stream_id: 1,
+        seq: 0,
+        last: true,
+        bytes: "AA==".to_string(),
+    };
+    let encoded = serde_json::to_string(&chunk).expect("encode");
+    let decoded: ChunkFrame = serde_json::from_str(&encoded).expect("decode");
+    assert_eq!(decoded, chunk);
+    assert!(CHUNK_SOFT_LIMIT_BYTES < MAX_PAYLOAD_BYTES);
+}
+
+#[test]
+fn id_replay_guard_rejects_replays_proto01() {
+    let mut guard = IdReplayGuard::new();
+    guard.observe(1).expect("first");
+    guard.observe(2).expect("second");
+    let err = guard.observe(2).expect_err("replay");
+    assert!(matches!(err, IdReplayError::Replay { id: 2, last: 2 }));
+    let err = guard.observe(1).expect_err("not increasing");
+    assert!(matches!(
+        err,
+        IdReplayError::NotStrictlyIncreasing { id: 1, last: 2 }
+    ));
 }
 
 #[test]
