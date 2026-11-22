@@ -8,6 +8,7 @@ enum CoreProcessError {
     State(::zain_core::StateError),
     DataRoot(::zain_core::data_root_lock::DataRootLockError),
     FencingEpoch(::zain_core::FencingEpochStoreError),
+    Ledger(::zain_core::LedgerStoreError),
     Chunk(::zain_contracts::ChunkReassemblyError),
     UnexpectedInboundKind,
 }
@@ -21,6 +22,7 @@ impl ::std::fmt::Debug for CoreProcessError {
             Self::FencingEpoch(error) => {
                 formatter.debug_tuple("FencingEpoch").field(error).finish()
             }
+            Self::Ledger(error) => formatter.debug_tuple("Ledger").field(error).finish(),
             Self::Chunk(error) => formatter.debug_tuple("Chunk").field(error).finish(),
             Self::UnexpectedInboundKind => formatter.debug_tuple("UnexpectedInboundKind").finish(),
         }
@@ -181,6 +183,8 @@ fn run_with_data_root(root: PathBuf) -> Result<(), CoreProcessError> {
         .map_err(CoreProcessError::DataRoot)?;
     let fencing_epoch =
         ::zain_core::mint_fencing_epoch(&root).map_err(CoreProcessError::FencingEpoch)?;
+    // C-03: open (or create) the product ledger under the locked data root.
+    let _ledger = ::zain_core::LedgerStore::open(&root).map_err(CoreProcessError::Ledger)?;
     run_loop(fencing_epoch)
 }
 
