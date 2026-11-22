@@ -5515,6 +5515,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
               ),
             );
+            const approved =
+              resolved === "accept" ||
+              resolved === "acceptForSession" ||
+              resolved === "acceptAlways";
+            yield* afterCodexApprovalDecision({
+              logicalOperationId: `codex-permissions:${payload.threadId}:${payload.itemId}`,
+              command: payload.reason ?? `permissions:${requestKind}`,
+              approved,
+            });
             return permissionsResponseFromDecision({
               decision: resolved,
               permissions: payload.permissions,
