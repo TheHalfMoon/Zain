@@ -1,31 +1,23 @@
 ﻿# Session handoff — 2026-11-22
 
 BRANCH = `build/first-working`  
-HEAD = `a86b8ce9`
+HEAD = `a11393ef` (+ pending C-03 inventory/hash commit)
 
 ## Verdict
 
-**C-00 / C-01 DONE_UNREVIEWED CONDITIONAL · C-02 IN_PROGRESS · C-06 IN_PROGRESS.**  
+**C-00 / C-01 DONE_UNREVIEWED CONDITIONAL · C-02 IN_PROGRESS (closeout = framed effect kinds) · C-06 IN_PROGRESS · C-03 IN_PROGRESS (hash helpers).**  
 FG-02b→**A2**; FG-04 **NO-GO→Y-10**. GATE-A11Y-01 MET.
 
-## Landed (this session)
+## Landed
 
-| Area        | Result                                                                                                                                         |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| C-02 SEC-09 | Epoch store, HandshakeState, IdReplayGuard, LockFileEx/flock, ChunkEnvelope/Reassembler, V2 deserialize, cmd_id aliases, Version.fencing_epoch |
-| C-06        | CoreBridgeSession, openCoreRuntime, mandatory mediation framed Health probe, `~/.zain/core-data` layout                                        |
+- C-02: SEC-09 lock/epoch/ids/chunks/V2/cmd_id aliases; Core chunk reassembly (no product handler yet)
+- C-06: CoreBridgeSession, openCoreRuntime, mediation framed Health when required
+- C-03: inventory + envelope hash chain helpers (no rusqlite yet)
 
-## Honest gaps
+## Next
 
-- C-02 not DONE: Core process chunk assemble/product kinds; single-process lock end-state; independent review
-- C-06 not DONE: Server process boot lifecycle owner; PH-07 import guard; C-25 ProcessHost
-- FG-04 / Y-10 still NO-GO / deferred
-- Dual Core processes (framed + spike) until framed effect kinds
-
-## Next eligible
-
-1. Core inbound chunk reassembly path + framed effect kinds (collapses dual lock)
-2. PH-07 / Server boot owner for `openCoreRuntime`
-3. C-03 ledger when C-02 closeout is justified
+1. C-02 framed effect kinds (collapses dual Core processes)
+2. C-03 rusqlite open/migrations/UNSUPPORTED_SCHEMA
+3. PH-07 import guard; Y-10 deferred
 
 No publish. Independent review before T2 `DONE`.

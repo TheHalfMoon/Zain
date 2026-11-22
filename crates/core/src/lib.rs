@@ -9,6 +9,7 @@ pub mod evidence_store;
 pub mod fencing_epoch_store;
 pub mod git_topology;
 pub mod identity;
+pub mod ledger;
 pub mod project;
 pub mod state;
 
