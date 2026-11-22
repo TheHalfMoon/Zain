@@ -1,23 +1,23 @@
 ﻿# Session handoff — 2026-11-22
 
 BRANCH = `build/first-working`  
-HEAD = tip after C-01 DONE_UNREVIEWED closeout (see `git log -1`)
+HEAD = tip after C-02 Inc1 (see `git log -1`)
 
 ## Verdict
 
-**C-00 DONE_UNREVIEWED CONDITIONAL · C-01 DONE_UNREVIEWED CONDITIONAL thin spike · next: C-02.**  
+**C-00 DONE_UNREVIEWED CONDITIONAL · C-01 DONE_UNREVIEWED CONDITIONAL thin spike · C-02 IN_PROGRESS.**  
 FG-02b→**A2**; FG-04 **NO-GO→Y-10**. GATE-A11Y-01 MET.
 
-## C-01 thin-spike scope (closed)
+## Latest
 
-In: library + effect-spike RPC + CoreBridge Health + Codex S2 surfaces (exec/item-command/applyPatch/fileChange/permissions) + Antigravity S3 write + OS-kill UNKNOWN.  
-Out: other ACP write hosts, full C-06, C-02/C-03, A1, browser egress.
+- C-01 closed scoped thin spike (S2 Codex surfaces + Antigravity S3 + OS-kill UNKNOWN)
+- C-02 inventory + `PROTOCOL_VERSION_V2` constant; v1 still rejects version 2 on the wire
 
-## Next
+## Next C-02 increments
 
-1. **C-02** Core protocol v2 inventory/tests-first
-2. C-06 CoreBridge productization
-3. Y-10 residual
+1. `fencing_epoch` on handshake + stale-epoch reject
+2. Direction-tagged `cmd_id` / `core_req_id` + PROTO-01 replay
+3. Chunk frames (60 KiB / 64 KiB cap)
+4. Data-root exclusive OS lock (T16)
 
-Evidence: `work/C01_CLOSEOUT_2026-11-22.md`, `work/C00_CLOSEOUT_2026-11-22.md`  
 No publish. Independent review required before T2 `DONE`.

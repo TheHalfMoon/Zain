@@ -3,6 +3,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
 
 pub const PROTOCOL_VERSION_V1: u8 = 1;
+/// C-02 protocol v2 marker (07 §3). Wire negotiation lands in later C-02 increments;
+/// v1 deserialize still rejects foreign versions until dual-support is explicit.
+pub const PROTOCOL_VERSION_V2: u8 = 2;
 pub const MAX_CAPABILITY_ITEMS: usize = 64;
 pub const MAX_PROTOCOL_ERROR_TEXT_BYTES: usize = 1_024;
 
@@ -12,6 +15,7 @@ pub struct ProtocolVersion(u8);
 
 impl ProtocolVersion {
     pub const V1: Self = Self(PROTOCOL_VERSION_V1);
+    pub const V2: Self = Self(PROTOCOL_VERSION_V2);
 
     pub const fn get(self) -> u8 {
         self.0
