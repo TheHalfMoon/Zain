@@ -1,23 +1,22 @@
 ﻿# Session handoff — 2026-11-22
 
 BRANCH = `build/first-working`  
-HEAD = `b4b7cdab`
+HEAD = _(after openCoreRuntime commit)_
 
 ## Verdict
 
-**C-00 / C-01 DONE_UNREVIEWED CONDITIONAL · C-02 IN_PROGRESS (SEC-09 primitives largely landed) · C-06 IN_PROGRESS (CoreBridgeSession).**  
+**C-00 / C-01 DONE_UNREVIEWED CONDITIONAL · C-02 IN_PROGRESS · C-06 IN_PROGRESS.**  
 FG-02b→**A2**; FG-04 **NO-GO→Y-10**. GATE-A11Y-01 MET.
 
-## Landed this session
+## Landed
 
-- C-02: IdReplayGuard in HandshakeState; fencing epoch mint/persist/validate; ChunkEnvelope + ChunkReassembler
-- C-02: LockFileEx/flock; `--data-root`; effect-spike lock+epoch; ProtocolVersion 1|2; Version.fencing_epoch
-- C-06: `CoreBridgeSession` start/health/version/restart/stop; second data-root lock fails closed; stale exit-handler race fixed
+- C-02 SEC-09 primitives: epoch, IdReplayGuard, chunks, LockFileEx/flock, V2 deserialize, cmd_id aliases
+- C-06: `CoreBridgeSession` + `openCoreRuntime` (framed session + nested effect-spike)
 
 ## Next
 
-1. C-02 remaining: `cmd_id` wire aliases; Core chunk assemble; framed effect kinds
-2. C-06: Server boot wiring; PH-07; route mediation through session where framed
+1. Server boot calls `openCoreRuntime`; PH-07 import guard
+2. C-02: Core chunk assemble; framed effect kinds (collapse dual-process lock layout)
 3. C-03 ledger when C-02 closeout justified; Y-10 deferred
 
-No publish. Independent review required before T2 `DONE`.
+No publish. Independent review before T2 `DONE`.
