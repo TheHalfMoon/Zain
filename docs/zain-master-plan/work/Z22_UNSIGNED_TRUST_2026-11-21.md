@@ -15,19 +15,20 @@ This private Zain build ships an **unsigned** NSIS installer on the zero-cost pa
 
 ## Private SHA-256 list (per build)
 
-| Build id                                             | Artifact                                     | SHA-256 (hex, uppercase)                                           | Notes                                   |
-| ---------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------- |
-| Zain 0.1.6 x64 NSIS (Q-04 / Q-05 wordmark rebuild)   | superseded — keep for provenance             | `F5087920554E3A00314F437A1DFF29FB14D594814300B22CE211B6DF4EBC4F19` | Replaced by R0b rebuild below.          |
-| Zain 0.1.6 x64 NSIS (R0b rebuild `4818e812`)         | superseded                                   | `AAEE2AD2A7839CD92E5ECA4A607365F5B48252E4C5864C21EC4EA5F144A5DCE1` | Replaced by later R0b rebuilds.         |
-| Zain 0.1.6 x64 NSIS (J18 Settings `f593fe87`)        | superseded                                   | `C16E2DB759479579B51AE3F07D3C1F35367164D2914A9C92851369341EE744DB` | Settings quarantine fix rebuild.        |
-| Zain 0.1.6 x64 NSIS (J21 Kill Terminal `4a4f26e5`)   | superseded                                   | `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E` | Replaced by Jade rebuild below.         |
-| Zain 0.1.6 x64 NSIS (Jade / gateway `5728de6f`±)     | superseded                                   | `0DD22EA38862E25D5EE673EA81C925B5EFA12CC515BE9287BD24CA12D8B09F20` | Replaced by F-14 focus-ring rebuild.    |
-| Zain 0.1.6 x64 NSIS (F-14 focus-ring `c67b39b6`±)    | superseded                                   | `22D433DB38DAB55C6F29D3F95B89EB3D60B9D007A65848AA38FFA2859E591224` | Replaced by icon rebuild below.         |
-| Zain 0.1.6 x64 NSIS (Jade Z icons `6c9e40f5`±)       | superseded                                   | `3E2C0A4FC6DF10F94A6929D783B6D30D7904ECD1D090737106797EC8D62B0213` | Replaced by hunk-a11y rebuild below.    |
-| Zain 0.1.6 x64 NSIS (hunk a11y `2e60d77f`±)          | superseded                                   | `3C8EDDE2DE88A084CE2B0B6C0D870F6AB80896858BE6C30F62F1956B5E0758D2` | Replaced by publisher rebuild below.    |
-| Zain 0.1.6 x64 NSIS (Half Moon publisher `8e01ead8`) | superseded                                   | `7A479DF96CAD46C51FC1F78944150EB52BDCFBDB081952D749BA8EA8D9A40C5B` | Replaced by Y-00 rebuild below.         |
-| Zain 0.1.6 x64 NSIS (Y-00 preview harden `8b039828`) | superseded                                   | `609C7683942629DAECEBAA4D257224CEBC8FA7AE2183AF834DFADCA9703A6D13` | Replaced by KF-15c rebuild below.       |
-| Zain 0.1.6 x64 NSIS (KF-15c enhance `d250580f`)      | `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` | `BB6179AB184D033942CF85C5BF8E5ACE4F7C29506CD1F744BD51A01576EC850E` | Unsigned. Current private tester build. |
+| Build id                                             | Artifact                                     | SHA-256 (hex, uppercase)                                           | Notes                                     |
+| ---------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------- |
+| Zain 0.1.6 x64 NSIS (Q-04 / Q-05 wordmark rebuild)   | superseded — keep for provenance             | `F5087920554E3A00314F437A1DFF29FB14D594814300B22CE211B6DF4EBC4F19` | Replaced by R0b rebuild below.            |
+| Zain 0.1.6 x64 NSIS (R0b rebuild `4818e812`)         | superseded                                   | `AAEE2AD2A7839CD92E5ECA4A607365F5B48252E4C5864C21EC4EA5F144A5DCE1` | Replaced by later R0b rebuilds.           |
+| Zain 0.1.6 x64 NSIS (J18 Settings `f593fe87`)        | superseded                                   | `C16E2DB759479579B51AE3F07D3C1F35367164D2914A9C92851369341EE744DB` | Settings quarantine fix rebuild.          |
+| Zain 0.1.6 x64 NSIS (J21 Kill Terminal `4a4f26e5`)   | superseded                                   | `4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E` | Replaced by Jade rebuild below.           |
+| Zain 0.1.6 x64 NSIS (Jade / gateway `5728de6f`±)     | superseded                                   | `0DD22EA38862E25D5EE673EA81C925B5EFA12CC515BE9287BD24CA12D8B09F20` | Replaced by F-14 focus-ring rebuild.      |
+| Zain 0.1.6 x64 NSIS (F-14 focus-ring `c67b39b6`±)    | superseded                                   | `22D433DB38DAB55C6F29D3F95B89EB3D60B9D007A65848AA38FFA2859E591224` | Replaced by icon rebuild below.           |
+| Zain 0.1.6 x64 NSIS (Jade Z icons `6c9e40f5`±)       | superseded                                   | `3E2C0A4FC6DF10F94A6929D783B6D30D7904ECD1D090737106797EC8D62B0213` | Replaced by hunk-a11y rebuild below.      |
+| Zain 0.1.6 x64 NSIS (hunk a11y `2e60d77f`±)          | superseded                                   | `3C8EDDE2DE88A084CE2B0B6C0D870F6AB80896858BE6C30F62F1956B5E0758D2` | Replaced by publisher rebuild below.      |
+| Zain 0.1.6 x64 NSIS (Half Moon publisher `8e01ead8`) | superseded                                   | `7A479DF96CAD46C51FC1F78944150EB52BDCFBDB081952D749BA8EA8D9A40C5B` | Replaced by Y-00 rebuild below.           |
+| Zain 0.1.6 x64 NSIS (Y-00 preview harden `8b039828`) | superseded                                   | `609C7683942629DAECEBAA4D257224CEBC8FA7AE2183AF834DFADCA9703A6D13` | Replaced by KF-15c rebuild below.         |
+| Zain 0.1.6 x64 NSIS (KF-15c enhance `d250580f`)      | superseded                                   | `BB6179AB184D033942CF85C5BF8E5ACE4F7C29506CD1F744BD51A01576EC850E` | Replaced by F-10 zain-core rebuild below. |
+| Zain 0.1.6 x64 NSIS (F-10 zain-core `5291e6bb`±)     | `D:\zain-build\artifacts\Zain-0.1.6-x64.exe` | `31DE10554CAF948A6DAD7EB971B5BC089662EA94CE4DF4B6156D4C563F28C248` | Unsigned. Current private tester build.   |
 
 Verify on Windows:
 

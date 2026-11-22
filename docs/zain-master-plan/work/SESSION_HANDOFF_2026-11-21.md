@@ -1,18 +1,18 @@
-﻿# Session handoff — 2026-11-21
+﻿# Session handoff — 2026-11-21 / 2026-11-22
 
 BRANCH = `build/first-working`
-HEAD = `4c4c9f2c`
+HEAD = tip after F-10 NSIS prove + C-00 FG-01b (see git log)
 
 ## Verdict
 
-**GATE-A11Y-01 MET · F-14 DONE_UNREVIEWED · F-10 Inc1 wired · C-00 Inc1 started · F-13 delegated.**  
-KF-15 packaged PASS on NSIS `BB6179AB…`. F-10 stages `zain-core` (NSIS prove open). C-00 FG-01 basic Job Object CONDITIONAL GO; ConPTY-at-creation + FG-02..05 open. C-01 product still NO-GO.
+**GATE-A11Y-01 MET · F-14/F-13 DONE_UNREVIEWED · F-10 DONE_UNREVIEWED (packaging) · C-00 IN_PROGRESS.**  
+`zain-core.exe` ships beside `server.asar` on NSIS `31DE1055…`. FG-01 CONDITIONAL GO (basic + job-at-creation); ConPTY / FG-02..05 open. C-01 product still NO-GO.
 
 ## Installer
 
 `D:\zain-build\artifacts\Zain-0.1.6-x64.exe`  
-SHA256 `BB6179AB184D033942CF85C5BF8E5ACE4F7C29506CD1F744BD51A01576EC850E`  
-Predates F-10 `resources/zain-core/` — next NSIS must prove Core binary beside `server.asar`.
+SHA256 `31DE10554CAF948A6DAD7EB971B5BC089662EA94CE4DF4B6156D4C563F28C248`  
+Smoke: `resources/zain-core/zain-core.exe` + `resources/server.asar` present.
 
 ## Founder blockers
 
@@ -24,9 +24,9 @@ Predates F-10 `resources/zain-core/` — next NSIS must prove Core binary beside
 
 ## Next agent-eligible
 
-1. Land F-13 seam walkthrough (child in flight)
-2. F-10 NSIS prove + FG-01b ConPTY job-at-creation
-3. C-00 FG-02..04 probes
-4. Y-00 residuals
+1. C-00 FG-01c ConPTY job inheritance
+2. C-00 FG-02 WebAuthn (or honest A2 NO-GO) / FG-03 fs-gate / FG-04 proxy map
+3. Y-00 residuals
+4. C-01 product wire only after C-00 disposition
 
 No publish without founder approval.
