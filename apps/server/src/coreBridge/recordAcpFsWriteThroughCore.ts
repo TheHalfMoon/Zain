@@ -1,10 +1,10 @@
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Effect from "effect/Effect";
-import * as Path from "effect/Path";
 
 import { openCoreMediationClient, defaultReceiptsRoot } from "./coreMediationGate.ts";
 import { mediateAcpFsWrite } from "./mediateEffect.ts";
-import { CoreBridgeError } from "./CoreBridge.ts";
+import { CoreBridgeError, probeCoreHealth } from "./CoreBridge.ts";
+import { defaultCoreDataRoot } from "./openCoreRuntime.ts";
 
 export type RecordAcpFsWriteThroughCoreInput = {
   readonly logicalOperationId: string;
@@ -24,12 +24,27 @@ export const recordAcpFsWriteThroughCore = Effect.fn("recordAcpFsWriteThroughCor
 ) {
   const env = yield* HostProcess.Environment;
   const platform = yield* HostProcess.Platform;
-  const path = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
+  const dataRoot = env.ZAIN_CORE_DATA_ROOT?.trim() || defaultCoreDataRoot(home);
   const receiptsRoot =
-    input.receiptsRoot ??
-    env.ZAIN_CORE_EFFECT_ROOT?.trim() ??
-    defaultReceiptsRoot(path.join(home, ".zain"));
+    input.receiptsRoot ?? env.ZAIN_CORE_EFFECT_ROOT?.trim() ?? defaultReceiptsRoot(dataRoot);
+
+  // When mediation is mandatory, prove framed Core+data-root lock before spike JSONL.
+  if (env.ZAIN_REQUIRE_CORE_MEDIATION === "1") {
+    yield* Effect.tryPromise({
+      try: () =>
+        probeCoreHealth({
+          env,
+          platform,
+          dataRoot,
+          timeoutMs: 8_000,
+        }),
+      catch: (cause) =>
+        cause instanceof CoreBridgeError
+          ? cause
+          : new CoreBridgeError("spawn_failed", "framed Core health probe failed", cause),
+    });
+  }
 
   const client = yield* Effect.tryPromise({
     try: () =>

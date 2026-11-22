@@ -1,10 +1,10 @@
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Effect from "effect/Effect";
-import * as Path from "effect/Path";
 
 import { openCoreMediationClient, defaultReceiptsRoot } from "./coreMediationGate.ts";
 import { mediateCodexExecApproval } from "./mediateEffect.ts";
-import { CoreBridgeError } from "./CoreBridge.ts";
+import { CoreBridgeError, probeCoreHealth } from "./CoreBridge.ts";
+import { defaultCoreDataRoot } from "./openCoreRuntime.ts";
 
 export type RecordCodexApprovalThroughCoreInput = {
   readonly logicalOperationId: string;
@@ -23,13 +23,27 @@ export const recordCodexApprovalThroughCore = Effect.fn("recordCodexApprovalThro
   function* (input: RecordCodexApprovalThroughCoreInput) {
     const env = yield* HostProcess.Environment;
     const platform = yield* HostProcess.Platform;
-    const path = yield* Path.Path;
     const home = yield* HostProcess.HomeDirectory;
+    const dataRoot = env.ZAIN_CORE_DATA_ROOT?.trim() || defaultCoreDataRoot(home);
     const receiptsRoot =
-      input.receiptsRoot ??
-      env.ZAIN_CORE_EFFECT_ROOT?.trim() ??
-      defaultReceiptsRoot(path.join(home, ".zain"));
+      input.receiptsRoot ?? env.ZAIN_CORE_EFFECT_ROOT?.trim() ?? defaultReceiptsRoot(dataRoot);
     const exactTarget = Array.isArray(input.command) ? input.command.join(" ") : input.command;
+
+    if (env.ZAIN_REQUIRE_CORE_MEDIATION === "1") {
+      yield* Effect.tryPromise({
+        try: () =>
+          probeCoreHealth({
+            env,
+            platform,
+            dataRoot,
+            timeoutMs: 8_000,
+          }),
+        catch: (cause) =>
+          cause instanceof CoreBridgeError
+            ? cause
+            : new CoreBridgeError("spawn_failed", "framed Core health probe failed", cause),
+      });
+    }
 
     const client = yield* Effect.tryPromise({
       try: () =>
