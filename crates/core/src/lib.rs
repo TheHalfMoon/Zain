@@ -6,6 +6,7 @@ pub mod doctor;
 pub mod effect_spike;
 pub mod effect_spike_rpc;
 pub mod evidence_store;
+pub mod fencing_epoch_store;
 pub mod git_topology;
 pub mod identity;
 pub mod project;
@@ -36,6 +37,9 @@ pub use project::{
     ProjectObservationError, ProjectRootBasis, classify_path_io_error, lexical_absolute_path,
     machine_path_from_path, observe_non_git_project_root, observe_path_metadata,
     observe_project_locator, platform_data_root,
+};
+pub use fencing_epoch_store::{
+    EPOCH_FILE_NAME, FencingEpochStoreError, load_fencing_epoch, mint_fencing_epoch,
 };
 pub use state::{
     CoreProfile, HandshakeState, MAX_HEALTH_WATCHES, MAX_IN_FLIGHT_REQUESTS, MAX_TERMINAL_RESULTS,

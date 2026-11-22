@@ -72,3 +72,50 @@ fn protocol_v2_constant_equals_two() {
     assert_eq!(PROTOCOL_VERSION_V2, 2);
     assert_eq!(ProtocolVersion::V2.get(), 2);
 }
+
+#[test]
+fn chunk_reassembler_joins_in_order_and_rejects_gaps() {
+    let mut reassembler = ChunkReassembler::new();
+    assert_eq!(
+        reassembler
+            .push(7, 0, false, b"hello")
+            .expect("first"),
+        None
+    );
+    let finished = reassembler
+        .push(7, 1, true, b" world")
+        .expect("last")
+        .expect("payload");
+    assert_eq!(finished, b"hello world");
+    assert_eq!(reassembler.active_stream_count(), 0);
+
+    let err = reassembler
+        .push(8, 1, true, b"gap")
+        .expect_err("seq must start at 0");
+    assert!(matches!(
+        err,
+        ChunkReassemblyError::UnexpectedSeq {
+            stream_id: 8,
+            expected: 0,
+            got: 1
+        }
+    ));
+}
+
+#[test]
+fn chunk_envelope_round_trips_on_protocol_envelope() {
+    let envelope = ProtocolEnvelope::Chunk(ChunkEnvelope {
+        protocol_version: ProtocolVersion::V1,
+        principal: Principal::DesktopHost,
+        launch_id: 9,
+        fencing_epoch: Some(FencingEpoch::new(3)),
+        stream_id: 1,
+        seq: 0,
+        last: true,
+        bytes: "QQ==".to_string(),
+    });
+    let encoded = serde_json::to_string(&envelope).expect("encode");
+    let decoded: ProtocolEnvelope = serde_json::from_str(&encoded).expect("decode");
+    assert_eq!(decoded, envelope);
+    assert!(encoded.contains("\"kind\":\"chunk\""));
+}

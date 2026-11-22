@@ -94,6 +94,7 @@ fn handle_inbound(
         }
         ::zain_contracts::ProtocolEnvelope::Response(_)
         | ::zain_contracts::ProtocolEnvelope::Event(_)
+        | ::zain_contracts::ProtocolEnvelope::Chunk(_)
         | ::zain_contracts::ProtocolEnvelope::ProtocolError(_) => {
             Err(CoreProcessError::UnexpectedInboundKind)
         }

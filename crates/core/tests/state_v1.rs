@@ -2,8 +2,9 @@
 
 use zain_contracts::{
     CancelEnvelope, CancellationOutcome, CapabilitiesRequestPayload, Capability, CapabilityList,
-    EventEnvelope, HealthRequestPayload, HealthStatus, ObserveHealthRequestPayload, Principal,
-    ProtocolVersion, RequestEnvelope, RequestFields, ResponseEnvelope, VersionRequestPayload,
+    EventEnvelope, FencingEpoch, HealthRequestPayload, HealthStatus, ObserveHealthRequestPayload,
+    Principal, ProtocolVersion, RequestEnvelope, RequestFields, ResponseEnvelope,
+    VersionRequestPayload,
 };
 use zain_core::{
     CoreProfile, HandshakeState, MAX_HEALTH_WATCHES, MAX_IN_FLIGHT_REQUESTS, MAX_TERMINAL_RESULTS,
@@ -456,4 +457,41 @@ fn health_events_are_bounded_correlated_ordered_and_nonduplicating() {
             }
         }
     }
+}
+
+#[test]
+fn handshake_mints_fencing_epoch_and_rejects_stale() {
+    let core = state();
+    assert_eq!(core.fencing_epoch(), FencingEpoch::new(1));
+    core.validate_frame_epoch(FencingEpoch::new(1))
+        .expect("current epoch accepted");
+    core.validate_frame_epoch(FencingEpoch::new(2))
+        .expect("higher epoch accepted");
+    assert_eq!(
+        core.validate_frame_epoch(FencingEpoch::new(0)),
+        Err(StateError::StaleEpoch {
+            current: 1,
+            received: 0,
+        })
+    );
+}
+
+#[test]
+fn bump_fencing_epoch_resets_cmd_id_space() {
+    let mut core = state();
+    let first = core
+        .accept_request(health_request(LAUNCH_ID, 5))
+        .expect("reserve");
+    core.dispatch_request(first).expect("dispatch");
+    assert_eq!(core.highest_accepted_command_id(), Some(5));
+
+    let bumped = core.bump_fencing_epoch();
+    assert_eq!(bumped, FencingEpoch::new(2));
+    assert_eq!(core.highest_accepted_command_id(), None);
+    assert_eq!(core.in_flight_count(), 0);
+
+    let reused = core
+        .accept_request(health_request(LAUNCH_ID, 5))
+        .expect("cmd ids reset with epoch bump");
+    core.dispatch_request(reused).expect("dispatch after bump");
 }

@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use zain_contracts::{
     CancelEnvelope, CancelResponsePayload, CancellationOutcome, CapabilitiesResponsePayload,
-    CapabilityList, EventEnvelope, EventFields, HealthObservationEventPayload,
-    HealthResponsePayload, HealthStatus, ObserveHealthResponsePayload, Principal, ProtocolVersion,
-    RequestEnvelope, ResponseEnvelope, ResponseFields, VersionResponsePayload,
+    CapabilityList, EventEnvelope, EventFields, FencingEpoch, HealthObservationEventPayload,
+    HealthResponsePayload, HealthStatus, IdReplayError, IdReplayGuard,
+    ObserveHealthResponsePayload, Principal, ProtocolVersion, RequestEnvelope, ResponseEnvelope,
+    ResponseFields, VersionResponsePayload,
 };
 
 pub const MAX_IN_FLIGHT_REQUESTS: usize = 32;
@@ -93,6 +94,10 @@ pub enum StateError {
         highest_accepted_command_id: u64,
         received: u64,
     },
+    StaleEpoch {
+        current: u64,
+        received: u64,
+    },
     InFlightBudgetExhausted {
         max: usize,
     },
@@ -123,6 +128,12 @@ impl fmt::Display for StateError {
                 formatter,
                 "command id {received} is not greater than high-water {highest_accepted_command_id}"
             ),
+            Self::StaleEpoch { current, received } => {
+                write!(
+                    formatter,
+                    "stale fencing epoch {received}; current {current}"
+                )
+            }
             Self::InFlightBudgetExhausted { max } => {
                 write!(formatter, "in-flight request budget exhausted at {max}")
             }
@@ -156,7 +167,8 @@ impl std::error::Error for StateError {}
 #[derive(Debug, PartialEq, Eq)]
 pub struct HandshakeState {
     launch_id: u64,
-    highest_accepted_command_id: Option<u64>,
+    fencing_epoch: FencingEpoch,
+    cmd_replay: IdReplayGuard,
     health_status: HealthStatus,
     profile: CoreProfile,
     in_flight: BTreeMap<u64, InFlightEntry>,
@@ -164,10 +176,27 @@ pub struct HandshakeState {
 }
 
 impl HandshakeState {
+    /// Mint a connection fencing epoch (`INITIAL.bump()`) and empty cmd-id space.
     pub fn new(launch_id: u64, profile: CoreProfile, health_status: HealthStatus) -> Self {
+        Self::with_fencing_epoch(
+            launch_id,
+            profile,
+            health_status,
+            FencingEpoch::INITIAL.bump(),
+        )
+    }
+
+    /// Construct with an already-minted/persisted fencing epoch (SEC-09 / 07 §3).
+    pub fn with_fencing_epoch(
+        launch_id: u64,
+        profile: CoreProfile,
+        health_status: HealthStatus,
+        fencing_epoch: FencingEpoch,
+    ) -> Self {
         Self {
             launch_id,
-            highest_accepted_command_id: None,
+            fencing_epoch,
+            cmd_replay: IdReplayGuard::new(),
             health_status,
             profile,
             in_flight: BTreeMap::new(),
@@ -179,12 +208,36 @@ impl HandshakeState {
         self.launch_id
     }
 
+    pub fn fencing_epoch(&self) -> FencingEpoch {
+        self.fencing_epoch
+    }
+
     pub fn highest_accepted_command_id(&self) -> Option<u64> {
-        self.highest_accepted_command_id
+        self.cmd_replay.last()
     }
 
     pub fn health_status(&self) -> HealthStatus {
         self.health_status
+    }
+
+    /// Refuse frames carrying a lower fencing epoch than the Core's current epoch.
+    pub fn validate_frame_epoch(&self, frame: FencingEpoch) -> Result<(), StateError> {
+        if !self.fencing_epoch.accepts(frame) {
+            return Err(StateError::StaleEpoch {
+                current: self.fencing_epoch.get(),
+                received: frame.get(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Bump the connection fencing epoch and reset the Server→Core cmd-id space (07 §3).
+    pub fn bump_fencing_epoch(&mut self) -> FencingEpoch {
+        self.fencing_epoch = self.fencing_epoch.bump();
+        self.cmd_replay = IdReplayGuard::new();
+        self.in_flight.clear();
+        self.terminal_results.clear();
+        self.fencing_epoch
     }
 
     pub fn in_flight_count(&self) -> usize {
@@ -208,7 +261,8 @@ impl HandshakeState {
     ) -> Result<PendingRequest, StateError> {
         let (launch_id, request_id, operation) = request_identity(&request);
         self.validate_launch(launch_id)?;
-        self.validate_command_id(request_id)?;
+        // Preview before budgets so a rejected id does not advance the high-water mark.
+        map_replay(self.cmd_replay.check(request_id))?;
 
         if self.in_flight.len() >= MAX_IN_FLIGHT_REQUESTS {
             return Err(StateError::InFlightBudgetExhausted {
@@ -223,7 +277,7 @@ impl HandshakeState {
             });
         }
 
-        self.highest_accepted_command_id = Some(request_id);
+        self.accept_command_id(request_id)?;
         self.in_flight.insert(
             request_id,
             InFlightEntry {
@@ -315,9 +369,7 @@ impl HandshakeState {
 
     pub fn cancel(&mut self, cancel: CancelEnvelope) -> Result<ResponseEnvelope, StateError> {
         self.validate_launch(cancel.launch_id)?;
-        self.validate_command_id(cancel.request_id)?;
-
-        self.highest_accepted_command_id = Some(cancel.request_id);
+        self.accept_command_id(cancel.request_id)?;
 
         let outcome = if self.in_flight.remove(&cancel.target_request_id).is_some() {
             self.remember_terminal(cancel.target_request_id);
@@ -382,16 +434,9 @@ impl HandshakeState {
         Ok(())
     }
 
-    fn validate_command_id(&self, received: u64) -> Result<(), StateError> {
-        if let Some(highest_accepted_command_id) = self.highest_accepted_command_id
-            && received <= highest_accepted_command_id
-        {
-            return Err(StateError::ReplayOrNonMonotonic {
-                highest_accepted_command_id,
-                received,
-            });
-        }
-        Ok(())
+    /// PROTO-01: observe Server→Core cmd ids through [`IdReplayGuard`].
+    fn accept_command_id(&mut self, received: u64) -> Result<(), StateError> {
+        map_replay(self.cmd_replay.observe(received))
     }
 
     fn finish_request(&mut self, request_id: u64) {
@@ -405,6 +450,16 @@ impl HandshakeState {
         }
         self.terminal_results.push_back(request_id);
     }
+}
+
+fn map_replay(result: Result<(), IdReplayError>) -> Result<(), StateError> {
+    result.map_err(|error| match error {
+        IdReplayError::Replay { id, last }
+        | IdReplayError::NotStrictlyIncreasing { id, last } => StateError::ReplayOrNonMonotonic {
+            highest_accepted_command_id: last,
+            received: id,
+        },
+    })
 }
 
 fn request_identity(request: &RequestEnvelope) -> (u64, u64, OperationKind) {

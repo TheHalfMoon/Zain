@@ -91,7 +91,7 @@ impl fmt::Display for IdReplayError {
 }
 
 /// PROTO-01: reject replayed or non-increasing direction-tagged ids.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct IdReplayGuard {
     last: Option<u64>,
 }
@@ -101,7 +101,8 @@ impl IdReplayGuard {
         Self { last: None }
     }
 
-    pub fn observe(&mut self, id: u64) -> Result<(), IdReplayError> {
+    /// Read-only check (does not advance the high-water mark).
+    pub fn check(&self, id: u64) -> Result<(), IdReplayError> {
         if let Some(last) = self.last {
             if id == last {
                 return Err(IdReplayError::Replay { id, last });
@@ -110,6 +111,11 @@ impl IdReplayGuard {
                 return Err(IdReplayError::NotStrictlyIncreasing { id, last });
             }
         }
+        Ok(())
+    }
+
+    pub fn observe(&mut self, id: u64) -> Result<(), IdReplayError> {
+        self.check(id)?;
         self.last = Some(id);
         Ok(())
     }
@@ -123,6 +129,121 @@ impl IdReplayGuard {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChunkFrame {
+    pub stream_id: u64,
+    pub seq: u32,
+    pub last: bool,
+    /// Base64 of the chunk bytes (JSON-safe).
+    pub bytes: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkReassemblyError {
+    UnexpectedSeq { stream_id: u64, expected: u32, got: u32 },
+    Oversized { stream_id: u64, bytes: usize, max: usize },
+    EmptyFinalChunk { stream_id: u64 },
+}
+
+impl fmt::Display for ChunkReassemblyError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnexpectedSeq {
+                stream_id,
+                expected,
+                got,
+            } => write!(
+                formatter,
+                "chunk stream {stream_id}: expected seq {expected}, got {got}"
+            ),
+            Self::Oversized {
+                stream_id,
+                bytes,
+                max,
+            } => write!(
+                formatter,
+                "chunk stream {stream_id}: reassembled {bytes} bytes exceeds max {max}"
+            ),
+            Self::EmptyFinalChunk { stream_id } => {
+                write!(formatter, "chunk stream {stream_id}: empty final payload")
+            }
+        }
+    }
+}
+
+/// Reassembles decoded chunk payloads for one connection (07 §3 soft 60 KiB / hard 64 KiB).
+#[derive(Debug, Default, Clone)]
+pub struct ChunkReassembler {
+    streams: std::collections::BTreeMap<u64, ChunkStreamBuffer>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct ChunkStreamBuffer {
+    next_seq: u32,
+    parts: Vec<u8>,
+}
+
+impl ChunkReassembler {
+    pub const fn new() -> Self {
+        Self {
+            streams: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Push one decoded chunk. Returns `Some(payload)` when `last` completes the stream.
+    pub fn push(
+        &mut self,
+        stream_id: u64,
+        seq: u32,
+        last: bool,
+        bytes: &[u8],
+    ) -> Result<Option<Vec<u8>>, ChunkReassemblyError> {
+        let entry = self.streams.entry(stream_id).or_default();
+        if seq != entry.next_seq {
+            return Err(ChunkReassemblyError::UnexpectedSeq {
+                stream_id,
+                expected: entry.next_seq,
+                got: seq,
+            });
+        }
+        let next_len = entry.parts.len().saturating_add(bytes.len());
+        if next_len > crate::MAX_PAYLOAD_BYTES {
+            self.streams.remove(&stream_id);
+            return Err(ChunkReassemblyError::Oversized {
+                stream_id,
+                bytes: next_len,
+                max: crate::MAX_PAYLOAD_BYTES,
+            });
+        }
+        entry.parts.extend_from_slice(bytes);
+        entry.next_seq = entry.next_seq.saturating_add(1);
+        if !last {
+            return Ok(None);
+        }
+        let finished = self
+            .streams
+            .remove(&stream_id)
+            .map(|buffer| buffer.parts)
+            .unwrap_or_default();
+        if finished.is_empty() {
+            return Err(ChunkReassemblyError::EmptyFinalChunk { stream_id });
+        }
+        Ok(Some(finished))
+    }
+
+    pub fn active_stream_count(&self) -> usize {
+        self.streams.len()
+    }
+}
+
+/// Wire envelope for chunk frames (C-02). Uses v1 `protocol_version` until dual-support lands;
+/// optional `fencing_epoch` is checked by Core when present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChunkEnvelope {
+    pub protocol_version: ProtocolVersion,
+    pub principal: Principal,
+    pub launch_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fencing_epoch: Option<FencingEpoch>,
     pub stream_id: u64,
     pub seq: u32,
     pub last: bool,
@@ -540,6 +661,7 @@ pub enum ProtocolEnvelope {
     Response(ResponseEnvelope),
     Event(EventEnvelope),
     Cancel(CancelEnvelope),
+    Chunk(ChunkEnvelope),
     ProtocolError(ProtocolErrorEnvelope),
 }
 
