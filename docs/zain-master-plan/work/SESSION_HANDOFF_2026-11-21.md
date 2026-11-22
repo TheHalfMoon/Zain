@@ -1,29 +1,26 @@
 ﻿# Session handoff — 2026-11-22
 
 BRANCH = `build/first-working`  
-HEAD = _(after effect.propose commit)_
+HEAD = `0c81f07f`
 
 ## Verdict
 
-**C-00 / C-01 DONE_UNREVIEWED CONDITIONAL · C-02 IN_PROGRESS (framed effect.propose landed) · C-06 IN_PROGRESS · C-03 IN_PROGRESS.**  
+**C-00 / C-01 DONE_UNREVIEWED CONDITIONAL · C-02 IN_PROGRESS · C-06 IN_PROGRESS · C-03 IN_PROGRESS.**  
 FG-02b→**A2**; FG-04 **NO-GO→Y-10**. GATE-A11Y-01 MET.
 
 ## Landed this session
 
-- C-02 SEC-09 + chunks + **framed `effect.propose` → ledger append** (dispatch/report still open)
-- C-06 CoreBridgeSession / openCoreRuntime / mediation Health gate
-- C-03 envelope hash + rusqlite LedgerStore + open on `--data-root`
+| Area         | Result                                                                        |
+| ------------ | ----------------------------------------------------------------------------- |
+| C-02 SEC-09  | LockFileEx/flock, epoch, IdReplayGuard, chunks, V2, cmd_id aliases            |
+| C-02 effects | Framed **`effect.propose`** → ledger append + grant_id (dispatch/report open) |
+| C-06         | CoreBridgeSession, openCoreRuntime, mediation framed Health                   |
+| C-03         | Envelope hash + rusqlite LedgerStore + open on `--data-root`                  |
 
-## Gaps
+## Gaps / next
 
-- `effect.dispatch` / `effect.report` framed kinds
-- Dual Core (framed + JSONL spike) until dispatch/report replace spike
-- C-03 projections; C-06 PH-07; Y-10; independent review
+1. Framed `effect.dispatch` + `effect.report`
+2. Route S2/S3 to framed propose; retire spike when green
+3. C-03 projections; PH-07; Y-10 deferred
 
-## Next
-
-1. Framed effect.dispatch + effect.report
-2. Point S2/S3 mediation at framed propose (keep spike fallback)
-3. PH-07; C-03 projections
-
-No publish.
+No publish. Independent review before T2 `DONE`.
