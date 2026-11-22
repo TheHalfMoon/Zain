@@ -214,7 +214,7 @@ fn zero_oversized_truncated_malformed_and_invalid_utf8_frames_fail_closed() {
 fn unknown_kind_version_principal_operation_and_downgrade_fail_closed() {
     let cases: [&[u8]; 5] = [
         br#"{"protocol_version":1,"kind":"future_kind","principal":"desktop_host","launch_id":711,"request_id":1,"operation":"health","payload":{}}"#,
-        br#"{"protocol_version":2,"kind":"request","principal":"desktop_host","launch_id":711,"request_id":1,"operation":"health","payload":{}}"#,
+        br#"{"protocol_version":99,"kind":"request","principal":"desktop_host","launch_id":711,"request_id":1,"operation":"health","payload":{}}"#,
         br#"{"protocol_version":0,"kind":"request","principal":"desktop_host","launch_id":711,"request_id":1,"operation":"health","payload":{}}"#,
         br#"{"protocol_version":1,"kind":"request","principal":"webview","launch_id":711,"request_id":1,"operation":"health","payload":{}}"#,
         br#"{"protocol_version":1,"kind":"request","principal":"desktop_host","launch_id":711,"request_id":1,"operation":"future_operation","payload":{}}"#,

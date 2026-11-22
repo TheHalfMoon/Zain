@@ -334,6 +334,7 @@ impl HandshakeState {
                     payload: VersionResponsePayload {
                         core_version: self.profile.core_version.clone(),
                         build_id: self.profile.build_id.clone(),
+                        fencing_epoch: Some(self.fencing_epoch),
                     },
                 }))
             }

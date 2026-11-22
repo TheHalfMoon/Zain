@@ -83,6 +83,7 @@ fn all_envelope_families_round_trip() {
             payload: VersionResponsePayload {
                 core_version: "0.1.0".to_owned(),
                 build_id: "build-1".to_owned(),
+                fencing_epoch: None,
             },
         })),
         ProtocolEnvelope::Response(ResponseEnvelope::Capabilities(ResponseFields {
@@ -158,7 +159,7 @@ fn all_envelope_families_round_trip() {
 #[test]
 fn unknown_and_malformed_protocol_fields_fail_closed() {
     let cases = [
-        r#"{"protocol_version":2,"kind":"request","principal":"desktop_host","launch_id":7,"request_id":11,"operation":"health","payload":{}}"#,
+        r#"{"protocol_version":99,"kind":"request","principal":"desktop_host","launch_id":7,"request_id":11,"operation":"health","payload":{}}"#,
         r#"{"protocol_version":1,"kind":"future_kind","principal":"desktop_host","launch_id":7,"request_id":11,"operation":"health","payload":{}}"#,
         r#"{"protocol_version":1,"kind":"request","principal":"webview","launch_id":7,"request_id":11,"operation":"health","payload":{}}"#,
         r#"{"protocol_version":1,"kind":"request","principal":"desktop_host","launch_id":7,"request_id":11,"operation":"future_operation","payload":{}}"#,

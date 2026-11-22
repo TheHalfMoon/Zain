@@ -116,6 +116,10 @@ fn health_version_and_capabilities_round_trip_over_owned_process() {
             assert_eq!(fields.request_id, 2);
             assert_eq!(fields.payload.core_version, "0.0.0");
             assert_eq!(fields.payload.build_id, "s1-008-core-process");
+            assert_eq!(
+                fields.payload.fencing_epoch,
+                Some(zain_contracts::FencingEpoch::new(1))
+            );
         }
         other => panic!("unexpected version response: {other:?}"),
     }

@@ -120,6 +120,7 @@ fn health_version_and_capabilities_dispatch_with_exact_correlation() {
             assert_eq!(fields.request_id, 2);
             assert_eq!(fields.payload.core_version, "0.1.0-test");
             assert_eq!(fields.payload.build_id, "build-test");
+            assert_eq!(fields.payload.fencing_epoch, Some(FencingEpoch::new(1)));
         }
         other => panic!("expected version response, got {other:?}"),
     }

@@ -8,7 +8,7 @@
 use zain_contracts::*;
 
 #[test]
-fn v1_still_rejects_protocol_version_2_json() {
+fn protocol_version_2_deserializes_and_unknown_still_fails_closed() {
     let json = r#"{
         "protocol_version": 2,
         "kind": "request",
@@ -18,7 +18,24 @@ fn v1_still_rejects_protocol_version_2_json() {
         "operation": "health",
         "payload": {}
     }"#;
-    let err = serde_json::from_str::<ProtocolEnvelope>(json).expect_err("v2 must not decode as v1");
+    let decoded: ProtocolEnvelope = serde_json::from_str(json).expect("v2 must decode");
+    match decoded {
+        ProtocolEnvelope::Request(RequestEnvelope::Health(fields)) => {
+            assert_eq!(fields.protocol_version, ProtocolVersion::V2);
+        }
+        other => panic!("unexpected envelope: {other:?}"),
+    }
+
+    let bad = r#"{
+        "protocol_version": 99,
+        "kind": "request",
+        "principal": "desktop_host",
+        "launch_id": 7,
+        "request_id": 11,
+        "operation": "health",
+        "payload": {}
+    }"#;
+    let err = serde_json::from_str::<ProtocolEnvelope>(bad).expect_err("unknown version");
     assert!(
         err.to_string().contains("unsupported protocol version"),
         "unexpected error: {err}"

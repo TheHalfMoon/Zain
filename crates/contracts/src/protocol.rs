@@ -3,8 +3,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
 
 pub const PROTOCOL_VERSION_V1: u8 = 1;
-/// C-02 protocol v2 marker (07 §3). Wire negotiation lands in later C-02 increments;
-/// v1 deserialize still rejects foreign versions until dual-support is explicit.
+/// C-02 protocol v2 marker (07 §3). Deserialize accepts v1 and v2; unknown versions fail closed.
 pub const PROTOCOL_VERSION_V2: u8 = 2;
 pub const MAX_CAPABILITY_ITEMS: usize = 64;
 pub const MAX_PROTOCOL_ERROR_TEXT_BYTES: usize = 1_024;
@@ -270,7 +269,7 @@ impl<'de> Deserialize<'de> for ProtocolVersion {
         D: Deserializer<'de>,
     {
         let value = u8::deserialize(deserializer)?;
-        if value == PROTOCOL_VERSION_V1 {
+        if value == PROTOCOL_VERSION_V1 || value == PROTOCOL_VERSION_V2 {
             Ok(Self(value))
         } else {
             Err(de::Error::custom("unsupported protocol version"))
@@ -566,6 +565,9 @@ pub struct HealthResponsePayload {
 pub struct VersionResponsePayload {
     pub core_version: String,
     pub build_id: String,
+    /// Present once Core has minted a connection fencing epoch (SEC-09 / C-02).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fencing_epoch: Option<FencingEpoch>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
