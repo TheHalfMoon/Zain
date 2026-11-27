@@ -48,7 +48,10 @@ describe("ElectronProtocol", () => {
 
       const page = yield* request("/settings/connections");
       assert.equal(yield* Effect.promise(() => page.text()), "<html>app</html>");
-      assert.include(page.headers.get("content-security-policy") ?? "", "default-src 'self'");
+      const pageCsp = page.headers.get("content-security-policy") ?? "";
+      assert.include(pageCsp, "default-src 'self'");
+      assert.include(pageCsp, "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval';");
+      assert.notInclude(pageCsp, "challenges.cloudflare.com");
       const dottedRoute = yield* request("/environment/thread.with.dots", {
         headers: { accept: "text/html" },
       });
