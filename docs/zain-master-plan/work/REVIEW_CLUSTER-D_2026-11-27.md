@@ -40,7 +40,7 @@ _(OCR v1.14.4 check across the 13 `Q-01..Q-06` code deliverables found `0` `var`
 
 - **`NOTICE` / `package.json` `pingdotgg/zain` rename bleed** -> `Q-01` doc + code fix (cheap batch; also fix `20-R0A-ADMISSION-RECORD.md:17` & `24_FIRST_WORKING_BUILD.md:19`).
 - **`claude-agent-sdk` worker, `claudeUsage`, `heic-to`, `@clerk/*`, `@cursor/sdk`, `electron-webauthn`, `relayTracing`, PostHog, `.task-cache.json`, `infra/task-cache`, WSL runtime option** -> `F-20` + `F-02` + `F-06`.
-- **CSP `challenges.cloudflare.com` + `DesktopClerk` `Option.none` truthy bug** -> `Q-03` / `Q-06` (**resolved in F1**); **web/mobile/build-time `publicConfig` gate** -> `Q-03` / `F-02`.
+- **CSP `challenges.cloudflare.com` + `DesktopClerk` `Option.none` truthy bug** -> `Q-03` / `Q-06` (**resolved in `d6cef800`**); **web/mobile/build-time `publicConfig` gate** -> `Q-03` / `F-02`.
 - **`stripDonorAmbientEnv` not wired in production, `T3` CLI identifiers (`DesktopCliCommand`, `DesktopBackendPool`, `binCli` `t3`), `ZAIN_HOME` passthrough, legacy profile migration** -> `Q-02` / `F-03`.
 - **`EGR-02` socket-capture + mutation control** -> `F-05` (also review non-donor `LITELLM_RATES_*` URLs in `UsageService.ts:60-63`).
 - **Windows CLI SEA, `CI-02`, `PKG-01`/`02`, `LIC-02` evidence** -> `Q-04` / `F-11`.

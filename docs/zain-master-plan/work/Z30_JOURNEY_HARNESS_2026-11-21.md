@@ -273,7 +273,7 @@ Notes for the packaging pass that lands this:
 | `todo_list`                      | `apps/server/src/orchestration-v2/testkit/fixtures/todo_list/registry_transcript.ndjson`                      | `560623D69777188138A1D9A7FBC0CC994F4067EB2A7D30AE113B0667456EC45E` |
 | `tool_call_read_only_on_request` | `apps/server/src/orchestration-v2/testkit/fixtures/tool_call_read_only_on_request/registry_transcript.ndjson` | `F9C09F88E3B8480C44ADC62BA30C085A33044A6BFC1611839128C3F80EA5AD81` |
 | `acp_elicitation`                | `apps/server/src/orchestration-v2/testkit/fixtures/acp_elicitation/registry_transcript.ndjson`                | `544A05A240A700ECAD527FA785E9B8ADF203FC8E93C48E9185E790BA86F103EE` |
-| `multi_turn`                     | `apps/server/src/orchestration-v2/testkit/fixtures/multi_turn/registry_transcript.ndjson`                     | `B26C7BB7225D863AC7D14E001464D6E7DC479909136014B854F0AB1D21A0`     |
+| `multi_turn`                     | `apps/server/src/orchestration-v2/testkit/fixtures/multi_turn/registry_transcript.ndjson`                     | `B26C7BB7225D863AC7D14E001464D6E7DC479909136014B854F624F0AB1D21A0` |
 
 ## 2026-11-27 Corrections & Build Learning
 
