@@ -213,10 +213,10 @@ export async function probeRouteForDisplay(
   }
 
   const measured = await probeAndRecordLocalRoute(registry, resolved.id, {
-    timeoutMs: options.timeoutMs,
-    fetch: options.fetch,
-    checkJsonSchema: options.checkJsonSchema,
-    model: options.model,
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+    ...(options.checkJsonSchema !== undefined ? { checkJsonSchema: options.checkJsonSchema } : {}),
+    ...(options.model !== undefined ? { model: options.model } : {}),
   });
   if (!measured) {
     return {
@@ -346,13 +346,17 @@ export const authorizeBeforeNetworkWithRegistry = Effect.fn(
           return await checkLocalEndpointBinding({
             baseUrl: effectiveUrl,
             policy: bindingPolicyFromLocalRoute(localRoute),
-            presentedSessionToken: input.localSessionToken,
-            resolveListeningProcess: input.resolveLocalListeningProcess,
+            ...(input.localSessionToken !== undefined
+              ? { presentedSessionToken: input.localSessionToken }
+              : {}),
+            ...(input.resolveLocalListeningProcess !== undefined
+              ? { resolveListeningProcess: input.resolveLocalListeningProcess }
+              : {}),
           });
         } catch {
           return {
             ok: false as const,
-            reason: `Local endpoint binding refused: listener resolution failed for ${JSON.stringify(effectiveUrl)}`,
+            reason: `Local endpoint binding refused: listener resolution failed for "${effectiveUrl}"`,
           };
         }
       });
@@ -401,8 +405,9 @@ export function layerFromRegistry(
   return Layer.succeed(
     ModelRouteGate,
     ModelRouteGate.of({
-      authorizeBeforeNetwork: (input) =>
+      authorizeBeforeNetwork: Effect.fn("ModelRouteGate.authorizeBeforeNetwork")((input) =>
         authorizeBeforeNetworkWithRegistry(registry, input, budgetTracker),
+      ),
     }),
   );
 }

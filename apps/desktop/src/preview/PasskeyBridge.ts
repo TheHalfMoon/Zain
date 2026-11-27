@@ -1,19 +1,49 @@
 import { PASSKEY_CREATE_CHANNEL, PASSKEY_GET_CHANNEL } from "./GuestProtocol.ts";
 
 // Q-03: local WebAuthn result types — electron-webauthn is not packaged in R0a.
-type PasskeySuccess = {
-  readonly success: true;
-  readonly credentialId: string;
-  readonly clientDataJSON: string;
-  readonly attestationObject?: string;
-  readonly authenticatorData?: string;
-  readonly signature?: string;
-  readonly userHandle?: string | null;
+type PasskeyPrfOutputs = {
+  readonly enabled?: boolean;
+  readonly results?: { readonly first?: string; readonly second?: string };
 };
 
-export type PasskeyCeremonyResult =
-  | PasskeySuccess
+export type CreateCredentialResult =
+  | {
+      readonly success: true;
+      readonly data: {
+        readonly credentialId: string;
+        readonly clientDataJSON: string;
+        readonly attestationObject: string;
+        readonly authData: string;
+        readonly publicKey: string;
+        readonly publicKeyAlgorithm: number;
+        readonly transports: ReadonlyArray<string>;
+        readonly extensions: {
+          readonly credProps?: CredentialPropertiesOutput;
+          readonly prf?: PasskeyPrfOutputs;
+          readonly largeBlob?: { readonly supported?: boolean };
+        };
+      };
+    }
   | { readonly success: false; readonly error: string };
+
+export type GetCredentialResult =
+  | {
+      readonly success: true;
+      readonly data: {
+        readonly credentialId: string;
+        readonly clientDataJSON: string;
+        readonly authenticatorData: string;
+        readonly signature: string;
+        readonly userHandle: string;
+        readonly extensions?: {
+          readonly prf?: PasskeyPrfOutputs;
+          readonly largeBlob?: { readonly blob?: string; readonly written?: boolean };
+        };
+      };
+    }
+  | { readonly success: false; readonly error: string };
+
+export type PasskeyCeremonyResult = CreateCredentialResult | GetCredentialResult;
 
 type PasskeyChannel = typeof PASSKEY_CREATE_CHANNEL | typeof PASSKEY_GET_CHANNEL;
 // Credential Management Level 1 added `mediation` to creation requests.

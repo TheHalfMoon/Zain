@@ -459,7 +459,23 @@ export const make = Effect.gen(function* () {
           return { quarantines: [] };
         }
         const gitCommonDir = yield* resolveWorkspaceGitCommonDir(input.cwd);
-        const quarantines = yield* CheckpointQuarantine.listCheckpointQuarantines(gitCommonDir);
+        const quarantines = yield* CheckpointQuarantine.listCheckpointQuarantines(
+          gitCommonDir,
+        ).pipe(
+          Effect.mapError(
+            (cause) =>
+              new GitCommandError({
+                operation: "GitWorkflowService.listCheckpointQuarantines",
+                command: cause.command,
+                cwd: input.cwd,
+                exitCode: cause.exitCode,
+                detail: cause.detail,
+                cause,
+              }),
+          ),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
         return { quarantines };
       },
     ),
@@ -473,19 +489,43 @@ export const make = Effect.gen(function* () {
         quarantineDirectory: input.quarantineDirectory,
         relativePath: input.relativePath,
         gitCommonDir,
-      });
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
       return { restoredPath };
     }),
     rejectCheckpointSelection: Effect.fn("GitWorkflowService.rejectCheckpointSelection")(
       function* (input) {
         yield* ensureGitCommand("GitWorkflowService.rejectCheckpointSelection", input.cwd);
+        if (
+          input.relativePath.length === 0 ||
+          input.relativePath.includes("\0") ||
+          path.isAbsolute(input.relativePath) ||
+          input.relativePath.split(/[/\\]/).includes("..")
+        ) {
+          return yield* new GitCommandError({
+            operation: "GitWorkflowService.rejectCheckpointSelection.validatePath",
+            command: "validate relativePath",
+            cwd: input.cwd,
+            exitCode: 1,
+            detail: `Invalid checkpoint relative path: ${input.relativePath}`,
+          });
+        }
         const verifiedRef = yield* git.execute({
           operation: "GitWorkflowService.rejectCheckpointSelection.verifyRef",
           cwd: input.cwd,
-          args: ["rev-parse", "--verify", "--quiet", `${input.checkpointRef}^{commit}`],
+          args: [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            `${input.checkpointRef}^{commit}`,
+          ],
           allowNonZeroExit: true,
         });
-        if (verifiedRef.exitCode !== 0) {
+        const commitOid = verifiedRef.stdout.trim();
+        if (verifiedRef.exitCode !== 0 || commitOid.length === 0) {
           return yield* new GitCommandError({
             operation: "GitWorkflowService.rejectCheckpointSelection.verifyRef",
             command: "git rev-parse --verify --quiet",
@@ -495,31 +535,55 @@ export const make = Effect.gen(function* () {
           });
         }
 
-        const targetObject = `${input.checkpointRef}:${input.relativePath}`;
+        const gitPath = input.relativePath.replaceAll("\\", "/");
+        const targetObject = `${commitOid}:${gitPath}`;
         const catFile = yield* git.execute({
-          operation: "GitWorkflowService.rejectCheckpointSelection.catFile",
+          operation: "GitWorkflowService.rejectCheckpointSelection.catFileType",
           cwd: input.cwd,
-          args: ["cat-file", "-e", targetObject],
+          args: ["cat-file", "-t", targetObject],
           allowNonZeroExit: true,
         });
         let checkpointContent: string | null = null;
         if (catFile.exitCode === 0) {
+          if (catFile.stdout.trim() !== "blob") {
+            return yield* new GitCommandError({
+              operation: "GitWorkflowService.rejectCheckpointSelection.catFileType",
+              command: "git cat-file -t",
+              cwd: input.cwd,
+              exitCode: 0,
+              detail: `Checkpoint path is not a blob (${catFile.stdout.trim()}): ${targetObject}`,
+            });
+          }
           const shown = yield* git.execute({
             operation: "GitWorkflowService.rejectCheckpointSelection.gitShow",
             cwd: input.cwd,
-            args: ["show", targetObject],
+            args: ["show", "--end-of-options", targetObject],
             allowNonZeroExit: true,
           });
-          if (shown.exitCode !== 0) {
+          if (shown.exitCode !== 0 || shown.stdoutTruncated) {
             return yield* new GitCommandError({
               operation: "GitWorkflowService.rejectCheckpointSelection.gitShow",
               command: "git show",
               cwd: input.cwd,
               exitCode: shown.exitCode,
-              detail: `Failed to read checkpoint blob: ${targetObject}`,
+              detail: shown.stdoutTruncated
+                ? `Checkpoint blob exceeded max output limit: ${targetObject}`
+                : `Failed to read checkpoint blob: ${targetObject}`,
             });
           }
           checkpointContent = shown.stdout;
+        } else if (
+          !/Not a valid object name|exists on disk, but not in|does not exist in/i.test(
+            catFile.stderr,
+          )
+        ) {
+          return yield* new GitCommandError({
+            operation: "GitWorkflowService.rejectCheckpointSelection.catFileType",
+            command: "git cat-file -t",
+            cwd: input.cwd,
+            exitCode: catFile.exitCode,
+            detail: `Failed to inspect checkpoint object ${targetObject}: ${catFile.stderr.trim()}`,
+          });
         }
 
         return yield* CheckpointSelectionRestore.rejectCheckpointSelection({

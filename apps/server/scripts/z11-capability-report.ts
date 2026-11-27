@@ -45,8 +45,8 @@ if (!Number.isFinite(timeoutMs) || timeoutMs < 50) {
 }
 
 const summary = await runCapabilityReport({
-  baseUrl: values["base-url"],
-  outDir: values["out-dir"],
+  ...(values["base-url"] !== undefined ? { baseUrl: values["base-url"] } : {}),
+  ...(values["out-dir"] !== undefined ? { outDir: values["out-dir"] } : {}),
   timeoutMs,
   model: values.model ?? "capability-probe",
 });

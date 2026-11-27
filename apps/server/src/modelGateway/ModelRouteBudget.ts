@@ -3,6 +3,8 @@
  * Fail closed when a session exhausts the route caps — refuse further turns with a visible reason.
  */
 
+import * as DateTime from "effect/DateTime";
+
 /** Default session token cap (generous but finite; founder can lower per route). */
 export const DEFAULT_MAX_TOKENS_PER_SESSION = 500_000;
 
@@ -62,7 +64,10 @@ export class ModelRouteBudgetTracker {
   }
 
   /** Start (or return) a session clock. First authorize creates the session. */
-  ensureSession(key: string, nowMs: number = Date.now()): SessionBudgetUsage {
+  ensureSession(
+    key: string,
+    nowMs: number = DateTime.toEpochMillis(DateTime.nowUnsafe()),
+  ): SessionBudgetUsage {
     let usage = this.#sessions.get(key);
     if (usage === undefined) {
       usage = { tokensUsed: 0, startedAtMs: nowMs };
@@ -72,7 +77,11 @@ export class ModelRouteBudgetTracker {
   }
 
   /** Accumulate token usage for a session (call after a completed turn / response). */
-  recordTokens(key: string, tokens: number, nowMs: number = Date.now()): void {
+  recordTokens(
+    key: string,
+    tokens: number,
+    nowMs: number = DateTime.toEpochMillis(DateTime.nowUnsafe()),
+  ): void {
     const usage = this.ensureSession(key, nowMs);
     if (tokens > 0) usage.tokensUsed += tokens;
   }
@@ -92,7 +101,7 @@ export class ModelRouteBudgetTracker {
   check(
     route: RouteWithBudget,
     providerInstanceId: string,
-    nowMs: number = Date.now(),
+    nowMs: number = DateTime.toEpochMillis(DateTime.nowUnsafe()),
   ): BudgetCheckResult {
     const limits = resolveRouteBudget(route);
     const key = sessionBudgetKey(route.id, providerInstanceId);

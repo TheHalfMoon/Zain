@@ -1,10 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import { VcsProcessExitError } from "@thehalfmoon/contracts";
+import { decodeJsonResult, fromJsonStringPretty } from "@thehalfmoon/shared/schemaJson";
 import { splitNullSeparatedGitStdoutPaths } from "./GitVcsDriverCore.ts";
 
 type GitExecuteResult = {
@@ -34,7 +39,7 @@ export interface CheckpointQuarantineListing extends CheckpointQuarantineManifes
   readonly quarantineDirectory: string;
 }
 
-export interface QuarantineUntrackedInput {
+export interface QuarantineUntrackedInput<E = VcsProcessExitError> {
   readonly cwd: string;
   readonly gitCommonDir: string;
   readonly checkpointRef: string;
@@ -43,8 +48,37 @@ export interface QuarantineUntrackedInput {
     readonly cwd: string;
     readonly args: ReadonlyArray<string>;
     readonly allowNonZeroExit?: boolean;
-  }) => Effect.Effect<GitExecuteResult, VcsProcessExitError>;
+  }) => Effect.Effect<GitExecuteResult, E>;
 }
+
+const CheckpointQuarantineEntrySchema = Schema.Struct({
+  relativePath: Schema.String,
+  quarantinePath: Schema.String,
+  bytes: Schema.Number,
+});
+
+const CheckpointQuarantineManifestSchema = Schema.Struct({
+  createdAt: Schema.String,
+  workspaceCwd: Schema.String,
+  checkpointRef: Schema.String,
+  entries: Schema.Array(CheckpointQuarantineEntrySchema),
+});
+
+const CheckpointQuarantineManifestJson = fromJsonStringPretty(CheckpointQuarantineManifestSchema);
+const encodeManifestJson = Schema.encodeEffect(CheckpointQuarantineManifestJson);
+const decodeManifestJson = decodeJsonResult(CheckpointQuarantineManifestSchema);
+
+const mapQuarantineFsError = (operation: string, command: string, cwd: string, prefix?: string) =>
+  Effect.mapError(
+    (cause: { readonly message: string }) =>
+      new VcsProcessExitError({
+        operation,
+        command,
+        cwd,
+        exitCode: 1,
+        detail: prefix ? `${prefix}: ${cause.message}` : cause.message,
+      }),
+  );
 
 /**
  * Move untracked, non-ignored workspace files into
@@ -52,7 +86,7 @@ export interface QuarantineUntrackedInput {
  * `.git` is never cleaned, so quarantined files survive restore.
  */
 export const quarantineUntrackedBeforeClean = Effect.fn("vcs.quarantineUntrackedBeforeClean")(
-  function* (input: QuarantineUntrackedInput) {
+  function* <E = VcsProcessExitError>(input: QuarantineUntrackedInput<E>) {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const operation = "GitVcsDriver.checkpoints.quarantineUntracked";
@@ -75,20 +109,19 @@ export const quarantineUntrackedBeforeClean = Effect.fn("vcs.quarantineUntracked
       return null;
     }
 
-    const stamp = `${new Date().toISOString().replaceAll(":", "").replaceAll(".", "")}-${NodeCrypto.randomBytes(4).toString("hex")}`;
+    const createdAt = DateTime.formatIso(yield* DateTime.now);
+    const stamp = `${createdAt.replaceAll(":", "").replaceAll(".", "")}-${NodeCrypto.randomBytes(4).toString("hex")}`;
     const quarantineRoot = path.join(input.gitCommonDir, QUARANTINE_DIR_NAME, stamp);
-    yield* fileSystem.makeDirectory(quarantineRoot, { recursive: true }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new VcsProcessExitError({
-            operation,
-            command: "quarantine mkdir",
-            cwd: input.cwd,
-            exitCode: 1,
-            detail: `Could not create checkpoint quarantine: ${cause.message}`,
-          }),
-      ),
-    );
+    yield* fileSystem
+      .makeDirectory(quarantineRoot, { recursive: true })
+      .pipe(
+        mapQuarantineFsError(
+          operation,
+          "quarantine mkdir",
+          input.cwd,
+          "Could not create checkpoint quarantine",
+        ),
+      );
 
     const entries: Array<CheckpointQuarantineManifest["entries"][number]> = [];
     let totalBytes = 0;
@@ -104,30 +137,26 @@ export const quarantineUntrackedBeforeClean = Effect.fn("vcs.quarantineUntracked
       if (totalBytes + bytes > QUARANTINE_MAX_BYTES) {
         break;
       }
-      yield* fileSystem.makeDirectory(path.dirname(destinationPath), { recursive: true }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new VcsProcessExitError({
-              operation,
-              command: "quarantine mkdir",
-              cwd: input.cwd,
-              exitCode: 1,
-              detail: `Could not prepare quarantine path for ${relativePath}: ${cause.message}`,
-            }),
-        ),
-      );
-      yield* fileSystem.rename(sourcePath, destinationPath).pipe(
-        Effect.mapError(
-          (cause) =>
-            new VcsProcessExitError({
-              operation,
-              command: "quarantine rename",
-              cwd: input.cwd,
-              exitCode: 1,
-              detail: `Could not quarantine ${relativePath}: ${cause.message}`,
-            }),
-        ),
-      );
+      yield* fileSystem
+        .makeDirectory(path.dirname(destinationPath), { recursive: true })
+        .pipe(
+          mapQuarantineFsError(
+            operation,
+            "quarantine mkdir",
+            input.cwd,
+            `Could not prepare quarantine path for ${relativePath}`,
+          ),
+        );
+      yield* fileSystem
+        .rename(sourcePath, destinationPath)
+        .pipe(
+          mapQuarantineFsError(
+            operation,
+            "quarantine rename",
+            input.cwd,
+            `Could not quarantine ${relativePath}`,
+          ),
+        );
       entries.push({
         relativePath,
         quarantinePath: destinationPath,
@@ -142,26 +171,27 @@ export const quarantineUntrackedBeforeClean = Effect.fn("vcs.quarantineUntracked
     }
 
     const manifest: CheckpointQuarantineManifest = {
-      createdAt: new Date().toISOString(),
+      createdAt,
       workspaceCwd: input.cwd,
       checkpointRef: input.checkpointRef,
       entries,
     };
+    const encodedManifest = yield* encodeManifestJson(manifest).pipe(
+      mapQuarantineFsError(
+        operation,
+        "quarantine manifest",
+        input.cwd,
+        "Could not encode quarantine manifest",
+      ),
+    );
     yield* fileSystem
-      .writeFileString(
-        path.join(quarantineRoot, "manifest.json"),
-        `${JSON.stringify(manifest, null, 2)}\n`,
-      )
+      .writeFileString(path.join(quarantineRoot, "manifest.json"), `${encodedManifest}\n`)
       .pipe(
-        Effect.mapError(
-          (cause) =>
-            new VcsProcessExitError({
-              operation,
-              command: "quarantine manifest",
-              cwd: input.cwd,
-              exitCode: 1,
-              detail: `Could not write quarantine manifest: ${cause.message}`,
-            }),
+        mapQuarantineFsError(
+          operation,
+          "quarantine manifest",
+          input.cwd,
+          "Could not write quarantine manifest",
         ),
       );
 
@@ -184,7 +214,7 @@ const pruneExpiredQuarantines = Effect.fn("vcs.pruneExpiredQuarantines")(functio
   const exists = yield* input.fileSystem.exists(root);
   if (!exists) return;
   const entries = yield* input.fileSystem.readDirectory(root);
-  const cutoff = Date.now() - QUARANTINE_RETENTION_MS;
+  const cutoff = (yield* Clock.currentTimeMillis) - QUARANTINE_RETENTION_MS;
   for (const name of entries) {
     const candidate = input.path.join(root, name);
     const stat = yield* input.fileSystem.stat(candidate).pipe(Effect.option);
@@ -202,21 +232,31 @@ export const listCheckpointQuarantines = Effect.fn("vcs.listCheckpointQuarantine
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const operation = "GitVcsDriver.checkpoints.listQuarantines";
   const root = path.join(gitCommonDir, QUARANTINE_DIR_NAME);
-  if (!(yield* fileSystem.exists(root))) return [] as ReadonlyArray<CheckpointQuarantineListing>;
-  const stamps = yield* fileSystem.readDirectory(root);
+  if (
+    !(yield* fileSystem
+      .exists(root)
+      .pipe(mapQuarantineFsError(operation, "quarantine exists", gitCommonDir)))
+  ) {
+    return [] as ReadonlyArray<CheckpointQuarantineListing>;
+  }
+  const stamps = yield* fileSystem
+    .readDirectory(root)
+    .pipe(mapQuarantineFsError(operation, "quarantine readdir", gitCommonDir));
   const listings: CheckpointQuarantineListing[] = [];
   for (const stamp of stamps) {
     const quarantineDirectory = path.join(root, stamp);
     const manifestPath = path.join(quarantineDirectory, "manifest.json");
-    if (!(yield* fileSystem.exists(manifestPath))) continue;
+    const hasManifest = yield* fileSystem
+      .exists(manifestPath)
+      .pipe(Effect.orElseSucceed(() => false));
+    if (!hasManifest) continue;
     const raw = yield* fileSystem.readFileString(manifestPath).pipe(Effect.option);
     if (Option.isNone(raw)) continue;
-    try {
-      const manifest = JSON.parse(raw.value) as CheckpointQuarantineManifest;
-      listings.push({ ...manifest, quarantineDirectory });
-    } catch {
-      // skip corrupt manifests
+    const decoded = decodeManifestJson(raw.value);
+    if (Result.isSuccess(decoded)) {
+      listings.push({ ...decoded.success, quarantineDirectory });
     }
   }
   return listings;
@@ -254,7 +294,11 @@ export const restoreCheckpointQuarantineEntry = Effect.fn("vcs.restoreCheckpoint
     }
     const source = path.join(quarantineDirectory, input.relativePath);
     const destination = path.resolve(input.workspaceCwd, input.relativePath);
-    if (!(yield* fileSystem.exists(source))) {
+    if (
+      !(yield* fileSystem
+        .exists(source)
+        .pipe(mapQuarantineFsError(operation, "quarantine restore exists", input.workspaceCwd)))
+    ) {
       return yield* new VcsProcessExitError({
         operation,
         command: "quarantine restore",
@@ -273,30 +317,12 @@ export const restoreCheckpointQuarantineEntry = Effect.fn("vcs.restoreCheckpoint
         detail: `Refusing to restore outside the workspace: ${input.relativePath}`,
       });
     }
-    yield* fileSystem.makeDirectory(path.dirname(destination), { recursive: true }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new VcsProcessExitError({
-            operation,
-            command: "quarantine restore mkdir",
-            cwd: input.workspaceCwd,
-            exitCode: 1,
-            detail: cause.message,
-          }),
-      ),
-    );
-    yield* fileSystem.copyFile(source, destination).pipe(
-      Effect.mapError(
-        (cause) =>
-          new VcsProcessExitError({
-            operation,
-            command: "quarantine restore copy",
-            cwd: input.workspaceCwd,
-            exitCode: 1,
-            detail: cause.message,
-          }),
-      ),
-    );
+    yield* fileSystem
+      .makeDirectory(path.dirname(destination), { recursive: true })
+      .pipe(mapQuarantineFsError(operation, "quarantine restore mkdir", input.workspaceCwd));
+    yield* fileSystem
+      .copyFile(source, destination)
+      .pipe(mapQuarantineFsError(operation, "quarantine restore copy", input.workspaceCwd));
     return destination;
   },
 );

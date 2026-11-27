@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as PreviewManager from "../../preview/Manager.ts";
+import * as BrowserImport from "../../preview/BrowserImport/BrowserImport.ts";
 import * as PreviewIpc from "./preview.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import * as DesktopClientSettings from "../../settings/DesktopClientSettings.ts";
@@ -164,7 +165,13 @@ describe("preview IPC methods", () => {
             if (previous === undefined) delete process.env.ZAIN_ENABLE_BROWSER_IMPORT;
             else process.env.ZAIN_ENABLE_BROWSER_IMPORT = previous;
           }
-        }),
+        }).pipe(
+          Effect.provideService(BrowserImport.BrowserImport, {
+            listSources: Effect.die("BrowserImport.listSources must not run when quarantined"),
+            importCookies: () =>
+              Effect.die("BrowserImport.importCookies must not run when quarantined"),
+          }),
+        ),
       ),
   );
 });

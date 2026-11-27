@@ -49,7 +49,9 @@ const make = Effect.succeed(
   DesktopClerk.of({
     frontendApiHostname: Option.none(),
     configure: Effect.void,
-    handleDeepLink: (_url: string) => Effect.succeed(false),
+    handleDeepLink: Effect.fn("DesktopClerk.handleDeepLink")((_url: string) =>
+      Effect.succeed(false),
+    ),
     clearSession: Effect.void,
   }),
 );

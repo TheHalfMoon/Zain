@@ -1,5 +1,5 @@
 import { RegistryProvider } from "@effect/atom-react";
-import { EnvironmentId } from "@thehalfmoon/contracts";
+import { EnvironmentId, ThreadId } from "@thehalfmoon/contracts";
 import { Atom } from "effect/reactivity";
 import { StrictMode, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -15,12 +15,15 @@ const state = vi.hoisted(() => {
       environmentId: EnvironmentId.make("env-1"),
       cwd: "/repo",
       projectName: "Demo",
-      threadRef: { environmentId: EnvironmentId.make("env-1"), threadId: "thread-1" },
+      threadRef: {
+        environmentId: EnvironmentId.make("env-1"),
+        threadId: ThreadId.make("thread-1"),
+      },
     } as null | {
       environmentId: EnvironmentId;
       cwd: string;
       projectName: string;
-      threadRef: { environmentId: EnvironmentId; threadId: string };
+      threadRef: { environmentId: EnvironmentId; threadId: ThreadId };
     },
     canRestore,
     list: vi.fn(),
@@ -43,7 +46,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
   useOptionalSettingsScope: () => null,
 }));
 
-vi.mock(import("../../state/vcs"), () => ({
+vi.mock("../../state/vcs", () => ({
   vcsEnvironment: {
     listCheckpointQuarantines: { kind: "list" },
     restoreCheckpointQuarantineEntry: {
@@ -91,7 +94,10 @@ describe("checkpoint quarantine settings", () => {
       environmentId: EnvironmentId.make("env-1"),
       cwd: "/repo",
       projectName: "Demo",
-      threadRef: { environmentId: EnvironmentId.make("env-1"), threadId: "thread-1" },
+      threadRef: {
+        environmentId: EnvironmentId.make("env-1"),
+        threadId: ThreadId.make("thread-1"),
+      },
     };
     const listed = {
       _tag: "Success" as const,

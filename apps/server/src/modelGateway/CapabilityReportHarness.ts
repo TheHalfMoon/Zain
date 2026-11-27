@@ -11,6 +11,8 @@ import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
+import * as DateTime from "effect/DateTime";
+
 import {
   CAPABILITY_REPORT_SCALE,
   PATH_TO_20,
@@ -295,14 +297,12 @@ async function postJson(
 ): Promise<
   { readonly ok: true; readonly json: unknown } | { readonly ok: false; readonly reason: string }
 > {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs);
   try {
     const response = await options.fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify(body),
-      signal: controller.signal,
+      signal: AbortSignal.timeout(options.timeoutMs),
     });
     if (!response.ok) return { ok: false, reason: `http_${response.status}` };
     const json: unknown = await response.json();
@@ -310,8 +310,6 @@ async function postJson(
   } catch (error) {
     const reason = error instanceof Error ? error.name : "error";
     return { ok: false, reason };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -322,14 +320,12 @@ async function postStreamChat(
 ): Promise<
   { readonly ok: true; readonly text: string } | { readonly ok: false; readonly reason: string }
 > {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs);
   try {
     const response = await options.fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "text/event-stream" },
       body: JSON.stringify({ ...body, stream: true }),
-      signal: controller.signal,
+      signal: AbortSignal.timeout(options.timeoutMs),
     });
     if (!response.ok) return { ok: false, reason: `http_${response.status}` };
     const text = await response.text();
@@ -337,8 +333,6 @@ async function postStreamChat(
   } catch (error) {
     const reason = error instanceof Error ? error.name : "error";
     return { ok: false, reason };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -413,7 +407,7 @@ async function runOneFixture(
     readonly mode: CapabilityReportMode;
   },
 ): Promise<CapabilityFixtureResult> {
-  const started = Date.now();
+  const started = performance.now();
   const model = fixture.model ?? options.model;
   const fetchImpl =
     options.mode === "mock" ? behaviorFetch(fixture.mockBehavior, options.fetch) : options.fetch;
@@ -542,7 +536,7 @@ async function runOneFixture(
       }
     }
 
-    const latency_ms = Date.now() - started;
+    const latency_ms = Math.round(performance.now() - started);
     const matchedExpectation =
       (fixture.expectPass && outcome === "pass") || (!fixture.expectPass && outcome === "fail");
 
@@ -564,7 +558,7 @@ async function runOneFixture(
       expectPass: fixture.expectPass,
       outcome: "error",
       matchedExpectation: false,
-      latency_ms: Date.now() - started,
+      latency_ms: Math.round(performance.now() - started),
       detail: error instanceof Error ? error.message : "unknown_error",
     };
   }
@@ -632,7 +626,8 @@ export async function runCapabilityReport(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const fixtures = options.fixtures ?? SCALED_CAPABILITY_FIXTURES;
   const model = options.model ?? "capability-probe";
-  const runId = options.runId ?? new Date().toISOString().replace(/[:.]/g, "-");
+  const nowIso = DateTime.formatIso(DateTime.nowUnsafe());
+  const runId = options.runId ?? nowIso.replace(/[:.]/g, "-");
   const mode: CapabilityReportMode = options.baseUrl ? "live" : "mock";
 
   NodeFS.mkdirSync(outDir, { recursive: true });
@@ -669,7 +664,7 @@ export async function runCapabilityReport(
 
     const matched = results.filter((r) => r.matchedExpectation).length;
     const summary: CapabilityReportSummary = {
-      generatedAt: new Date().toISOString(),
+      generatedAt: DateTime.formatIso(DateTime.nowUnsafe()),
       mode,
       baseUrl,
       scale: CAPABILITY_REPORT_SCALE.note,

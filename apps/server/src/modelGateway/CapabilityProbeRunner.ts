@@ -40,14 +40,12 @@ async function postChatCompletions(
     readonly fetch: ProbeFetch;
   },
 ): Promise<{ readonly ok: true; readonly json: unknown } | { readonly ok: false }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs);
   try {
     const response = await options.fetch(chatCompletionsUrl(baseUrl), {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify(body),
-      signal: controller.signal,
+      signal: AbortSignal.timeout(options.timeoutMs),
     });
     if (!response.ok) return { ok: false };
     const json: unknown = await response.json();
@@ -55,8 +53,6 @@ async function postChatCompletions(
   } catch {
     // Network, timeout, abort, or non-JSON — fail closed.
     return { ok: false };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -155,7 +151,7 @@ export async function probeLocalOpenAiCompatible(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   const model = options.model ?? "probe-model";
-  const started = Date.now();
+  const started = performance.now();
 
   const toolResult = await postChatCompletions(baseUrl, toolCallsProbeBody(model), {
     timeoutMs,
@@ -173,7 +169,7 @@ export async function probeLocalOpenAiCompatible(
     json_schema = schemaResult.ok && hasValidJsonSchemaPayload(schemaResult.json) ? "pass" : "fail";
   }
 
-  const latency_p50_ms = tool_calls === "pass" ? Date.now() - started : null;
+  const latency_p50_ms = tool_calls === "pass" ? Math.round(performance.now() - started) : null;
 
   return { tool_calls, json_schema, latency_p50_ms };
 }

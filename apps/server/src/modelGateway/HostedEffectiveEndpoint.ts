@@ -257,8 +257,10 @@ export function checkHostedProviderConfigBeforeNetwork(
   const resolved = resolveHostedEffectiveEndpoint(config, options.route);
   return authorizeHostedEffectiveEndpoint({
     resolved,
-    registryRoutes: options.registryRoutes,
-    authorizedPatterns: options.authorizedPatterns,
+    ...(options.registryRoutes !== undefined ? { registryRoutes: options.registryRoutes } : {}),
+    ...(options.authorizedPatterns !== undefined
+      ? { authorizedPatterns: options.authorizedPatterns }
+      : {}),
   });
 }
 

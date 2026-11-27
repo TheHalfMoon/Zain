@@ -505,21 +505,21 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     yield* Effect.logDebug("startup phase: hydrating model route registry");
     yield* runStartupPhase(
       "model-gateway.hydrate",
-      Effect.suspend(() => {
-        try {
-          const result = hydrateSharedModelRouteRegistry(serverConfig.stateDir);
-          return Effect.logDebug("model gateway routes hydrated", {
+      hydrateSharedModelRouteRegistry(serverConfig.stateDir).pipe(
+        Effect.tap((result) =>
+          Effect.logDebug("model gateway routes hydrated", {
             status: result.status,
             routeCount: result.routes.length,
             path: result.filePath,
-          });
-        } catch (cause) {
-          return Effect.logWarning("failed to hydrate model route registry", {
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("failed to hydrate model route registry", {
             stateDir: serverConfig.stateDir,
-            cause,
-          });
-        }
-      }),
+            cause: Cause.pretty(cause),
+          }),
+        ),
+      ),
     );
 
     yield* Effect.logDebug("startup phase: starting server settings runtime");

@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -75,6 +76,7 @@ describe("Z-31 production confinement guard", () => {
         }).pipe(Effect.exit);
 
         assert.isTrue(Exit.isFailure(exit));
+        assert.include(Cause.pretty(exit.cause), "outside the hunk");
         assert.strictEqual(yield* fileSystem.readFileString(filePath), FILE_A_AFTER);
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );

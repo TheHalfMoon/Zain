@@ -3,9 +3,10 @@
  * (or a per-session token). Fail closed when the listener is missing or spoofed.
  */
 
-import * as NodeChildProcess from "node:child_process";
-import * as NodePath from "node:path";
-import * as NodeUtil from "node:util";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { isLocalhostEndpointUrl } from "./HostedEffectiveEndpoint.ts";
 import type { LocalOpenAiCompatibleRoute, ModelRouteRecord } from "./ModelRouteRegistry.ts";
@@ -64,7 +65,8 @@ function trimOrNull(value: string | null | undefined): string | null {
 
 /** Case-insensitive basename compare (Windows image names). */
 export function processImageBasename(imagePath: string): string {
-  return NodePath.basename(imagePath.trim()).toLowerCase();
+  const trimmed = imagePath.trim().replace(/[\\/]+$/, "");
+  return (trimmed.split(/[/\\]/).pop() ?? "").toLowerCase();
 }
 
 export function normalizeAllowedProcessImageNames(
@@ -300,7 +302,20 @@ export async function checkLocalEndpointBinding(
   });
 }
 
-const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
+const runCommandStdout = (command: string, args: ReadonlyArray<string>): Promise<string | null> =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const result = yield* spawner
+        .string(ChildProcess.make(command, args, { stdin: "ignore", stderr: "ignore" }))
+        .pipe(Effect.timeoutOption("5 seconds"));
+      return Option.getOrNull(result);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(NodeServices.layer),
+      Effect.orElseSucceed(() => null),
+    ),
+  );
 
 /**
  * Windows-first: netstat -ano for the listen PID, then PowerShell for the image path.
@@ -311,27 +326,13 @@ export async function resolveWindowsListeningProcess(
 ): Promise<LocalListeningProcess | null> {
   if (!Number.isInteger(port) || port <= 0 || port >= 65536) return null;
 
-  let netstatOut: string;
-  try {
-    const { stdout } = await execFile("netstat.exe", ["-ano", "-p", "tcp"], {
-      windowsHide: true,
-      timeout: 5_000,
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    netstatOut = stdout;
-  } catch {
-    return null;
-  }
+  const netstatOut = await runCommandStdout("netstat.exe", ["-ano", "-p", "tcp"]);
+  if (netstatOut === null) return null;
 
   const pid = findListeningPidInNetstat(netstatOut, port);
   if (pid === null) return null;
 
-  let imagePath: string | null;
-  try {
-    imagePath = await resolveWindowsProcessImagePath(pid);
-  } catch {
-    return null;
-  }
+  const imagePath = await resolveWindowsProcessImagePath(pid);
   if (!imagePath) return null;
   return { pid, imagePath };
 }
@@ -360,11 +361,13 @@ export function findListeningPidInNetstat(raw: string, port: number): number | n
 
 async function resolveWindowsProcessImagePath(pid: number): Promise<string | null> {
   const script = `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop).ExecutablePath`;
-  const { stdout } = await execFile(
-    "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-Command", script],
-    { windowsHide: true, timeout: 5_000, maxBuffer: 1024 * 1024 },
-  );
-  const path = stdout.trim();
-  return path.length > 0 ? path : null;
+  const stdout = await runCommandStdout("powershell.exe", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    script,
+  ]);
+  if (stdout === null) return null;
+  const trimmed = stdout.trim();
+  return trimmed.length > 0 ? trimmed : null;
 }

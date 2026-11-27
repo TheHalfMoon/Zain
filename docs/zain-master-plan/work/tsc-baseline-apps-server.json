@@ -1,17 +1,1 @@
-{
-  "scripts/z11-capability-report.ts": 1,
-  "src/git/GitWorkflowService.ts": 6,
-  "src/mcp/toolkits/attachment/handlers.ts": 5,
-  "src/mcp/toolkits/environment/handlers.ts": 2,
-  "src/mcp/toolkits/previewControls/handlers.ts": 6,
-  "src/modelGateway/CapabilityProbeRunner.ts": 3,
-  "src/modelGateway/CapabilityReportHarness.ts": 7,
-  "src/modelGateway/HostedEffectiveEndpoint.ts": 1,
-  "src/modelGateway/LocalEndpointBinding.ts": 2,
-  "src/modelGateway/ModelRouteBudget.ts": 3,
-  "src/modelGateway/ModelRouteGate.ts": 4,
-  "src/modelGateway/ModelRoutePersistence.ts": 3,
-  "src/peer/RemoteDelegation.ts": 3,
-  "src/vcs/CheckpointQuarantine.ts": 6,
-  "src/vcs/GitVcsDriver.ts": 5
-}
+{}
