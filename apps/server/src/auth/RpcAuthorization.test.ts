@@ -188,7 +188,7 @@ describe("settings mutation authorization", () => {
       expect(handled).toBe(2);
       expect(
         yield* client[WS_METHODS.serverUpdateSettings]({
-          patch: { defaultRuntimeMode: "full-access" },
+          patch: { defaultRuntimeMode: "auto" },
           providerInstanceMutation,
         }).pipe(Effect.flip),
       ).toMatchObject({ requiredPermission: AuthSettingsWriteScope });

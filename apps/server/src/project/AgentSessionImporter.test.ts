@@ -434,7 +434,7 @@ it.effect("imports under a policy ceiling in the project's default, kept under t
       [source],
       Effect.void,
       ServerSettings.layerTest(
-        { defaultRuntimeMode: "full-access" },
+        { defaultRuntimeMode: "auto" },
         {
           organization: "Example Corp",
           lockedSettings: [],

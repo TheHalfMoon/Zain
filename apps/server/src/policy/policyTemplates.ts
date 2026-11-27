@@ -46,7 +46,6 @@ const RUNTIME_MODES = [
   { value: "approval-required", label: "Supervised" },
   { value: "auto-accept-edits", label: "Auto-accept edits" },
   { value: "auto", label: "Auto" },
-  { value: "full-access", label: "Full access" },
 ];
 
 const policies = (): ReadonlyArray<Policy> => [

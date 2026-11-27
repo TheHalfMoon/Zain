@@ -29,7 +29,18 @@ export const RuntimeMode = Schema.Literals([
   "full-access",
 ]);
 export type RuntimeMode = typeof RuntimeMode.Type;
-export const DEFAULT_RUNTIME_MODE: RuntimeMode = "full-access";
+
+export const SelectableRuntimeMode = Schema.Literals([
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+]);
+export type SelectableRuntimeMode = typeof SelectableRuntimeMode.Type;
+
+export const DEFAULT_RUNTIME_MODE: SelectableRuntimeMode = "approval-required";
+
+export const clampSelectableRuntimeMode = (mode: RuntimeMode): SelectableRuntimeMode =>
+  mode === "full-access" ? DEFAULT_RUNTIME_MODE : mode;
 
 const RUNTIME_MODE_RANK: Record<RuntimeMode, number> = {
   "approval-required": 0,

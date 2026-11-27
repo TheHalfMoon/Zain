@@ -1,16 +1,20 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  DEFAULT_RUNTIME_MODE,
   DEFAULT_SERVER_SETTINGS,
   globalIdleCompaction,
   type ManagedPolicyDocument,
   ModelSelection,
+  PersistedDefaultRuntimeMode,
   ProjectId,
   ProjectScript,
   ProviderDriverKind,
   ProviderInstanceId,
   resolveProviderInstanceEnabled,
+  RuntimeMode,
   SecretProviderId,
+  SelectableRuntimeMode,
   ServerSettings,
   ServerSettingsPatch,
   UsageLimitSourceId,
@@ -19,6 +23,7 @@ import { createModelSelection } from "@thehalfmoon/shared/model";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -42,6 +47,9 @@ import { resolveProviderInstanceTerminalEnvironment } from "./terminal/Manager.t
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 const decodeServerSettingsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ServerSettings));
 const decodeServerSettingsPatch = Schema.decodeUnknownEffect(ServerSettingsPatch);
+const decodeRawRuntimeMode = Schema.decodeUnknownSync(RuntimeMode);
+const decodePersistedDefaultRuntimeMode = Schema.decodeUnknownSync(PersistedDefaultRuntimeMode);
+const decodeSelectableRuntimeModeExit = Schema.decodeUnknownExit(SelectableRuntimeMode);
 
 const layerServerSettings = (policy?: ManagedPolicyDocument) =>
   ServerSettingsModule.layer.pipe(
@@ -2134,10 +2142,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
 
         assert.equal((yield* service.getSettings).defaultRuntimeMode, "approval-required");
 
-        // The built-in default differs from the policy's, so choosing it must persist.
-        yield* service.updateSettings({ defaultRuntimeMode: "full-access" });
-        assert.equal((yield* service.getSettings).defaultRuntimeMode, "full-access");
-        assert.include(yield* fs.readFileString(config.settingsPath), '"full-access"');
+        // Choosing a mode different from the default/policy must persist.
+        yield* service.updateSettings({ defaultRuntimeMode: "auto" });
+        assert.equal((yield* service.getSettings).defaultRuntimeMode, "auto");
+        assert.include(yield* fs.readFileString(config.settingsPath), '"auto"');
 
         // Choosing the policy's value leaves nothing in the file to outlive the policy.
         yield* service.updateSettings({ defaultRuntimeMode: "approval-required" });
@@ -2361,7 +2369,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           JSON.stringify({
             defaultRuntimeMode: "auto",
             projectSettingsOverrides: {
-              [raised]: { defaultRuntimeMode: "full-access" },
+              [raised]: { defaultRuntimeMode: "auto" },
               [supervised]: { defaultRuntimeMode: "approval-required" },
             },
           }),
@@ -2381,7 +2389,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         yield* service.updateSettings({ defaultAutoPull: true });
         const stored = JSON.parse(yield* fs.readFileString(config.settingsPath));
         assert.equal(stored.defaultRuntimeMode, "auto");
-        assert.equal(stored.projectSettingsOverrides[raised].defaultRuntimeMode, "full-access");
+        assert.equal(stored.projectSettingsOverrides[raised].defaultRuntimeMode, "auto");
       }).pipe(
         Effect.provide(
           layerServerSettings({
@@ -2787,6 +2795,56 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           config: { ...storedClaude.config, autoCompactWindow: "400000" },
         });
       }).pipe(Effect.provide(layerServerSettings(policy))),
+    );
+  },
+);
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
+  "F-07 / UI-01: defaults permission mode to Supervised and prevents full-access settings",
+  (it) => {
+    it.effect("defaults to approval-required and clamps persisted full-access files", () =>
+      Effect.gen(function* () {
+        assert.equal(DEFAULT_RUNTIME_MODE, "approval-required");
+        assert.equal(DEFAULT_SERVER_SETTINGS.defaultRuntimeMode, "approval-required");
+
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const projectId = ProjectId.make("project-legacy-full-access");
+        yield* fs.writeFileString(
+          config.settingsPath,
+          JSON.stringify({
+            defaultRuntimeMode: "full-access",
+            projectSettingsOverrides: {
+              [projectId]: { defaultRuntimeMode: "full-access" },
+            },
+          }),
+        );
+
+        const loaded = yield* service.getSettings;
+        assert.equal(loaded.defaultRuntimeMode, "approval-required");
+        assert.equal(
+          loaded.projectSettingsOverrides[projectId]?.defaultRuntimeMode,
+          "approval-required",
+        );
+
+        const rootPatchExit = yield* Effect.exit(
+          decodeServerSettingsPatch({ defaultRuntimeMode: "full-access" }),
+        );
+        assert.isTrue(Exit.isFailure(rootPatchExit));
+
+        const overridePatchExit = yield* Effect.exit(
+          decodeServerSettingsPatch({
+            projectSettingsOverrides: { [projectId]: { defaultRuntimeMode: "full-access" } },
+          }),
+        );
+        assert.isTrue(Exit.isFailure(overridePatchExit));
+
+        // Mutation control: raw RuntimeMode accepts "full-access", proving PersistedDefaultRuntimeMode and SelectableRuntimeMode enforce UI-01.
+        assert.equal(decodeRawRuntimeMode("full-access"), "full-access");
+        assert.equal(decodePersistedDefaultRuntimeMode("full-access"), "approval-required");
+        assert.isTrue(Exit.isFailure(decodeSelectableRuntimeModeExit("full-access")));
+      }).pipe(Effect.provide(layerServerSettings())),
     );
   },
 );

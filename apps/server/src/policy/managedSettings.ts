@@ -210,6 +210,7 @@ const clampDefaultRuntimeModes = (
   settings: ServerSettings,
   ceiling: RuntimeMode,
 ): ServerSettings => {
+  if (ceiling === "full-access") return settings;
   const projectsAbove = Object.entries(settings.projectSettingsOverrides).filter(
     ([, overrides]) =>
       overrides.defaultRuntimeMode !== undefined &&
