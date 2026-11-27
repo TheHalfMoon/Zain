@@ -48,6 +48,7 @@ describe("coreBridge/coreMediationHooks", () => {
               {
                 ZAIN_CORE_PATH: missingCore,
                 ZAIN_CORE_DATA_ROOT: NodePath.join(tmpRoot, "data-root"),
+                ZAIN_CORE_MEDIATION_SPIKE: "1",
               },
               tmpRoot,
             ),
@@ -127,6 +128,101 @@ describe("coreBridge/coreMediationHooks", () => {
         NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
       }
     }),
+  );
+
+  it.live(
+    "afterCodexApprovalDecision stays inactive and writes no receipts without ZAIN_CORE_MEDIATION_SPIKE or REQUIRE flags",
+    () =>
+      Effect.gen(function* () {
+        const tmpRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zain-codex-off-"));
+        try {
+          const dummyCore = NodePath.join(tmpRoot, "dummy-core.exe");
+          NodeFS.writeFileSync(dummyCore, "dummy", "utf8");
+          const dataRoot = NodePath.join(tmpRoot, "data-root");
+          const receiptsRoot = NodePath.join(tmpRoot, "receipts");
+          const dummyExit = yield* Effect.exit(
+            withHostProcess(
+              afterCodexApprovalDecision({
+                logicalOperationId: "codex-approval-default-off-dummy",
+                command: ["git", "status"],
+                approved: true,
+              }),
+              {
+                ZAIN_CORE_PATH: dummyCore,
+                ZAIN_CORE_DATA_ROOT: dataRoot,
+                ZAIN_CORE_EFFECT_ROOT: receiptsRoot,
+              },
+              tmpRoot,
+            ),
+          );
+          expect(Exit.isSuccess(dummyExit)).toBe(true);
+          expect(NodeFS.existsSync(receiptsRoot)).toBe(false);
+
+          if (!NodeFS.existsSync(debugCorePath)) {
+            return;
+          }
+          const exit = yield* Effect.exit(
+            withHostProcess(
+              afterCodexApprovalDecision({
+                logicalOperationId: "codex-approval-default-off",
+                command: ["git", "status"],
+                approved: true,
+              }),
+              {
+                ZAIN_CORE_PATH: debugCorePath,
+                ZAIN_CORE_DATA_ROOT: dataRoot,
+                ZAIN_CORE_EFFECT_ROOT: receiptsRoot,
+              },
+              tmpRoot,
+            ),
+          );
+          expect(Exit.isSuccess(exit)).toBe(true);
+          expect(NodeFS.existsSync(receiptsRoot)).toBe(false);
+          expect(NodeFS.existsSync(NodePath.join(receiptsRoot, "effect_receipts.jsonl"))).toBe(
+            false,
+          );
+        } finally {
+          NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.live(
+    "afterCodexApprovalDecision opts in via ZAIN_CORE_MEDIATION_SPIKE=1 without REQUIRE and writes receipt when Core is present",
+    () =>
+      Effect.gen(function* () {
+        if (!NodeFS.existsSync(debugCorePath)) {
+          return;
+        }
+        const tmpRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zain-codex-spike-"));
+        try {
+          const dataRoot = NodePath.join(tmpRoot, "data-root");
+          const receiptsRoot = NodePath.join(tmpRoot, "receipts");
+          const exit = yield* Effect.exit(
+            withHostProcess(
+              afterCodexApprovalDecision({
+                logicalOperationId: "codex-approval-spike-opt-in",
+                command: ["git", "status"],
+                approved: true,
+              }),
+              {
+                ZAIN_CORE_PATH: debugCorePath,
+                ZAIN_CORE_DATA_ROOT: dataRoot,
+                ZAIN_CORE_EFFECT_ROOT: receiptsRoot,
+                ZAIN_CORE_MEDIATION_SPIKE: "1",
+              },
+              tmpRoot,
+            ),
+          );
+          expect(Exit.isSuccess(exit)).toBe(true);
+          const receiptsFile = NodePath.join(receiptsRoot, "effect_receipts.jsonl");
+          expect(NodeFS.existsSync(receiptsFile)).toBe(true);
+          const contents = NodeFS.readFileSync(receiptsFile, "utf8");
+          expect(contents).toContain("codex-approval-spike-opt-in");
+        } finally {
+          NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+      }),
   );
 
   it.live(
