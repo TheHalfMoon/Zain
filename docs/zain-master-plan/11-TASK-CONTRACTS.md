@@ -118,7 +118,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.25–0.5 pw · S · HIGH · T0 · FREE |
 | Blockers | — |
 | Parallel group | M0-agent |
-| Status | DONE_UNREVIEWED — 18-EXPOSURE-ASSESSMENT.md (2026-11-08): all refs of both repos, PR/issue text, 4,186 comments, both artifacts and 20 sampled logs scanned; 0 live credentials; personal data P1-P3 dispositioned; DEC-16 decided 2026-11-08 (accept, noreply identity); P2 resolved as founder-owned accounts; P7 profile email open |
+| Status | DONE — 18-EXPOSURE-ASSESSMENT.md (2026-11-08) + work/REVIEW_CLUSTER-A_2026-11-27.md: all refs of both repos, PR/issue text, 4,186 comments, both artifacts and 20 sampled logs scanned; 0 live credentials; personal data P1-P3 dispositioned; DEC-16 decided 2026-11-08 (accept, noreply identity); P2 resolved as founder-owned accounts; residual: P7 profile email open |
 | Reference | 01-REPOSITORY-AUDIT.md §2 |
 
 ### Z-04 — Branch and pull-request reconciliation
@@ -137,7 +137,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.25 pw · S · MEDIUM · T0 · FREE |
 | Blockers | — |
 | Parallel group | M0-agent |
-| Status | DONE_UNREVIEWED — 21-BRANCH-PR-RECONCILIATION.md §6 (2026-11-08T02:32Z): founder-approved; 12 PRs closed, 34 archive tags verified, 348 branches deleted after a full-SHA manifest (f3cb77f); 5 branches remain; PR states closed 147, merged 185 |
+| Status | DONE — 21-BRANCH-PR-RECONCILIATION.md §6 (2026-11-08T02:32Z) + work/REVIEW_CLUSTER-A_2026-11-27.md: founder-approved; 12 PRs closed, 34 archive tags verified, 348 branches deleted after full-SHA manifest (f3cb77f); PR states closed 147, merged 185; residual: #342 rules salvage copy to V3 09 §3 queued before B7/B8 |
 | Reference | 01-REPOSITORY-AUDIT.md §6 |
 
 ### Z-05 — Master-plan registries, cross-artifact validator and mutation suite
@@ -156,7 +156,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.5 pw · M · LOW · T0 · FREE |
 | Blockers | — |
 | Parallel group | M0-agent |
-| Status | DONE_UNREVIEWED — 15-VALIDATION-EVIDENCE.md §1–§2 (2026-11-08); independent non-Claude review pending (Z-06) |
+| Status | DONE_UNREVIEWED — 15-VALIDATION-EVIDENCE.md §1–§2 (2026-11-08); independent non-Claude review pending (Z-06); IRP-1 2026-11-27 FAIL (see work/REVIEW_CLUSTER-A_2026-11-27.md) |
 | Reference | 15-VALIDATION-EVIDENCE.md |
 
 ### Z-06 — Authorize and qualify an independent reviewer route for private Zain content (A7; the hosted-provider review problem)
@@ -194,7 +194,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.25 pw · S · MEDIUM · T0 · FREE |
 | Blockers | — |
 | Parallel group | M0-agent |
-| Status | DONE_UNREVIEWED — 19-INCIDENT-CLOSEOUT.md (2026-11-08): timeline, recoverability, OneDrive (idle since 2026-06-26, did not propagate), hypotheses H1-H3, requirements R1-R6 for Z-19; agent-caused pruning of 10 stale worktree records disclosed (19 §4) |
+| Status | DONE_UNREVIEWED — 19-INCIDENT-CLOSEOUT.md (2026-11-08): timeline, recoverability, OneDrive (idle since 2026-06-26, did not propagate), hypotheses H1-H3, requirements R1-R6 for Z-19; agent-caused pruning of 10 stale worktree records disclosed (19 §4); IRP-1 2026-11-27 FAIL (see work/REVIEW_CLUSTER-B_2026-11-27.md) |
 | Reference | 07-SECURITY-AND-CONTAINMENT.md §6 |
 
 ### Z-25 — Founder decision record for this master plan (scope, milestones, open decisions)
@@ -211,9 +211,9 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Evidence for completion | Updated decision table |
 | Security implications | None. |
 | Estimate · complexity · risk · tier · cost | 0.1 pw · S · HIGH · T0 · FREE |
-| Blockers | Founder decisions |
+| Blockers | — |
 | Parallel group | M0-founder |
-| Status | DONE_UNREVIEWED — 13 §2 (2026-11-08): the founder answered DEC-01..DEC-16 in chat, all as recommended; recorded by the agent; DEC-10 confirmed, usn-journal.csv location unknown; no separate signature beyond the founder's chat answers |
+| Status | DONE — 13 §2 (2026-11-08) + work/REVIEW_CLUSTER-B_2026-11-27.md: founder decided DEC-01..DEC-16 in chat prior to Q-00 (incl. same-day amendments/reversals on DEC-01/02/09/16 and later DEC-17/18 in 13 §2); DEC-10 confirmed, usn-journal.csv location unknown; no separate signature beyond the founder's chat answers |
 | Reference | 13-RISKS-AND-OPEN-DECISIONS.md |
 
 ### Z-07 — Build-volume capacity: measure need, founder frees space (no agent deletion)
@@ -232,7 +232,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.1 pw · S · HIGH · T0 · FREE |
 | Blockers | — |
 | Parallel group | R0a-prereq |
-| Status | DONE_UNREVIEWED — 2026-11-21T02:57Z: Remeasured D: free=90.7 GB (GATE-RES-01 needs >=30 GB). Prior blocker cleared by founder disk cleanup. C: still tight (~14 GB). |
+| Status | DONE_UNREVIEWED — 2026-11-21T02:57Z: Remeasured D: free=90.7 GB (GATE-RES-01 needs >=30 GB). 2026-11-27 live: D: 16.94 GiB free, RAM 1.65 GB free (below GATE-RES-01). C: still tight (~14 GB).; IRP-1 2026-11-27 FAIL (see work/REVIEW_CLUSTER-A_2026-11-27.md) |
 | Reference | 09-PERFORMANCE-PLAN.md §1 |
 
 ### Z-08 — Align the build toolchain with the Q-00 pins without system-wide changes
@@ -251,7 +251,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.1 pw · S · MEDIUM · T1 · FREE |
 | Blockers | — |
 | Parallel group | R0a-prereq |
-| Status | DONE_UNREVIEWED — Deliverables complete; stays IN_PROGRESS until prerequisite Z-07 (build-volume capacity) closes. 2026-11-08: Node 26.12.1 and pnpm 12.14.0 fetched with founder approval to D:\zain-build\tools, SHA-256 matched (SHASUMS256.txt; GitHub asset digest); build shell shows v26.12.1 / 12.14.0, global still v24.19.0 / 9.12.0; manifest 20 §2 2026-11-21T02:57Z: Z-07 capacity cleared; build shell still Node v26.12.1 / pnpm 12.14.0 at D:\zain-build\tools. |
+| Status | DONE_UNREVIEWED — Deliverables verified by IRP-1 2026-11-27 (work/REVIEW_CLUSTER-A_2026-11-27.md); DONE blocked on prerequisite Z-07. 2026-11-08: Node 26.12.1 and pnpm 12.14.0 fetched with founder approval to D:\zain-build\tools, SHA-256 matched (SHASUMS256.txt; GitHub asset digest); build shell shows v26.12.1 / 12.14.0, global still v24.19.0 / 9.12.0; manifest 20 §2 2026-11-21T02:57Z: Z-07 capacity cleared; build shell still Node v26.12.1 / pnpm 12.14.0 at D:\zain-build\tools. |
 | Reference | specs/008 OPUS_R0A_BUILD_EXECUTION_2026-11-02.md §B1 |
 
 ### Z-09 — Create the isolated local Windows test account for R0a smoke (A5)
@@ -346,7 +346,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.5–1 pw · M · MEDIUM · T1 · FREE |
 | Blockers | T3 comparison BLOCKED_PENDING_FOUNDER_APPROVAL; 50k fixture deferred (10k SCALED); 5min idle deferred (60s used); file-cache flush skipped; GATE-PERF-BASE not fully met |
 | Parallel group | R0b-product |
-| Status | DONE_UNREVIEWED — work/Z14_PERF_BASELINE_2026-11-21.md: Zain n=5 cold/warm/idle + terminal_open (168/206) + diff_render (424/433) + agent_turn replay (9150/9530); 10k SCALED; GATE-PERF-BASE not fully met (T3 blocked, 50k deferred, 60s idle, no file-cache) |
+| Status | DONE_UNREVIEWED — work/Z14_PERF_BASELINE_2026-11-21.md: Zain n=5 cold/warm/idle + terminal_open (168/206) + diff_render (424/433) + agent_turn replay (9150/9530); 10k SCALED; GATE-PERF-BASE not fully met (T3 blocked, 50k deferred, 60s idle, no file-cache); IRP-1 2026-11-27 FAIL (see work/REVIEW_CLUSTER-B_2026-11-27.md) |
 | Reference | 09-PERFORMANCE-PLAN.md |
 
 ### Z-22 — Unsigned-build trust posture, clean uninstall and tester install instructions
@@ -403,7 +403,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.75–1.25 pw · M · MEDIUM · T1 · FREE |
 | Blockers | — |
 | Parallel group | R0b-product |
-| Status | DONE_UNREVIEWED — work/Z30_JOURNEY_HARNESS_2026-11-21.md: J01 core x3 + replay, J06 --replay x3, J18 x3, J21 x3 PASS on installed build; Q-05 live smoke cited; Electron fuses posture documented; isolated-account run pending Z-09. |
+| Status | DONE_UNREVIEWED — work/Z30_JOURNEY_HARNESS_2026-11-21.md: J01 core x3 + replay, J06 --replay x3, J18 x3, J21 x3 PASS on installed build; Q-05 live smoke cited; Electron fuses posture documented; isolated-account run pending Z-09.; IRP-1 2026-11-27 FAIL (see work/REVIEW_CLUSTER-C_2026-11-27.md) |
 | Reference | 14-INDEPENDENT-REVIEWS.md E-05, E-06 |
 
 ### Z-31 — Verify or implement per-file and per-hunk accept/reject in the diff panel
@@ -422,7 +422,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.25–1 pw · M · MEDIUM · T1 · FREE |
 | Blockers | — |
 | Parallel group | R0b-product |
-| Status | DONE_UNREVIEWED — work/Z31_HUNK_ACCEPT_REJECT_2026-11-21.md: Backend HunkRestore/CheckpointSelectionRestore + DiffPanel actions + negative outside-hunk test PASS + installed J06 --replay x3 PASS (keyboard shortcuts skipped). |
+| Status | DONE_UNREVIEWED — work/Z31_HUNK_ACCEPT_REJECT_2026-11-21.md: Backend HunkRestore/CheckpointSelectionRestore + DiffPanel actions + negative outside-hunk test PASS + installed J06 --replay x3 PASS (keyboard shortcuts skipped).; IRP-1 2026-11-27 FAIL (see work/REVIEW_CLUSTER-C_2026-11-27.md) |
 | Reference | 14-INDEPENDENT-REVIEWS.md C-01 |
 
 ### Z-11 — Capability-based model registry and local OpenAI-compatible lane with data-class routing
@@ -517,7 +517,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.1 pw · S · MEDIUM · T0 · FREE |
 | Blockers | — |
 | Parallel group | R0-quality |
-| Status | DONE_UNREVIEWED — work/Z24_WIN11_HOME_BASELINE_2026-11-21.md (2026-11-21): B-01 Sandbox/Hyper-V requirement superseded; default isolation = Z-09 separate local account; VirtualBox optional only if Z-07 capacity allows (disk eligible, not selected as default); isolation-strength honesty recorded; V3 catalog B-01 row amended; founder review of DONE_UNREVIEWED stack pending |
+| Status | DONE — work/Z24_WIN11_HOME_BASELINE_2026-11-21.md + work/REVIEW_CLUSTER-B_2026-11-27.md: B-01 Sandbox/Hyper-V superseded; default isolation = Z-09 separate local account; VirtualBox optional only; isolation-strength honesty + V3 catalog B-01 amendment verified; residual: B-01 isolated-account provisioning & founder approval pending Z-09. |
 | Reference | 01-REPOSITORY-AUDIT.md §5 |
 
 ### Z-26 — Repair the V3 validator fail-open parsing (A3-01) and exit ordering (A3-02 / C-1)
