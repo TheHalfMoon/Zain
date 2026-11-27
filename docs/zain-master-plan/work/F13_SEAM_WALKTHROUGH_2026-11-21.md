@@ -220,4 +220,14 @@ Do **not** trust R11 line cites without re-opening files; prefer this note’s a
 - [x] Cited real symbols/lines from this tree (not donor pin alone)
 - [x] Core mediation graded vs C-07..C-12
 - [x] R11 drift called out honestly (including missing `checkpointing/Utils.ts`)
-- [ ] Independent review (required before backlog `DONE`)
+- [x] Independent review (required before backlog `DONE` — IRP-1 `PASS` in `work/REVIEW_F13_2026-11-27.md`)
+
+## 2026-11-27 addendum (@`d0b9ad9c` / `81564729` anchor refresh)
+
+- **Coverage & review reports:** See [`COVERAGE_2026-11-27.md`](./COVERAGE_2026-11-27.md) for the live `S1–S8` matrix reconciled against `EGM_IMPLEMENTATION_REVIEW_2026-11-27.md` §3 and Option A (`81564729`, `ADR-Z01`), and [`REVIEW_F13_2026-11-27.md`](./REVIEW_F13_2026-11-27.md) for the IRP-1 independent review.
+- **Anchor updates since `62941204`:**
+  - `S1`: `CodexAdapterV2.ts` `codexRuntimeModeTurnDefaults` shifted `L721 -> L722`; `DEFAULT_RUNTIME_MODE = "full-access"` (`packages/contracts/src/providerPolicy.ts:32`) remains local-only (**UNMEDIATED**).
+  - `S2`: `CodexAdapterV2.ts` approval handlers shifted to `L5303, L5383, L5464, L5534, L5613, L5691`; `afterCodexApprovalDecision` wired at `L5369, L5450, L5522, L5677, L5754` -> `apps/server/src/coreBridge/codexCoreMediation.ts#L18-L21`, **gated off by default** at `81564729` unless `ZAIN_CORE_MEDIATION_SPIKE="1"` or `ZAIN_REQUIRE_CORE_MEDIATION="1"`; `allowance.has(...)` (`L5313,L5393,L5623,L5701`), `mcpServer/elicitation/request` (`L5534-L5611`), `ClaudeAdapterV2.ts#L9863`, and ACP `adapter.ts#L6368-L6398` remain **UNMEDIATED**.
+  - `S3`: `AntigravityClientFiles.ts#L116-L164` retains `writeAntigravityClientTextFile` + `recordAcpFsWriteThroughCore` as `C-01`/`C-08` evidence, unwired from `AntigravityAdapterV2.ts#L252-L261` at `81564729` (matching `AntigravityAcpSupport.ts:132` `writeTextFile: false`; **spike hooks gated off by default**; write confinement labelled `'not confined'` until `H-08`). Symlink tests (file symlinks at `AntigravityAdapterV2.test.ts:379,386`, `AntigravityChildWork.test.ts:207,252`, `AntigravityTurnOutcome.test.ts:189`, and directory symlink at `AntigravityChildWork.test.ts:242`) are **covered by test, not executed on this host** due to unprivileged Windows `EPERM`. Devin `clientTerminals` (`packages/provider-acp-registry/src/server/adapter.ts:299-306`) and `terminal/create` (`adapter.ts:6257`) remain **UNMEDIATED**.
+  - `S4/S4b, S5, S6, S7, S8`: Core mediation remains **UNMEDIATED** (`Sqlite.ts:28` `synchronous = NORMAL`; `zainMcpToolPresentation.ts:90-96` retains `"t3_code"` aliases + duplicate `"zain"`).
+- **Build Learning:** Keep line-anchor walkthroughs tied to commit SHAs and re-check downstream spike wiring whenever R1 `C-01` experiments touch R0b adapters (`F-13` anchors shifted once `codexCoreMediation` and `AntigravityClientFiles` landed).
