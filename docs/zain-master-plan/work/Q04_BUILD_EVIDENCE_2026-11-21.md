@@ -27,3 +27,5 @@ SIGNING = skipped (CSC_IDENTITY_AUTO_DISCOVERY=false)
 
 - Q-05: launch installer smoke + provider qualification
 - Re-pack once with corrected artifactName so the on-disk installer name is Zain from electron-builder itself
+
+- **Build Learning:** Packaging gates (`PKG-01`, `LIC-02`, `CI-02`) require clean ASAR/SEA dependency inspection, host `D:` disk capacity >= 30 GB, and complete build-shell tooling (`npm` alongside `node`/`pnpm`), not merely an exit-0 NSIS run.

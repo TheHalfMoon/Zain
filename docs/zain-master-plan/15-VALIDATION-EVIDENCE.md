@@ -57,14 +57,14 @@ a duplicated requirement row and an empty suite all still exit 0 (A3-01). C-28 i
 
 ## 4. Environment evidence
 
-| Fact | Command | Result |
-|---|---|---|
-| Visibility | `gh repo view TheHalfMoon/Zain --json visibility` | PUBLIC |
-| Free disk | `df -h /c /d` | C: 3.4 GB free; D: 20 GB free |
-| CPU / RAM / GPU | `Get-CimInstance Win32_Processor / Win32_ComputerSystem / Win32_VideoController` | i5-13420H 8C/12T; 15.7 GB; Intel UHD |
-| Toolchain | `node --version`, `pnpm --version`, `cargo --version`, `vswhere` | v24.19.0; 9.12.0; 1.97.1; VS Build Tools 2022; SDK 10.0.26100 |
-| Local models | `ls ~/.ollama` | 10 KB, no models |
-| Main CI | `gh run list -R TheHalfMoon/Zain --branch main` | foundation-integrity 36589753362 success on 0a843a2 |
+| Fact            | Command                                                                          | Result                                                        |
+| --------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Visibility      | `gh repo view TheHalfMoon/Zain --json visibility`                                | PUBLIC                                                        |
+| Free disk       | `df -h /c /d`                                                                    | C: 3.4 GB free; D: 20 GB free                                 |
+| CPU / RAM / GPU | `Get-CimInstance Win32_Processor / Win32_ComputerSystem / Win32_VideoController` | i5-13420H 8C/12T; 15.7 GB; Intel UHD                          |
+| Toolchain       | `node --version`, `pnpm --version`, `cargo --version`, `vswhere`                 | v24.19.0; 9.12.0; 1.97.1; VS Build Tools 2022; SDK 10.0.26100 |
+| Local models    | `ls ~/.ollama`                                                                   | 10 KB, no models                                              |
+| Main CI         | `gh run list -R TheHalfMoon/Zain --branch main`                                  | foundation-integrity 36589753362 success on 0a843a2           |
 
 ## 5. What was not validated
 
@@ -72,3 +72,8 @@ a duplicated requirement row and an empty suite all still exit 0 (A3-01). C-28 i
 - No hands-on use of any competitor product.
 - No legal opinion on licenses; license facts come from LICENSE files read through the GitHub API.
 - No independent non-Claude review of this plan (GATE-REV-01 not met; see 14).
+
+## 6. 2026-11-27 Re-verification addendum (`Z-05`)
+
+- Repaired `docs/zain-master-plan/tools/test_zmp_mutations.py` Cases 19, 20 (`13-RISKS-AND-OPEN-DECISIONS.md` padding-tolerant matches after `DEC-18` update), and 28 (`Z-08` `E-DONE-BEFORE-DEPS` made self-contained across status updates), plus `specs/008-wepld-v3-unified-replan/tools/test_plan_graph_mutations.py` R1 table-padding regexes.
+- Re-verified `zmp.py check` (`errors=0`), `plan_graph.py --check` (`errors=0`), `test_zmp_mutations.py` (`cases=35 failures=0`), and `test_plan_graph_mutations.py` (`cases=26 failures=0`) on `build/first-working`.

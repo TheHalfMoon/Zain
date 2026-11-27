@@ -263,3 +263,19 @@ Notes for the packaging pass that lands this:
 - Do **not** set `enableNodeCliInspectArguments: false` until either the journey harness stops using `_electron.launch` attach or a verified alternate attach path exists.
 - Do **not** set `runAsNode: false` until backend + CLI shim + snapshot helpers no longer depend on `ELECTRON_RUN_AS_NODE`.
 - Validate on the next sequential NSIS rebuild: cold start of installed `Zain.exe`, one `_electron.launch` journey (J01), and CLI shim `zain --version` (or equivalent).
+
+## Replay fixture digests (SHA-256, verified 2026-11-27)
+
+| Fixture                          | Path                                                                                                          | SHA-256                                                            |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `showcase`                       | `apps/server/scripts/dev-replay/showcase_transcript.ndjson`                                                   | `4019474613E92062DC0099774292BECAB6C1D15B9887C8EB24D2BBF040545BC1` |
+| `multi_file_writes`              | `apps/server/scripts/dev-replay/multi_file_writes_transcript.ndjson`                                          | `2ADFB839EA21CECA02F931BD35060E3109909F31FA48935063A4A58F0C35B9CB` |
+| `todo_list`                      | `apps/server/src/orchestration-v2/testkit/fixtures/todo_list/registry_transcript.ndjson`                      | `560623D69777188138A1D9A7FBC0CC994F4067EB2A7D30AE113B0667456EC45E` |
+| `tool_call_read_only_on_request` | `apps/server/src/orchestration-v2/testkit/fixtures/tool_call_read_only_on_request/registry_transcript.ndjson` | `F9C09F88E3B8480C44ADC62BA30C085A33044A6BFC1611839128C3F80EA5AD81` |
+| `acp_elicitation`                | `apps/server/src/orchestration-v2/testkit/fixtures/acp_elicitation/registry_transcript.ndjson`                | `544A05A240A700ECAD527FA785E9B8ADF203FC8E93C48E9185E790BA86F103EE` |
+| `multi_turn`                     | `apps/server/src/orchestration-v2/testkit/fixtures/multi_turn/registry_transcript.ndjson`                     | `B26C7BB7225D863AC7D14E001464D6E7DC479909136014B854F0AB1D21A0`     |
+
+## 2026-11-27 Corrections & Build Learning
+
+- **Clarification on `consec1`–`consec3` and `81D6C56A…`:** `consec1`–`consec3` (`09:26–09:27Z`) ran with `providerMode: "none"`, `provider: "SKIP"`, `install: "SKIP"` (core steps only, not `--replay` runs); `replay2` is `n=1`. At `§ Three consecutive installed runs`, `81D6C56A…` identifies the installed `Zain.exe` (paired with NSIS `609C7683…`), whereas later `31DE1055…` awaits a clean R0b re-run. Three consecutive `J01 --replay` runs on a single current R0b build remain open before promoting `Z-30` to `DONE`.
+- **Build Learning:** Distinguish installed `Zain.exe` hashes from outer NSIS installer hashes, never extrapolate `n=1` `--replay` runs into `n=3` claims, and hash every NDJSON replay fixture into docs at creation time.

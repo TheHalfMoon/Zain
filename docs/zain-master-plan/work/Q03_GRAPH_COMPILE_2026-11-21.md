@@ -26,3 +26,5 @@ TOOLCHAIN = Node v26.12.1 / pnpm 12.14.0 (Z-08 shell at D:\zain-build\tools)
 ## Next
 
 - Q-04: `pnpm dist:desktop:win:x64` unsigned NSIS
+
+- **Build Learning:** Production `tsc --noEmit` baselines must not mask broken handler renames or Effect service/error leaks; verify test targets separately and close every actionable workspace TS error to `0`.

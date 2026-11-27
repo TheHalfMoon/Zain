@@ -5,16 +5,16 @@ STATUS = **DONE_UNREVIEWED** (Zain core n=5 + diff_render n=5 + terminal_open n=
 
 ## Harness
 
-| Item              | Path / value                                                             |
-| ----------------- | ------------------------------------------------------------------------ |
-| Script            | `scripts/perf/z14-perf-baseline.ts`                                      |
-| Installed exe     | `D:\zain-build\smoke-install\Zain.exe`                                   |
-| Exe SHA-256       | `8EABE34907BFA65FAA391BB99F9C6E79807305254617BD88D07D08455C589EDD`       |
-| CSV               | `D:\zain-build\perf\z14-baseline-2026-11-21T08-28-21-750Z.csv`           |
-| Summary           | `D:\zain-build\perf\z14-summary-2026-11-21T08-28-21-750Z.csv`            |
-| Machine JSON      | `D:\zain-build\perf\z14-machine-2026-11-21T08-28-21-750Z.json`           |
-| Run log           | `D:\zain-build\perf\z14-run.log`                                         |
-| Synthetic fixture | `D:\zain-build\perf\fixtures\synth-10000` (**10 000** files; not 50 000) |
+| Item              | Path / value                                                                                                                                                                                                                            |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Script            | `scripts/perf/z14-perf-baseline.ts`                                                                                                                                                                                                     |
+| Installed exe     | `D:\zain-build\smoke-install\Zain.exe`                                                                                                                                                                                                  |
+| Exe SHA-256       | Core (`T08-28-21-750Z`): `8EABE34907BFA65FAA391BB99F9C6E79807305254617BD88D07D08455C589EDD`; subsequent `--diff-probe` / `--terminal-probe` / `--agent-probe` (`T13-29-56`, `T15-12-36`, `T15-24-55`): `D2D66AAD...` (Z-22/F1 rebuilds) |
+| CSV               | `D:\zain-build\perf\z14-baseline-2026-11-21T08-28-21-750Z.csv`                                                                                                                                                                          |
+| Summary           | `D:\zain-build\perf\z14-summary-2026-11-21T08-28-21-750Z.csv`                                                                                                                                                                           |
+| Machine JSON      | `D:\zain-build\perf\z14-machine-2026-11-21T08-28-21-750Z.json`                                                                                                                                                                          |
+| Run log           | `D:\zain-build\perf\z14-run.log`                                                                                                                                                                                                        |
+| Synthetic fixture | `D:\zain-build\perf\fixtures\synth-10000` (**10 000** files; not 50 000)                                                                                                                                                                |
 
 ```powershell
 . D:\Zain-Dev\docs\zain-master-plan\work\z08_build_shell.ps1
@@ -117,3 +117,9 @@ node --experimental-strip-types --experimental-sqlite scripts/perf/z14-perf-base
 - Grow fixture to 50k or pin a public large repo commit.
 - Optional GATE-PERF-04 expand terminal to 10 opens; optional 5 min idle settle on a quieter session.
 - Do **not** claim GATE-PERF-BASE fully met until T3 + remaining scaled gaps close.
+
+## 2026-11-27 Audit & Timing Fix Note
+
+- Disclosed the binary SHA-256 split between the core baseline (`8EABE349...` at `T08-28-21-750Z`) and the later probe runs (`D2D66AAD...` at `T13-29-56`, `T15-12-36`, `T15-24-55`).
+- Fixed `scripts/perf/z14-perf-baseline.ts` (`measureDiffRender`) so `t0 = performance.now()` starts immediately before clicking Refresh diff, with no `500 ms` `setTimeout` inside or before the timed window. Re-measurement on the R0b build remains open before promoting `Z-14` to `DONE`.
+- **Build Learning:** Always start DOM/render latency timers strictly before triggering the refresh interaction and record exact per-run binary SHA-256 hashes when installers are rebuilt mid-sweep.

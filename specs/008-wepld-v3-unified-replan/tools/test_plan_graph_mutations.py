@@ -77,7 +77,7 @@ CASES = [
     ("unknown_dependency_range", CAT, row_edit("Q-01", 2, add_dep("Z-01..Z-03"))),
     ("duplicate_task", CAT, duplicate_row("| Q-01 |")),
     ("kind_typo_and_empty_guard", REG, lambda t: reg_edit("T1", 4, "")(reg_edit("T1", 1, "nge")(t))),
-    ("R1_drop_inherited_R0", CAT, sub(r"(\| R1 \| [^|]+\| )R0 \+ ", r"\1")),
+    ("R1_drop_inherited_R0", CAT, sub(r"(\|\s*R1\s*\|[^|]+\|\s*)R0 \+ ", r"\1")),
     ("reverse_test_range", CAT, row_edit("Q-01", 5, add("FWB-99..FWB-01"))),
     ("embedded_free_text_negative", CAT, row_edit("Q-01", 5, add("e2e: negative secret leak should fail"))),
     ("stale_generated_report", REP, sub(r"^\| R0a \| (\d+) \| [^|]+\|", r"| R0a | \1 | 999–999 |")),
@@ -87,7 +87,7 @@ CASES = [
     ("negative_delete_used_row", REG, delete_row("| ZCR-T18 |")),
     # additional fail-closed regressions (revision 4)
     ("dependency_range_reversed", CAT, row_edit("Q-01", 2, add_dep("B-07..B-01"))),
-    ("release_member_removed_breaks_closure", CAT, sub(r"(\| R1 \| [^|]+\| R0 \+ tasks: [^|]*?)C-09, ", r"\1")),
+    ("release_member_removed_breaks_closure", CAT, sub(r"(\|\s*R1\s*\|[^|]+\|\s*R0 \+ tasks:\s*[^|]*?)C-09,\s*", r"\1")),
     ("suite_member_unregistered", REG, lambda t: t.replace(SUITE_ROW, SUITE_ROW[:-2] + ", CC-T99 |")),
     ("suite_cycle", REG, lambda t: t.replace(SUITE_ROW, SUITE_ROW + "\n| CC-T01 | V1-17 |")),
     ("negative_kind_uppercase", REG, reg_edit("T1", 1, "NEG")),

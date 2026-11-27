@@ -2,17 +2,17 @@
 
 This product includes software derived from the following sources. Product
 identity, packaging, and user-facing names are Zain. Upstream copyright and
-license texts are preserved verbatim under `THIRD_PARTY/`.
+license texts are preserved verbatim under `third_party/`.
 
-## Zain (pingdotgg/zain)
+## T3 Code (pingdotgg/t3code)
 
-- Upstream: https://github.com/pingdotgg/zain
+- Upstream: https://github.com/pingdotgg/t3code
 - Admitted pin: tag v0.1.7 / commit 322f6544dfad0a3c8a0c8cbecf2c7f7874b14268
 - Tree: c18fd951fa853b3b317dea886dddf3fd48a915a5
-- License: MIT — see `THIRD_PARTY/zain/LICENSE`
+- License: MIT — see `third_party/t3code/LICENSE`
 - Copyright: Copyright (c) 2026 T3 Tools Inc.
 
 Zain applies a mechanical product-identity rename (DEC-17) after import.
 Donor brand, package scope, CLI, env prefix, protocol, MCP, and path identifiers
-are replaced in product code. This NOTICE and `THIRD_PARTY/zain/*` retain
+are replaced in product code. This NOTICE and `third_party/t3code/*` retain
 upstream provenance and must not be rewritten to erase authorship.

@@ -42,3 +42,5 @@ FWB_RESULTS={"launch":"PASS","terminal":"PASS","worktree":"PASS","diff":"PASS","
 ```
 
 Evidence dir: `D:\zain-build\fwb01-artifacts-provider2\`
+
+- **Build Learning:** Smoke harnesses must exercise Zain's own worktree creation path cleanly without forcing telemetry/update overrides, unwrap `Option` values explicitly before Electron protocol CSP setup, and capture cold-cache timing/disk/RAM metrics at run time.

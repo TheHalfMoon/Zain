@@ -505,19 +505,16 @@ async function selectUncommittedDiffScope(page: Page) {
   await NodeTimersPromises.setTimeout(600);
 }
 
-async function refreshDiffPanel(page: Page) {
-  const refresh = page.getByRole("button", { name: /^Refresh diff$/i });
-  if (await refresh.isVisible().catch(() => false)) {
-    await refresh.click().catch(() => {});
-    await NodeTimersPromises.setTimeout(500);
-  }
-}
-
 async function measureDiffRender(page: Page, dirtyName: string): Promise<number> {
   await openDiffPanel(page);
   await selectUncommittedDiffScope(page);
-  await refreshDiffPanel(page);
+  const refresh = page.getByRole("button", { name: /^Refresh diff$/i });
+  const canRefresh = await refresh.isVisible().catch(() => false);
+  // Start the timer immediately before the refresh click with no artificial sleep inside the timed window.
   const t0 = performance.now();
+  if (canRefresh) {
+    await refresh.click().catch(() => {});
+  }
   // Prefer the file-row hit; basename alone can match unrelated chrome text.
   const hit = page
     .getByText(dirtyName, { exact: false })

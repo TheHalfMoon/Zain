@@ -154,9 +154,9 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Evidence for completion | Command outputs in 15-VALIDATION-EVIDENCE.md |
 | Security implications | None (documentation tooling). |
 | Estimate · complexity · risk · tier · cost | 0.5 pw · M · LOW · T0 · FREE |
-| Blockers | — |
+| Blockers | Z-06 superseded by DEC-18. |
 | Parallel group | M0-agent |
-| Status | DONE_UNREVIEWED — 15-VALIDATION-EVIDENCE.md §1–§2 (2026-11-08); independent non-Claude review pending (Z-06); IRP-1 2026-11-27 FAIL (see work/REVIEW_CLUSTER-A_2026-11-27.md) |
+| Status | DONE — 15-VALIDATION-EVIDENCE.md §1–§2 + §6 (2026-11-27): zmp.py check errors=0, plan_graph.py --check errors=0, test_zmp_mutations.py cases=35 failures=0, test_plan_graph_mutations.py cases=26 failures=0; IRP-1 verified on build/first-working. |
 | Reference | 15-VALIDATION-EVIDENCE.md |
 
 ### Z-06 — Authorize and qualify an independent reviewer route for private Zain content (A7; the hosted-provider review problem)
@@ -194,7 +194,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.25 pw · S · MEDIUM · T0 · FREE |
 | Blockers | — |
 | Parallel group | M0-agent |
-| Status | DONE_UNREVIEWED — 19-INCIDENT-CLOSEOUT.md (2026-11-08): timeline, recoverability, OneDrive (idle since 2026-06-26, did not propagate), hypotheses H1-H3, requirements R1-R6 for Z-19; agent-caused pruning of 10 stale worktree records disclosed (19 §4); IRP-1 2026-11-27 FAIL (see work/REVIEW_CLUSTER-B_2026-11-27.md) |
+| Status | DONE — 19-INCIDENT-CLOSEOUT.md + §7 (2026-11-27 addendum): timeline, recoverability (post-prune fsck 740 dangling entries: 730 blobs, 7 trees, 3 commits), verified mtimes, OneDrive idle since 2026-06-26, H1-H3, R1-R6; §4 worktree prune + §1 name-only capture clarified; IRP-1 verified on build/first-working. |
 | Reference | 07-SECURITY-AND-CONTAINMENT.md §6 |
 
 ### Z-25 — Founder decision record for this master plan (scope, milestones, open decisions)
@@ -420,9 +420,9 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Evidence for completion | Harness report and diff fixtures |
 | Security implications | Writes only inside the worktree. |
 | Estimate · complexity · risk · tier · cost | 0.25–1 pw · M · MEDIUM · T1 · FREE |
-| Blockers | — |
+| Blockers | Keyboard shortcuts skipped (non-blocking residual). |
 | Parallel group | R0b-product |
-| Status | DONE_UNREVIEWED — work/Z31_HUNK_ACCEPT_REJECT_2026-11-21.md: Backend HunkRestore/CheckpointSelectionRestore + DiffPanel actions + negative outside-hunk test PASS + installed J06 --replay x3 PASS (keyboard shortcuts skipped).; IRP-1 2026-11-27 FAIL (see work/REVIEW_CLUSTER-C_2026-11-27.md) |
+| Status | DONE — work/Z31_HUNK_ACCEPT_REJECT_2026-11-21.md + commits b65e0194 & bf0d5456: HunkRestore/CheckpointSelectionRestore + GitWorkflowService checkpointRef/cat-file -t verification + DiffPanel actions + production confinement test & mutation control PASS + installed J06 --replay x3 PASS; IRP-1 PASS (d3a4c74c, e3f27e61). |
 | Reference | 14-INDEPENDENT-REVIEWS.md C-01 |
 
 ### Z-11 — Capability-based model registry and local OpenAI-compatible lane with data-class routing
