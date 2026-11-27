@@ -479,19 +479,58 @@ export const make = Effect.gen(function* () {
     rejectCheckpointSelection: Effect.fn("GitWorkflowService.rejectCheckpointSelection")(
       function* (input) {
         yield* ensureGitCommand("GitWorkflowService.rejectCheckpointSelection", input.cwd);
-        const shown = yield* git.execute({
-          operation: "GitWorkflowService.rejectCheckpointSelection.gitShow",
+        const verifiedRef = yield* git.execute({
+          operation: "GitWorkflowService.rejectCheckpointSelection.verifyRef",
           cwd: input.cwd,
-          args: ["show", `${input.checkpointRef}:${input.relativePath}`],
+          args: ["rev-parse", "--verify", "--quiet", `${input.checkpointRef}^{commit}`],
           allowNonZeroExit: true,
         });
-        const checkpointContent = shown.exitCode === 0 ? shown.stdout : null;
+        if (verifiedRef.exitCode !== 0) {
+          return yield* new GitCommandError({
+            operation: "GitWorkflowService.rejectCheckpointSelection.verifyRef",
+            command: "git rev-parse --verify --quiet",
+            cwd: input.cwd,
+            exitCode: verifiedRef.exitCode,
+            detail: `Checkpoint ref does not resolve: ${input.checkpointRef}`,
+          });
+        }
+
+        const targetObject = `${input.checkpointRef}:${input.relativePath}`;
+        const catFile = yield* git.execute({
+          operation: "GitWorkflowService.rejectCheckpointSelection.catFile",
+          cwd: input.cwd,
+          args: ["cat-file", "-e", targetObject],
+          allowNonZeroExit: true,
+        });
+        let checkpointContent: string | null = null;
+        if (catFile.exitCode === 0) {
+          const shown = yield* git.execute({
+            operation: "GitWorkflowService.rejectCheckpointSelection.gitShow",
+            cwd: input.cwd,
+            args: ["show", targetObject],
+            allowNonZeroExit: true,
+          });
+          if (shown.exitCode !== 0) {
+            return yield* new GitCommandError({
+              operation: "GitWorkflowService.rejectCheckpointSelection.gitShow",
+              command: "git show",
+              cwd: input.cwd,
+              exitCode: shown.exitCode,
+              detail: `Failed to read checkpoint blob: ${targetObject}`,
+            });
+          }
+          checkpointContent = shown.stdout;
+        }
+
         return yield* CheckpointSelectionRestore.rejectCheckpointSelection({
           cwd: input.cwd,
           relativePath: input.relativePath,
           checkpointContent,
           selection: input.selection,
-        });
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
       },
     ),
     createWorktree: Effect.fn("GitWorkflowService.createWorktree")(function (input, options) {

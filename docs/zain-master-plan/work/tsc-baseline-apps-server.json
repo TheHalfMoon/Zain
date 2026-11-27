@@ -1,6 +1,6 @@
 {
   "scripts/z11-capability-report.ts": 1,
-  "src/git/GitWorkflowService.ts": 9,
+  "src/git/GitWorkflowService.ts": 6,
   "src/mcp/toolkits/attachment/handlers.ts": 5,
   "src/mcp/toolkits/environment/handlers.ts": 2,
   "src/mcp/toolkits/previewControls/handlers.ts": 6,

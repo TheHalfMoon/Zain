@@ -70,3 +70,15 @@ vp test run src/components/diffs/checkpointSelectionActions.logic.test.ts
 - J06 Electron journey is **full** with `--replay` (`J06_PASSED` at `D:\zain-build\journey-j06\replay1`): Multi-file writes scenario seeds disk edits + turn checkpoint; Diff Latest turn exposes `CheckpointDiffFileActions`; UI Reject file (`b.txt`) + hunk (`a.txt`) **PASS**. Node-only path without `--replay` remains `J06_PARTIAL_RESTORE_PASSED`.
 - No DiffPanel keyboard shortcuts (no prior shortcut pattern in the panel).
 - Accept is session-local leave-bytes UI only (not persisted like PR files-viewed).
+
+## 2026-11-27 F1 fix (`Z-31` IRP-1 `[MUST-FIX]` resolutions)
+
+1. **`GitWorkflowService.ts` (`rejectCheckpointSelection`) Effect types & `tsc` ratchet (`TS2719` / `TS377003` / `TS377004`):**
+   - `CheckpointSelectionRestore.ts` (`statFileExists`, `readCurrentText`, `writeText`, `deleteFile`) now maps both `fileSystem.exists(...)` `PlatformError` paths (`command: "stat worktree file"`) via shared `mapVcsFileError` into `VcsProcessExitError`.
+   - `GitWorkflowService.ts` provides `FileSystem.FileSystem` and `Path.Path` cleanly (`Effect.provideService`) so the return type satisfies `GitWorkflowServiceShape["rejectCheckpointSelection"]` (`R = never`).
+2. **Invalid / missing `checkpointRef` silent deletion hazard:**
+   - `GitWorkflowService.rejectCheckpointSelection` now verifies `git rev-parse --verify --quiet "${input.checkpointRef}^{commit}"` first (`allowNonZeroExit: true`, failing closed with `GitCommandError` if unresolved — no file is written or deleted), then checks `git cat-file -e "${ref}:${relativePath}"` (only mapping an absent tree entry on a verified commit to `checkpointContent = null`), and fails closed on `git show` errors.
+   - Verified in `apps/server/src/git/GitWorkflowService.test.ts` (`refs/zain/does-not-exist` fails and leaves `tracked.txt` untouched; post-turn `post-turn-added.txt` against `HEAD` deletes as expected).
+3. **Production confinement guard mutation-control proof:**
+   - Added `apps/server/src/checkpointing/CheckpointSelectionRestore.confinement.test.ts` mocking `./HunkRestore.ts` (`rejectHunkInContent`) to corrupt a line outside hunk `0`: passes (`1/1`) with guard enabled (`a.txt` remains byte-identical `FILE_A_AFTER`); failed (`1/1` `Exit.isFailure` assertion failure at `L77`) when `assertChangeConfinedToHunk` (`CheckpointSelectionRestore.ts:205-206`) was temporarily commented out, then restored and re-verified green.
+   - `Z-31` stays `DONE_UNREVIEWED` until an NSIS rebuild + installed `J06 --replay` re-run is unblocked (`D:` capacity).

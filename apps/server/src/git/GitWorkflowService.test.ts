@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
@@ -98,5 +99,51 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       });
       assert.strictEqual(yield* fileSystem.readFileString(restored.restoredPath), "user work\n");
     }).pipe(Effect.scoped, Effect.provide(workflowTestLayer("zain-workflow-quarantine-"))),
+  );
+
+  it.effect(
+    "refuses rejectCheckpointSelection when checkpointRef does not resolve and keeps tracked file intact",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workflow = yield* GitWorkflowService.GitWorkflowService;
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "zain-workflow-reject-ref-",
+        });
+        const trackedPath = path.join(cwd, "tracked.txt");
+        yield* git.execute({ operation: "test.init", cwd, args: ["init", "-b", "main"] });
+        yield* fileSystem.writeFileString(trackedPath, "keep me\n");
+        for (const args of [
+          ["add", "tracked.txt"],
+          ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init"],
+        ]) {
+          yield* git.execute({ operation: "test.setupRepo", cwd, args });
+        }
+
+        const exit = yield* workflow
+          .rejectCheckpointSelection({
+            cwd,
+            relativePath: "tracked.txt",
+            checkpointRef: CheckpointRef.make("refs/zain/does-not-exist"),
+            selection: { kind: "file" },
+          })
+          .pipe(Effect.exit);
+
+        assert.isTrue(Exit.isFailure(exit));
+        assert.strictEqual(yield* fileSystem.readFileString(trackedPath), "keep me\n");
+
+        const untrackedPath = path.join(cwd, "post-turn-added.txt");
+        yield* fileSystem.writeFileString(untrackedPath, "added after checkpoint\n");
+        const removed = yield* workflow.rejectCheckpointSelection({
+          cwd,
+          relativePath: "post-turn-added.txt",
+          checkpointRef: CheckpointRef.make("HEAD"),
+          selection: { kind: "file" },
+        });
+        assert.strictEqual(removed.action, "deleted");
+        assert.isFalse(yield* fileSystem.exists(untrackedPath));
+      }).pipe(Effect.scoped, Effect.provide(workflowTestLayer("zain-workflow-reject-ref-"))),
   );
 });

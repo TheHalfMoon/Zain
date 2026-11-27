@@ -50,6 +50,26 @@ const fail = (cwd: string, detail: string) =>
     detail,
   });
 
+const mapVcsFileError = (cwd: string, command: string) =>
+  Effect.mapError(
+    (cause: { readonly message: string }) =>
+      new VcsProcessExitError({
+        operation: OPERATION,
+        command,
+        cwd,
+        exitCode: 1,
+        detail: cause.message,
+      }),
+  );
+
+const statFileExists = Effect.fn("CheckpointSelectionRestore.statFileExists")(function* (
+  cwd: string,
+  absolutePath: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* fileSystem.exists(absolutePath).pipe(mapVcsFileError(cwd, "stat worktree file"));
+});
+
 const resolveWorktreePath = Effect.fn("CheckpointSelectionRestore.resolveWorktreePath")(function* (
   cwd: string,
   relativePath: string,
@@ -69,22 +89,14 @@ const resolveWorktreePath = Effect.fn("CheckpointSelectionRestore.resolveWorktre
 });
 
 const readCurrentText = Effect.fn("CheckpointSelectionRestore.readCurrentText")(function* (
+  cwd: string,
   absolutePath: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
-  if (!(yield* fileSystem.exists(absolutePath))) return null;
-  return yield* fileSystem.readFileString(absolutePath).pipe(
-    Effect.mapError(
-      (cause) =>
-        new VcsProcessExitError({
-          operation: OPERATION,
-          command: "read worktree file",
-          cwd: absolutePath,
-          exitCode: 1,
-          detail: cause.message,
-        }),
-    ),
-  );
+  if (!(yield* statFileExists(cwd, absolutePath))) return null;
+  return yield* fileSystem
+    .readFileString(absolutePath)
+    .pipe(mapVcsFileError(cwd, "read worktree file"));
 });
 
 const writeText = Effect.fn("CheckpointSelectionRestore.writeText")(function* (
@@ -94,30 +106,12 @@ const writeText = Effect.fn("CheckpointSelectionRestore.writeText")(function* (
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  yield* fileSystem.makeDirectory(path.dirname(absolutePath), { recursive: true }).pipe(
-    Effect.mapError(
-      (cause) =>
-        new VcsProcessExitError({
-          operation: OPERATION,
-          command: "mkdir for restore",
-          cwd,
-          exitCode: 1,
-          detail: cause.message,
-        }),
-    ),
-  );
-  yield* fileSystem.writeFileString(absolutePath, content).pipe(
-    Effect.mapError(
-      (cause) =>
-        new VcsProcessExitError({
-          operation: OPERATION,
-          command: "write restored file",
-          cwd,
-          exitCode: 1,
-          detail: cause.message,
-        }),
-    ),
-  );
+  yield* fileSystem
+    .makeDirectory(path.dirname(absolutePath), { recursive: true })
+    .pipe(mapVcsFileError(cwd, "mkdir for restore"));
+  yield* fileSystem
+    .writeFileString(absolutePath, content)
+    .pipe(mapVcsFileError(cwd, "write restored file"));
 });
 
 const deleteFile = Effect.fn("CheckpointSelectionRestore.deleteFile")(function* (
@@ -125,19 +119,8 @@ const deleteFile = Effect.fn("CheckpointSelectionRestore.deleteFile")(function* 
   absolutePath: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
-  if (!(yield* fileSystem.exists(absolutePath))) return;
-  yield* fileSystem.remove(absolutePath).pipe(
-    Effect.mapError(
-      (cause) =>
-        new VcsProcessExitError({
-          operation: OPERATION,
-          command: "delete restored file",
-          cwd,
-          exitCode: 1,
-          detail: cause.message,
-        }),
-    ),
-  );
+  if (!(yield* statFileExists(cwd, absolutePath))) return;
+  yield* fileSystem.remove(absolutePath).pipe(mapVcsFileError(cwd, "delete restored file"));
 });
 
 type HunkLookupResult =
@@ -184,7 +167,7 @@ export const rejectCheckpointSelection = Effect.fn("CheckpointSelectionRestore.r
   input: RejectSelectionInput,
 ) {
   const absolutePath = yield* resolveWorktreePath(input.cwd, input.relativePath);
-  const currentContent = yield* readCurrentText(absolutePath);
+  const currentContent = yield* readCurrentText(input.cwd, absolutePath);
 
   if (input.selection.kind === "file") {
     const plan = rejectFileContent(input.checkpointContent);
