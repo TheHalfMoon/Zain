@@ -161,6 +161,10 @@ export default defineConfig({
       "infra/task-cache/vendor/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
+      // zmp.py check / plan_graph.py check E-GEN-DRIFT against exact generated blocks.
+      "docs/zain-master-plan/10-ROADMAP-AND-CRITICAL-PATH.md",
+      "docs/zain-master-plan/11-TASK-CONTRACTS.md",
+      "specs/008-wepld-v3-unified-replan/GENERATED_PLAN_REPORT.md",
       ".alchemy",
       "dist",
       "dist-electron",
