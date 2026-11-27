@@ -1,10 +1,12 @@
 ﻿# 17 — Master Plan Status (canonical)
 
 ```text
-UPDATED  = 2026-11-08
+UPDATED  = 2026-11-08 (history; live state in §4 and work/EGM_IMPLEMENTATION_REVIEW_2026-11-27.md)
 VERDICT  = CONDITIONALLY READY (00 §8)
 RULE     = every line below cites evidence; no percentages
 ```
+
+> **Note:** §§1–3 reflect 2026-11-08; current state is in §4 and `work/EGM_IMPLEMENTATION_REVIEW_2026-11-27.md`.
 
 ## 1. Planning tracks
 
@@ -42,6 +44,8 @@ RULE     = every line below cites evidence; no percentages
 | Isolated account, provider route                                           | Z-09 **BLOCKED_PENDING_FOUNDER_ADMIN** (runbook in work/Z09_ISOLATED_ACCOUNT_2026-11-21.md); Z-10 | Founder         |
 
 ## 4. Session handoff log
+
+**2026-11-27, Option A (`ADR-Z01`) spike gating & EGM closeout fixes (`81564729`).** Per Planner Option A decision following `work/EGM_IMPLEMENTATION_REVIEW_2026-11-27.md`: gated `codexCoreMediation.ts` off by default (`ZAIN_CORE_MEDIATION_SPIKE=1` or `ZAIN_REQUIRE_CORE_MEDIATION=1` opt-in), removed `writeTextFile` from `AntigravityAdapterV2.ts` `clientFileSystem` (matching `AntigravityAcpSupport.ts:132`), passed IRP-1 Cycle 2 (`work/REVIEW_SPIKE-HOOK-GATING_2026-11-27.md`, `AntigravityAdapterV2.test.ts:339` & `334-377` green, `CodexAdapterV2.test.ts` `141/141`, `coreBridge` `30/30`, `COREBRIDGE_ERRORS=0`, `tsc-ratchet` `60` baseline), and pushed `81564729`. Reverted `C-01` to `IN_PROGRESS` in `registry/zain-task-backlog.csv` and recorded EGM / `C-00` / `F-10` / `C-02` / `C-06` addenda.
 
 **2026-11-27, CoreBridge fixes & Google EGM review (`work/EGM_IMPLEMENTATION_REVIEW_2026-11-27.md`).** Fixed `Effect.catchAll` regressions and `CoreBridgeSession`/`EffectSpikeClient` exit-await bugs (`d2dc4f02`), added `scripts/tsc-ratchet.mjs` (`686b8c0d`, `apps/server` `tsc` errors reduced `122 -> 60`), passed IRP-1 Cycle 3 (`work/REVIEW_COREBRIDGE-REGRESSION_2026-11-27.md`, `917a54d9`), and executed the 4-persona Google EGM + synthesizer audit (`work/EGM_IMPLEMENTATION_REVIEW_2026-11-27.md`). EGM surfaced 3 Critical Core mediation defects (`CRITICAL-1` dual-process/`DataRootLock` collision, `CRITICAL-2` post-hoc/bypassed Codex hooks + stubbed `main.rs` effect handlers, `CRITICAL-3` 2nd-edit ACP `writeTextFile` collision + 100% packaged Desktop soft-skip), triggering Planner review before Phase E `DONE_UNREVIEWED` promotions. Current anchor docs: `work/BASELINE_2026-11-27.md`, `work/EGM_IMPLEMENTATION_REVIEW_2026-11-27.md` (superseding `work/SESSION_HANDOFF_2026-11-21.md`).
 

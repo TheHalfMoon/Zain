@@ -164,3 +164,8 @@ See [`C00_FG02B_WEBAUTHN_2026-11-22.md`](./C00_FG02B_WEBAUTHN_2026-11-22.md).
 - No C-25 / H-08 / C-13 / Y-10 product code.
 - Conditional feasibility ≠ full security acceptance.
 - A1 WebAuthn product readiness **not** claimed.
+
+## 2026-11-27 addendum
+
+- See [`C00_CLOSEOUT_2026-11-22.md`](./C00_CLOSEOUT_2026-11-22.md) (`2026-11-27 addendum`) for the canonical `23 §2 FG-01..05` spec-ID crosswalk and all 4 binding weaker claims (`C-13` A2, `Y-01` browser disabled through R1 / `Y-10`, `C-25` nested/quiescence deferral, `H-08`/`C-08` `'not confined'` write labels until `FSG-01..09`).
+- Note on `L152` above: `F-16` was returned to `IN_PROGRESS` in `DEC-18`, `C-01`'s prerequisite was updated to `Q-05`, and `C-01` returned to `IN_PROGRESS` after Option A (`81564729`). Also `Fg01d.cs` ran `ping & ping` without `CREATE_BREAKAWAY_FROM_JOB`, `Fg03b.cs:94` checked terminal `FILE_OPEN_REPARSE_POINT` only, and `Fg03`/`Fg03b` omitted path-separator boundaries — all captured as downstream guardrails for `C-25` and `H-08`.

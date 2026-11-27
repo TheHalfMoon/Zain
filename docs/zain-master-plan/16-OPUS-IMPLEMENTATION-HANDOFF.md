@@ -1,3 +1,5 @@
+> **SUPERSEDED (2026-11-27) by DEC-18 and `work/BASELINE_2026-11-27.md`; kept for history.**
+
 # 16 — Implementation Handoff
 
 ```text
@@ -32,19 +34,19 @@ the user-provided Claude Agent SDK (never bundled). KEEP: Zain Rust core crates.
 
 ## 4. Completed work and remaining blockers
 
-| Done | Evidence |
-|---|---|
-| V3 A-01: main CI re-run green | gh run 36589753362 success |
-| Z-05: registries, validator, mutation suite | 15-VALIDATION-EVIDENCE.md (DONE_UNREVIEWED) |
-| Audit, research, plan documents 00–17, four EGM review passes with dispositions | this directory; 14 |
+| Done                                                                            | Evidence                                    |
+| ------------------------------------------------------------------------------- | ------------------------------------------- |
+| V3 A-01: main CI re-run green                                                   | gh run 36589753362 success                  |
+| Z-05: registries, validator, mutation suite                                     | 15-VALIDATION-EVIDENCE.md (DONE_UNREVIEWED) |
+| Audit, research, plan documents 00–17, four EGM review passes with dispositions | this directory; 14                          |
 
-| Blocker | Unblocked by |
-|---|---|
-| Repository public | Founder: Z-01 (DEC-02) |
-| No authorized independent reviewer | Founder: Z-06 (DEC-01) |
-| Disk capacity | Founder: Z-07 (DEC-12) |
-| Isolated account, provider route | Founder: Z-09, Z-10 |
-| Founder decisions DEC-01..DEC-15 (six before Q-00) | Founder: Z-25 |
+| Blocker                                            | Unblocked by           |
+| -------------------------------------------------- | ---------------------- |
+| Repository public                                  | Founder: Z-01 (DEC-02) |
+| No authorized independent reviewer                 | Founder: Z-06 (DEC-01) |
+| Disk capacity                                      | Founder: Z-07 (DEC-12) |
+| Isolated account, provider route                   | Founder: Z-09, Z-10    |
+| Founder decisions DEC-01..DEC-15 (six before Q-00) | Founder: Z-25          |
 
 ## 5. Working process for every task
 
