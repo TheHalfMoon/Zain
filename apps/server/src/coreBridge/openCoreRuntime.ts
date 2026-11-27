@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- process boundary uses node child_process until ProcessHost (C-25).
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -34,12 +35,15 @@ export type CoreRuntime = {
  */
 export const openCoreRuntime = async (options: OpenCoreRuntimeOptions): Promise<CoreRuntime> => {
   NodeFS.mkdirSync(options.dataRoot, { recursive: true });
-  const session = new CoreBridgeSession({
+  const pathFields = {
     env: options.env,
     platform: options.platform,
-    resourcesPath: options.resourcesPath,
+    ...(options.resourcesPath !== undefined ? { resourcesPath: options.resourcesPath } : {}),
+  };
+  const session = new CoreBridgeSession({
+    ...pathFields,
     dataRoot: options.dataRoot,
-    timeoutMs: options.timeoutMs,
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   });
 
   const requireMediation = options.env.ZAIN_REQUIRE_CORE_MEDIATION === "1";
@@ -59,9 +63,7 @@ export const openCoreRuntime = async (options: OpenCoreRuntimeOptions): Promise<
   let effectClient: EffectSpikeClient | null = null;
   try {
     effectClient = await openCoreMediationClient({
-      env: options.env,
-      platform: options.platform,
-      resourcesPath: options.resourcesPath,
+      ...pathFields,
       receiptsRoot,
     });
   } catch (error) {

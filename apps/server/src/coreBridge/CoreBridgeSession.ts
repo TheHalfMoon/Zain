@@ -1,9 +1,14 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - process boundary uses node child_process until ProcessHost (C-25).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
 import { CoreBridgeError, type CoreBridgeFailureReason } from "./CoreBridge.ts";
 import { encodeFrame, tryDecodeFrames, FrameCodecError } from "./frameCodec.ts";
-import { resolveZainCorePath, type ResolveZainCorePathInput } from "./resolveZainCorePath.ts";
+import {
+  resolveZainCorePath,
+  ZainCorePathError,
+  type ResolveZainCorePathInput,
+} from "./resolveZainCorePath.ts";
 
 export type CoreBridgeSessionOptions = ResolveZainCorePathInput & {
   readonly dataRoot: string;
@@ -36,7 +41,9 @@ export class CoreBridgeSession {
   #options: CoreBridgeSessionOptions;
   #state: CoreBridgeSessionState = "stopped";
   #child: NodeChildProcess.ChildProcess | null = null;
-  #stdout = Buffer.alloc(0);
+  #childExitPromise: Promise<void> | null = null;
+  #stopPromise: Promise<void> | null = null;
+  #stdout: Buffer = Buffer.alloc(0);
   #nextRequestId = 1;
   #launchId = 1;
   #pending = new Map<number, PendingRequest>();
@@ -57,6 +64,9 @@ export class CoreBridgeSession {
   }
 
   async start(): Promise<void> {
+    while (this.#stopPromise !== null) {
+      await this.#stopPromise;
+    }
     if (this.#state === "running" || this.#state === "starting") {
       return;
     }
@@ -66,30 +76,73 @@ export class CoreBridgeSession {
       await this.health();
       this.#state = "running";
     } catch (error) {
-      this.#state = "stopped";
       await this.stop();
       throw error;
     }
   }
 
-  async stop(): Promise<void> {
-    this.#rejectAllPending("ipc_disconnected", "CoreBridgeSession stopped");
-    const child = this.#child;
-    this.#child = null;
-    this.#stdout = Buffer.alloc(0);
-    this.#state = "stopped";
-    if (!child) {
-      return;
+  stop(): Promise<void> {
+    if (this.#stopPromise !== null) {
+      return this.#stopPromise;
     }
-    try {
-      child.stdin?.end();
-    } catch {
-      // ignore
+    let settledSynchronously = false;
+    const promise = (async () => {
+      try {
+        this.#rejectAllPending("ipc_disconnected", "CoreBridgeSession stopped");
+        const child = this.#child;
+        const exitPromise = this.#childExitPromise;
+        if (child !== null) {
+          try {
+            child.stdin?.end();
+          } catch {
+            // ignore
+          }
+          if (exitPromise !== null) {
+            const alreadyExited = child.exitCode !== null || child.signalCode !== null;
+            if (alreadyExited) {
+              await this.#awaitChildExit(exitPromise, 1_000);
+            } else {
+              const exitedGracefully = await this.#awaitChildExit(exitPromise, 3_000);
+              if (!exitedGracefully) {
+                try {
+                  child.kill("SIGKILL");
+                } catch {
+                  // ignore
+                }
+                await this.#awaitChildExit(exitPromise, 1_000);
+              }
+            }
+          }
+        }
+      } finally {
+        this.#child = null;
+        this.#childExitPromise = null;
+        this.#stdout = Buffer.alloc(0);
+        this.#state = "stopped";
+        this.#stopPromise = null;
+        settledSynchronously = true;
+      }
+    })();
+    if (!settledSynchronously) {
+      this.#stopPromise = promise;
     }
+    return promise;
+  }
+
+  async #awaitChildExit(exitPromise: Promise<void>, timeoutMs: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      child.kill();
-    } catch {
-      // ignore
+      return await Promise.race([
+        exitPromise.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), timeoutMs);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
     }
   }
 
@@ -130,9 +183,13 @@ export class CoreBridgeSession {
     if (coreVersion === null || buildId === null) {
       throw new CoreBridgeError("malformed_response", "Version response missing identity fields");
     }
-    const fencingEpoch =
-      typeof frame.payload.fencing_epoch === "number" ? frame.payload.fencing_epoch : undefined;
-    return { coreVersion, buildId, fencingEpoch };
+    return {
+      coreVersion,
+      buildId,
+      ...(typeof frame.payload.fencing_epoch === "number"
+        ? { fencingEpoch: frame.payload.fencing_epoch }
+        : {}),
+    };
   }
 
   async #spawnChild(): Promise<void> {
@@ -140,14 +197,12 @@ export class CoreBridgeSession {
     try {
       corePath = resolveZainCorePath(this.#options);
     } catch (error) {
-      if (error && typeof error === "object" && "reason" in error) {
-        const reason = (error as { reason: string }).reason;
-        if (reason === "missing") {
-          throw new CoreBridgeError("core_missing", String((error as Error).message), error);
-        }
-        if (reason === "not_file") {
-          throw new CoreBridgeError("core_not_file", String((error as Error).message), error);
-        }
+      if (error instanceof ZainCorePathError) {
+        throw new CoreBridgeError(
+          error.reason === "not_file" ? "core_not_file" : "core_missing",
+          error.message,
+          error,
+        );
       }
       throw new CoreBridgeError("core_missing", "failed to resolve zain-core path", error);
     }
@@ -181,10 +236,41 @@ export class CoreBridgeSession {
       throw new CoreBridgeError("spawn_failed", `failed to spawn zain-core at ${corePath}`, error);
     }
 
+    child.stdin?.on("error", () => {
+      // Ignore EPIPE when child exits while stdin write/end is in flight; child exit/error handlers report failure.
+    });
+
     this.#generation += 1;
     const generation = this.#generation;
     this.#child = child;
     this.#stdout = Buffer.alloc(0);
+
+    let settledExit = false;
+    let exitFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    let resolveExit!: () => void;
+    const exitPromise = new Promise<void>((resolve) => {
+      resolveExit = () => {
+        if (!settledExit) {
+          settledExit = true;
+          if (exitFallbackTimer !== undefined) {
+            clearTimeout(exitFallbackTimer);
+            exitFallbackTimer = undefined;
+          }
+          resolve();
+        }
+      };
+    });
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolveExit();
+    } else {
+      child.once("close", resolveExit);
+      child.once("exit", () => {
+        exitFallbackTimer = setTimeout(resolveExit, 20);
+        exitFallbackTimer.unref();
+      });
+      child.once("error", resolveExit);
+    }
+    this.#childExitPromise = exitPromise;
 
     child.on("error", (error) => {
       if (generation !== this.#generation || this.#child !== child) {
@@ -192,7 +278,9 @@ export class CoreBridgeSession {
       }
       this.#rejectAllPending("spawn_failed", `zain-core process error: ${error.message}`, error);
       this.#child = null;
-      this.#state = "stopped";
+      if (this.#stopPromise === null) {
+        this.#state = "stopped";
+      }
     });
     child.on("exit", (code, signal) => {
       if (generation !== this.#generation || this.#child !== child) {
@@ -203,7 +291,7 @@ export class CoreBridgeSession {
         `zain-core exited (code=${code}, signal=${signal})`,
       );
       this.#child = null;
-      if (this.#state === "running" || this.#state === "starting") {
+      if (this.#stopPromise === null && (this.#state === "running" || this.#state === "starting")) {
         this.#state = "stopped";
       }
     });

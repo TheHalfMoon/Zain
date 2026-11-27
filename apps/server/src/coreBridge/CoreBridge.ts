@@ -1,8 +1,13 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - process boundary uses node child_process until ProcessHost (C-25).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
 import { encodeFrame, tryDecodeFrames, FrameCodecError } from "./frameCodec.ts";
-import { resolveZainCorePath, type ResolveZainCorePathInput } from "./resolveZainCorePath.ts";
+import {
+  resolveZainCorePath,
+  ZainCorePathError,
+  type ResolveZainCorePathInput,
+} from "./resolveZainCorePath.ts";
 
 export type CoreHealthStatus = "healthy" | "degraded";
 
@@ -25,13 +30,14 @@ export type CoreBridgeFailureReason =
   | "unexpected_response";
 
 export class CoreBridgeError extends Error {
-  constructor(
-    readonly reason: CoreBridgeFailureReason,
-    message: string,
-    readonly cause?: unknown,
-  ) {
+  readonly reason: CoreBridgeFailureReason;
+  override readonly cause?: unknown;
+
+  constructor(reason: CoreBridgeFailureReason, message: string, cause?: unknown) {
     super(message);
     this.name = "CoreBridgeError";
+    this.reason = reason;
+    this.cause = cause;
   }
 }
 
@@ -67,14 +73,12 @@ export const probeCoreHealth = async (
   try {
     corePath = resolveZainCorePath(options);
   } catch (error) {
-    if (error && typeof error === "object" && "reason" in error) {
-      const reason = (error as { reason: string }).reason;
-      if (reason === "missing") {
-        throw new CoreBridgeError("core_missing", String((error as Error).message), error);
-      }
-      if (reason === "not_file") {
-        throw new CoreBridgeError("core_not_file", String((error as Error).message), error);
-      }
+    if (error instanceof ZainCorePathError) {
+      throw new CoreBridgeError(
+        error.reason === "not_file" ? "core_not_file" : "core_missing",
+        error.message,
+        error,
+      );
     }
     throw new CoreBridgeError("core_missing", "failed to resolve zain-core path", error);
   }
@@ -127,9 +131,13 @@ export const probeCoreHealth = async (
     throw new CoreBridgeError("spawn_failed", `failed to spawn zain-core at ${corePath}`, error);
   }
 
+  child.stdin?.on("error", () => {
+    // Ignore EPIPE when child exits while stdin handshake write/end is in flight.
+  });
+
   return await new Promise<CoreBridgeHealthResult>((resolve, reject) => {
     let settled = false;
-    let stdout = Buffer.alloc(0);
+    let stdout: Buffer = Buffer.alloc(0);
     const fail = (reason: CoreBridgeFailureReason, message: string, cause?: unknown) => {
       if (settled) {
         return;

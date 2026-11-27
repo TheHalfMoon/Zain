@@ -64,4 +64,37 @@ describe("coreBridge/CoreBridgeSession", () => {
       NodeFS.rmSync(dataRoot, { recursive: true, force: true });
     }
   });
+
+  it("handles concurrent stop() calls and immediate start()->stop()->start() cleanly", async () => {
+    if (!NodeFS.existsSync(debugCorePath)) {
+      return;
+    }
+    const dataRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zain-core-session-race-"));
+    const session = new CoreBridgeSession({
+      env: { ZAIN_CORE_PATH: debugCorePath },
+      platform: "win32",
+      dataRoot,
+      timeoutMs: 8_000,
+    });
+    try {
+      await session.stop();
+      expect(session.state).toBe("stopped");
+      await session.start();
+      expect(session.state).toBe("running");
+      await Promise.all([session.stop(), session.stop()]);
+      expect(session.state).toBe("stopped");
+      await session.start();
+      expect(session.state).toBe("running");
+      await session.stop();
+      expect(session.state).toBe("stopped");
+      NodeFS.rmSync(dataRoot, { recursive: true, force: true });
+      await session.start();
+      expect(session.state).toBe("running");
+      await session.stop();
+      expect(session.state).toBe("stopped");
+    } finally {
+      await session.stop();
+      NodeFS.rmSync(dataRoot, { recursive: true, force: true });
+    }
+  });
 });

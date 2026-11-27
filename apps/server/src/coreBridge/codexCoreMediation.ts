@@ -20,7 +20,7 @@ export const afterCodexApprovalDecision = Effect.fn("afterCodexApprovalDecision"
       approved: input.approved,
       principal: "codex-adapter-v2",
     }).pipe(
-      Effect.catchAll((error) =>
+      Effect.catch((error) =>
         Effect.gen(function* () {
           const environment = yield* HostProcess.Environment;
           if (error instanceof CoreBridgeError && environment.ZAIN_REQUIRE_CORE_MEDIATION === "1") {

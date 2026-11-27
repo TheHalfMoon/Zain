@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- process boundary uses node child_process until ProcessHost (C-25).
 import * as NodeCrypto from "node:crypto";
 
 import { EffectSpikeClient } from "./EffectSpikeClient.ts";

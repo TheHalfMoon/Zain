@@ -27,7 +27,7 @@ export const recordCodexApprovalThroughCore = Effect.fn("recordCodexApprovalThro
     const dataRoot = env.ZAIN_CORE_DATA_ROOT?.trim() || defaultCoreDataRoot(home);
     const receiptsRoot =
       input.receiptsRoot ?? env.ZAIN_CORE_EFFECT_ROOT?.trim() ?? defaultReceiptsRoot(dataRoot);
-    const exactTarget = Array.isArray(input.command) ? input.command.join(" ") : input.command;
+    const exactTarget = typeof input.command === "string" ? input.command : input.command.join(" ");
 
     if (env.ZAIN_REQUIRE_CORE_MEDIATION === "1") {
       yield* Effect.tryPromise({
@@ -66,24 +66,26 @@ export const recordCodexApprovalThroughCore = Effect.fn("recordCodexApprovalThro
       };
     }
 
-    try {
-      const result = yield* Effect.tryPromise({
-        try: () =>
-          mediateCodexExecApproval({
-            client,
-            logicalOperationId: input.logicalOperationId,
-            exactTarget,
-            principal: input.principal ?? "codex-adapter",
-            approved: input.approved,
-          }),
-        catch: (cause) =>
-          cause instanceof CoreBridgeError
-            ? cause
-            : new CoreBridgeError("malformed_response", "Core mediation failed", cause),
-      });
-      return { mediated: true as const, grantId: result.grantId, decision: result.decision };
-    } finally {
-      client.close();
-    }
+    return yield* Effect.tryPromise({
+      try: () =>
+        mediateCodexExecApproval({
+          client,
+          logicalOperationId: input.logicalOperationId,
+          exactTarget,
+          principal: input.principal ?? "codex-adapter",
+          approved: input.approved,
+        }),
+      catch: (cause) =>
+        cause instanceof CoreBridgeError
+          ? cause
+          : new CoreBridgeError("malformed_response", "Core mediation failed", cause),
+    }).pipe(
+      Effect.map((result) => ({
+        mediated: true as const,
+        grantId: result.grantId,
+        decision: result.decision,
+      })),
+      Effect.ensuring(Effect.promise(() => client.close())),
+    );
   },
 );

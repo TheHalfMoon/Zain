@@ -41,7 +41,7 @@ describe("coreBridge/coreMediationGate", () => {
       receiptsRoot: defaultReceiptsRoot(dataRoot),
     });
     expect(client).not.toBeNull();
-    client?.close();
+    await client?.close();
     NodeFS.rmSync(dataRoot, { recursive: true, force: true });
   });
 });

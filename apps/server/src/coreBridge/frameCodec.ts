@@ -7,8 +7,15 @@ export const LENGTH_PREFIX_BYTES = 4;
 export const MAX_PAYLOAD_BYTES = 65_536;
 
 export class FrameCodecError extends Error {
+  readonly reason:
+    | "truncated_prefix"
+    | "empty_payload"
+    | "payload_too_large"
+    | "truncated_payload"
+    | "invalid_json";
+
   constructor(
-    readonly reason:
+    reason:
       | "truncated_prefix"
       | "empty_payload"
       | "payload_too_large"
@@ -18,6 +25,7 @@ export class FrameCodecError extends Error {
   ) {
     super(message);
     this.name = "FrameCodecError";
+    this.reason = reason;
   }
 }
 

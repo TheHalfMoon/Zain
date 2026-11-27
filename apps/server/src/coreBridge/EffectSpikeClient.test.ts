@@ -68,7 +68,7 @@ describe("coreBridge/EffectSpikeClient", () => {
       expect(receipts).toContain("acp.fs.write");
       expect(receipts).toContain("CONFIRMED_APPLIED");
     } finally {
-      client.close();
+      await client.close();
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
   });

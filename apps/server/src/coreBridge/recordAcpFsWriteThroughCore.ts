@@ -1,3 +1,4 @@
+// @effect-diagnostics anyUnknownInErrorContext:off -- caller-supplied performWrite effect error channel is generic.
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
@@ -6,12 +7,12 @@ import { mediateAcpFsWrite } from "./mediateEffect.ts";
 import { CoreBridgeError, probeCoreHealth } from "./CoreBridge.ts";
 import { defaultCoreDataRoot } from "./openCoreRuntime.ts";
 
-export type RecordAcpFsWriteThroughCoreInput = {
+export type RecordAcpFsWriteThroughCoreInput<E = unknown> = {
   readonly logicalOperationId: string;
   readonly exactTarget: string;
   readonly contents: string;
   readonly principal?: string;
-  readonly performWrite: () => Effect.Effect<void, unknown>;
+  readonly performWrite: () => Effect.Effect<void, E>;
   readonly receiptsRoot?: string;
 };
 
@@ -19,8 +20,8 @@ export type RecordAcpFsWriteThroughCoreInput = {
  * S3 product hook: propose→dispatch under Trusted Core, then perform the write, then report.
  * Soft-skips Core when unavailable unless `ZAIN_REQUIRE_CORE_MEDIATION=1`.
  */
-export const recordAcpFsWriteThroughCore = Effect.fn("recordAcpFsWriteThroughCore")(function* (
-  input: RecordAcpFsWriteThroughCoreInput,
+export const recordAcpFsWriteThroughCore = Effect.fn("recordAcpFsWriteThroughCore")(function* <E>(
+  input: RecordAcpFsWriteThroughCoreInput<E>,
 ) {
   const env = yield* HostProcess.Environment;
   const platform = yield* HostProcess.Platform;
@@ -58,12 +59,10 @@ export const recordAcpFsWriteThroughCore = Effect.fn("recordAcpFsWriteThroughCor
         ? cause
         : new CoreBridgeError("spawn_failed", "failed to open Core mediation client", cause),
   }).pipe(
-    Effect.catchAll((error) => {
-      if (error instanceof CoreBridgeError && env.ZAIN_REQUIRE_CORE_MEDIATION === "1") {
-        return Effect.fail(error);
-      }
-      return Effect.succeed(null);
-    }),
+    Effect.catchIf(
+      (error) => !(error instanceof CoreBridgeError && env.ZAIN_REQUIRE_CORE_MEDIATION === "1"),
+      () => Effect.succeed(null),
+    ),
   );
 
   if (client === null) {
@@ -71,24 +70,25 @@ export const recordAcpFsWriteThroughCore = Effect.fn("recordAcpFsWriteThroughCor
     return { mediated: false as const };
   }
 
-  try {
-    yield* Effect.tryPromise({
-      try: () =>
-        mediateAcpFsWrite({
-          client,
-          logicalOperationId: input.logicalOperationId,
-          exactTarget: input.exactTarget,
-          contents: input.contents,
-          principal: input.principal ?? "acp-adapter",
-          performWrite: () => Effect.runPromise(input.performWrite()),
-        }),
-      catch: (cause) =>
-        cause instanceof CoreBridgeError
-          ? cause
-          : new CoreBridgeError("malformed_response", "ACP write Core mediation failed", cause),
-    });
-    return { mediated: true as const };
-  } finally {
-    client.close();
-  }
+  const services = yield* Effect.context<never>();
+  const runChild = Effect.runPromiseWith(services);
+
+  return yield* Effect.tryPromise({
+    try: () =>
+      mediateAcpFsWrite({
+        client,
+        logicalOperationId: input.logicalOperationId,
+        exactTarget: input.exactTarget,
+        contents: input.contents,
+        principal: input.principal ?? "acp-adapter",
+        performWrite: () => runChild(input.performWrite()),
+      }),
+    catch: (cause) =>
+      cause instanceof CoreBridgeError
+        ? cause
+        : new CoreBridgeError("malformed_response", "ACP write Core mediation failed", cause),
+  }).pipe(
+    Effect.as({ mediated: true as const }),
+    Effect.ensuring(Effect.promise(() => client.close())),
+  );
 });

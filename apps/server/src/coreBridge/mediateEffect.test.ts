@@ -52,7 +52,7 @@ describe("coreBridge/mediateEffect", () => {
       expect(receipts).toContain("effect.dispatch");
       expect(receipts).toContain("CONFIRMED_APPLIED");
     } finally {
-      client.close();
+      await client.close();
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
   });
@@ -82,7 +82,7 @@ describe("coreBridge/mediateEffect", () => {
       const receipts = NodeFS.readFileSync(client.receiptsPath, "utf8");
       expect(receipts).toContain("codex.approval.exec_command");
     } finally {
-      client.close();
+      await client.close();
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
   });

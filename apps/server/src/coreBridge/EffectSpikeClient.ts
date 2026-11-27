@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - process boundary uses node child_process until ProcessHost (C-25).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -37,6 +38,8 @@ export class EffectSpikeClient {
   readonly #timeoutMs: number;
   readonly #child: NodeChildProcess.ChildProcess;
   readonly #rl: NodeReadline.Interface;
+  readonly #exitPromise: Promise<void>;
+  #closePromise: Promise<void> | undefined;
   #queue: Array<{
     resolve: (value: EffectSpikeResponse) => void;
     reject: (error: unknown) => void;
@@ -56,6 +59,34 @@ export class EffectSpikeClient {
     this.#timeoutMs = timeoutMs;
     this.#child = child;
     this.#rl = rl;
+    this.#child.stdin?.on("error", () => {
+      // Ignore EPIPE when child exits while stdin write/end is in flight; child exit/error handlers reject queue.
+    });
+    this.#exitPromise = new Promise<void>((resolve) => {
+      let settled = false;
+      let exitFallbackTimer: NodeJS.Timeout | undefined;
+      const finish = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (exitFallbackTimer !== undefined) {
+          clearTimeout(exitFallbackTimer);
+          exitFallbackTimer = undefined;
+        }
+        resolve();
+      };
+      if (child.exitCode !== null || child.signalCode !== null) {
+        finish();
+        return;
+      }
+      child.once("close", finish);
+      child.once("error", finish);
+      child.once("exit", () => {
+        exitFallbackTimer = setTimeout(finish, 20);
+        exitFallbackTimer.unref?.();
+      });
+    });
     this.#rl.on("line", (line) => {
       const pending = this.#queue.shift();
       if (pending === undefined) {
@@ -170,8 +201,13 @@ export class EffectSpikeClient {
       child,
       rl,
     );
-    await client.request({ op: "ping" });
-    return client;
+    try {
+      await client.request({ op: "ping" });
+      return client;
+    } catch (error) {
+      await client.close();
+      throw error;
+    }
   }
 
   get corePath(): string {
@@ -278,22 +314,62 @@ export class EffectSpikeClient {
     return await this.request({ op: "reconcile_after_process_loss" });
   }
 
-  close(): void {
+  async close(): Promise<void> {
+    if (this.#closePromise !== undefined) {
+      return this.#closePromise;
+    }
     this.#closed = true;
-    try {
-      this.#rl.close();
-    } catch {
-      // ignore
+    while (this.#queue.length > 0) {
+      const pending = this.#queue.shift();
+      if (pending === undefined) {
+        break;
+      }
+      clearTimeout(pending.timer);
+      pending.reject(new CoreBridgeError("ipc_disconnected", "effect-spike client closed"));
     }
-    try {
-      this.#child.stdin?.end();
-    } catch {
-      // ignore
+    this.#closePromise = (async () => {
+      try {
+        this.#rl.close();
+      } catch {
+        // ignore
+      }
+      try {
+        this.#child.stdin?.end();
+      } catch {
+        // ignore
+      }
+      const exitedGracefully = await this.#awaitExitWithTimeout(3000);
+      if (exitedGracefully) {
+        return;
+      }
+      try {
+        this.#child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      await this.#awaitExitWithTimeout(1000);
+    })();
+    return this.#closePromise;
+  }
+
+  async #awaitExitWithTimeout(timeoutMs: number): Promise<boolean> {
+    if (this.#child.exitCode !== null || this.#child.signalCode !== null) {
+      await this.#exitPromise;
+      return true;
     }
-    try {
-      this.#child.kill();
-    } catch {
-      // ignore
+    let timer: NodeJS.Timeout | undefined;
+    const exited = await Promise.race([
+      this.#exitPromise.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => {
+          resolve(false);
+        }, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer !== undefined) {
+      clearTimeout(timer);
     }
+    return exited;
   }
 }

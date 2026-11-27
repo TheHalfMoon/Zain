@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- process boundary uses node child_process until ProcessHost (C-25).
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -9,13 +10,14 @@ export type ResolveZainCorePathInput = {
 };
 
 export class ZainCorePathError extends Error {
-  constructor(
-    readonly reason: "missing" | "not_file",
-    readonly candidate: string,
-    message: string,
-  ) {
+  readonly reason: "missing" | "not_file";
+  readonly candidate: string;
+
+  constructor(reason: "missing" | "not_file", candidate: string, message: string) {
     super(message);
     this.name = "ZainCorePathError";
+    this.reason = reason;
+    this.candidate = candidate;
   }
 }
 
