@@ -3,14 +3,19 @@ import {
   DEFAULT_BROWSER_PROFILE_ID,
   INCOGNITO_BROWSER_PROFILE_ID,
   PreviewCaptureFailure,
+  makeAgentEphemeralProfileId,
 } from "@thehalfmoon/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import * as ElectronDialog from "../../electron/ElectronDialog.ts";
+import * as BrowserSession from "../../preview/BrowserSession.ts";
 import * as PreviewManager from "../../preview/Manager.ts";
-import * as BrowserImport from "../../preview/BrowserImport/BrowserImport.ts";
 import * as PreviewIpc from "./preview.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import * as DesktopClientSettings from "../../settings/DesktopClientSettings.ts";
@@ -139,38 +144,54 @@ describe("preview IPC methods", () => {
   });
 
   effectIt.effect(
-    "quarantines BrowserImport IPC when ZAIN_ENABLE_BROWSER_IMPORT is unset (Y-00)",
+    "isolates agent preview partitions away from human Preview profiles (BRW-AT-04)",
     () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const previous = process.env.ZAIN_ENABLE_BROWSER_IMPORT;
-          delete process.env.ZAIN_ENABLE_BROWSER_IMPORT;
-          try {
-            let listener: DesktopIpc.DesktopIpcHandleListener | undefined;
-            const ipc = DesktopIpc.make({
-              removeHandler: vi.fn(),
-              handle: (_channel, registered) => {
-                listener = registered;
-              },
-              removeAllListeners: vi.fn(),
-              on: vi.fn(),
-            });
-            yield* ipc.handle(PreviewIpc.listBrowserImportSources);
-            const sources = yield* Effect.promise(async () =>
-              structuredClone(await listener!({ sender: { id: 7 } }, undefined)),
-            );
-            // Must not touch BrowserImport / native secret readers when the flag is off.
-            expect(sources).toEqual([]);
-          } finally {
-            if (previous === undefined) delete process.env.ZAIN_ENABLE_BROWSER_IMPORT;
-            else process.env.ZAIN_ENABLE_BROWSER_IMPORT = previous;
-          }
-        }).pipe(
-          Effect.provideService(BrowserImport.BrowserImport, {
-            listSources: Effect.die("BrowserImport.listSources must not run when quarantined"),
-            importCookies: () =>
-              Effect.die("BrowserImport.importCookies must not run when quarantined"),
-          }),
+      Effect.gen(function* () {
+        const agentProfileId = makeAgentEphemeralProfileId("agent-run-1");
+        const resolved = PreviewIpc.resolvePartitionScope("environment::legacy", agentProfileId);
+        expect(resolved).toEqual({
+          scope: JSON.stringify(["environment::legacy", agentProfileId]),
+          persistent: false,
+          namespace: "agent",
+        });
+
+        const browserSessions = yield* BrowserSession.BrowserSession;
+        const humanPartition = yield* browserSessions.getPartition("environment::legacy", true);
+        const agentPartition = yield* browserSessions.getPartition(
+          resolved.scope,
+          resolved.persistent,
+          resolved.namespace,
+        );
+        expect(humanPartition.startsWith("persist:zain-preview-")).toBe(true);
+        expect(agentPartition.startsWith("zain-agent-")).toBe(true);
+        expect(agentPartition.startsWith("persist:")).toBe(false);
+        expect(agentPartition).not.toBe(humanPartition);
+        expect(browserSessions.isPartition(agentPartition)).toBe(true);
+
+        // M4 mutation control: routing an agent tab through the default human scope collides with human storage.
+        const mutantScope = PreviewIpc.resolvePartitionScope("environment::legacy", undefined);
+        const mutantPartition = yield* browserSessions.getPartition(
+          mutantScope.scope,
+          mutantScope.persistent,
+          mutantScope.namespace,
+        );
+        expect(mutantPartition).toBe(humanPartition);
+      }).pipe(
+        Effect.provide(
+          BrowserSession.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                Layer.succeed(ElectronDialog.ElectronDialog, {
+                  pickFolder: () => Effect.die("unused"),
+                  pickFiles: () => Effect.die("unused"),
+                  showMessageBox: () => Effect.die("unused"),
+                  showErrorBox: () => Effect.void,
+                }),
+              ),
+            ),
+          ),
         ),
       ),
   );

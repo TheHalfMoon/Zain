@@ -11,10 +11,7 @@ import {
   DesktopPreviewSetAudioMutedInputSchema,
   DesktopPreviewSetColorSchemeInputSchema,
   DesktopPreviewSetZoomFactorInputSchema,
-  BrowserImportResult,
-  BrowserImportSource,
   DesktopPreviewClearDataInputSchema,
-  DesktopPreviewImportCookiesInputSchema,
   DesktopPreviewCreateTabInputSchema,
   DesktopPreviewTabInputSchema,
   DesktopPreviewWebviewConfigSchema,
@@ -22,6 +19,7 @@ import {
   PreviewCaptureFailure,
   DEFAULT_BROWSER_PROFILE_ID,
   INCOGNITO_BROWSER_PROFILE_ID,
+  isAgentEphemeralProfileId,
   PreviewForwardedShortcut,
   MAX_KEYBINDINGS_COUNT,
 } from "@thehalfmoon/contracts";
@@ -31,11 +29,6 @@ import * as Option from "effect/Option";
 import * as NodeURL from "node:url";
 
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
-import * as BrowserImport from "../../preview/BrowserImport/BrowserImport.ts";
-import {
-  BrowserImportQuarantinedError,
-  isBrowserImportEnabled,
-} from "../../preview/BrowserImport/BrowserImportGate.ts";
 import * as PreviewManager from "../../preview/Manager.ts";
 import { normalizeCaptureFailure } from "../../preview/captureErrors.ts";
 import * as DesktopClientSettings from "../../settings/DesktopClientSettings.ts";
@@ -270,8 +263,16 @@ export function resolvePartitionScope(
 ): {
   readonly scope: string;
   readonly persistent: boolean;
-  readonly namespace?: "profile";
+  readonly namespace?: "profile" | "agent";
 } {
+  if (isAgentEphemeralProfileId(profileId)) {
+    // Agent automation tabs always resolve to an ephemeral zain-agent-* partition.
+    return {
+      scope: JSON.stringify([environmentId, profileId]),
+      persistent: false,
+      namespace: "agent" as const,
+    };
+  }
   if (profileId === undefined || profileId === DEFAULT_BROWSER_PROFILE_ID) {
     return { scope: environmentId, persistent: true };
   }
@@ -310,43 +311,6 @@ const getPreviewConfig = DesktopIpc.makeIpcMethod({
       webPreferences: PREVIEW_WEBVIEW_PREFERENCES,
       preloadUrl: NodeURL.pathToFileURL(`${__dirname}/preview-pick-preload.cjs`).href,
     };
-  }),
-});
-
-export const listBrowserImportSources = DesktopIpc.makeIpcMethod({
-  channel: IpcChannels.PREVIEW_IMPORT_SOURCES_CHANNEL,
-  payload: Schema.Void,
-  result: Schema.Array(BrowserImportSource),
-  handler: Effect.fn("desktop.ipc.preview.listBrowserImportSources")(function* () {
-    // Y-00: quarantine cookie-store readers on Preview product IPC unless explicitly enabled.
-    if (!isBrowserImportEnabled()) return [];
-    const browserImport = yield* BrowserImport.BrowserImport;
-    return yield* browserImport.listSources;
-  }),
-});
-
-export const importBrowserCookies = DesktopIpc.makeIpcMethod({
-  channel: IpcChannels.PREVIEW_IMPORT_COOKIES_CHANNEL,
-  payload: DesktopPreviewImportCookiesInputSchema,
-  result: BrowserImportResult,
-  handler: Effect.fn("desktop.ipc.preview.importBrowserCookies")(function* ({
-    environmentId,
-    ...importInput
-  }) {
-    if (!isBrowserImportEnabled()) {
-      return yield* new BrowserImportQuarantinedError();
-    }
-    const browserImport = yield* BrowserImport.BrowserImport;
-    const { scope, persistent, namespace } = resolvePartitionScope(
-      environmentId,
-      importInput.targetProfileId,
-    );
-    return yield* browserImport.importCookies({
-      input: importInput,
-      scope,
-      persistent,
-      ...(namespace === undefined ? {} : { namespace }),
-    });
   }),
 });
 

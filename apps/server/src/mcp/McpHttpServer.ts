@@ -61,6 +61,7 @@ import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import * as PreviewHandlers from "./toolkits/preview/handlers.ts";
 import {
+  PreviewEvaluateToolkit,
   PreviewSnapshotTool,
   PreviewSnapshotToolkit,
   PreviewStandardToolkit,
@@ -299,7 +300,7 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
   const { accessibilityTree, ...withoutTree } = metadata;
   const ariaTree = typeof accessibilityTree === "string" ? accessibilityTree : undefined;
   if (accessibilityTree !== undefined && ariaTree === undefined) {
-    omitted.push("accessibilityTree (use interactiveElements locators or preview_evaluate)");
+    omitted.push("accessibilityTree (use interactiveElements locators)");
   }
   const tail = <A>(entries: ReadonlyArray<A>, label: string) => {
     if (entries.length > MAX_SNAPSHOT_LOG_ENTRIES) {
@@ -397,7 +398,7 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
   }
   if (visibleTextChars < metadata.visibleText.length) {
     omitted.push(
-      `visibleText after ${visibleTextChars} characters (use preview_evaluate for more)`,
+      `visibleText after ${visibleTextChars} characters (narrow snapshot with a locator)`,
     );
   }
   if (ariaTree !== undefined && ariaTreeChars < ariaTree.length) {
@@ -1113,6 +1114,10 @@ export const layerPreviewToolkit = Layer.mergeAll(
   layerPreviewStandardToolkitRegistration,
   layerPreviewSnapshotRegistration,
 );
+
+/** Explicit Preview/Test lane registration for `preview_evaluate` (excluded from default `layerPreviewToolkit` and `layerTools`). */
+export const layerPreviewEvaluateToolkit = (lane: PreviewHandlers.PreviewEvaluateLane = "agent") =>
+  toolkitRegistration(PreviewEvaluateToolkit, PreviewHandlers.layerEvaluate(lane));
 
 export const layerOrchestratorToolkit = toolkitRegistration(
   OrchestratorToolkit,

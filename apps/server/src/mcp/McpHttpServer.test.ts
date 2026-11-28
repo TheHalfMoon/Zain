@@ -397,7 +397,7 @@ it.effect.each([
         expect(snapshot.isError).toBe(false);
         expect(snapshot.structuredContent).toEqual({
           ...boundedMetadata,
-          omitted: ["accessibilityTree (use interactiveElements locators or preview_evaluate)"],
+          omitted: ["accessibilityTree (use interactiveElements locators)"],
         });
         const [identity, text, ...rest] = snapshot.content;
         expect(identity?.type === "text" ? decodeJsonText(identity.text) : null).toEqual({
@@ -407,7 +407,7 @@ it.effect.each([
         expect(rest).toEqual([
           {
             type: "text",
-            text: "Snapshot text was bounded. Omitted: accessibilityTree (use interactiveElements locators or preview_evaluate).",
+            text: "Snapshot text was bounded. Omitted: accessibilityTree (use interactiveElements locators).",
           },
           ...(images
             ? [
@@ -465,11 +465,73 @@ it.effect("advertises the compact input schema for every registered tool", () =>
     const server = yield* McpServer.McpServer;
     const tools: Record<string, Tool.Any> = PreviewToolkit.tools;
 
+    expect(server.tools.some(({ tool }) => tool.name === "preview_evaluate")).toBe(false);
     expect(server.tools.length).toBe(Object.keys(tools).length);
     for (const { tool } of server.tools) {
       expect(tool.inputSchema, tool.name).toEqual(advertisedJsonSchema(tools[tool.name]!));
     }
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  { lane: "agent" as const, expectedAllowed: false },
+  { lane: "test" as const, expectedAllowed: true },
+])(
+  "gates preview_evaluate in McpHttpServer by lane ($lane -> allowed=$expectedAllowed, Y-00)",
+  ({ lane, expectedAllowed }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+        const connected = yield* Deferred.make<void>();
+        const operations: string[] = [];
+        const events = yield* broker.connect({ clientId: `eval-${lane}`, environmentId });
+        yield* Stream.runForEach(events, (event) => {
+          if (event.type === "connected") return Deferred.succeed(connected, undefined);
+          operations.push(event.request.operation);
+          return broker.respond({
+            clientId: `eval-${lane}`,
+            connectionId: event.connectionId,
+            requestId: event.request.requestId,
+            ok: true,
+            result: 42,
+          });
+        }).pipe(Effect.forkScoped);
+        yield* Deferred.await(connected);
+
+        const result = yield* server
+          .callTool({ name: "preview_evaluate", arguments: { expression: "21 * 2" } })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+        if (expectedAllowed) {
+          expect(result.isError).toBe(false);
+          expect(operations).toEqual(["evaluate", "status"]);
+        } else {
+          expect(result.isError).toBe(true);
+          expect(operations).toEqual([]);
+          expect(result.content).toEqual([
+            {
+              type: "text",
+              text: expect.stringContaining("disabled in the agent lane"),
+            },
+          ]);
+        }
+      }).pipe(
+        Effect.provide(
+          McpHttpServer.layerPreviewEvaluateToolkit(lane).pipe(
+            Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+            Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+            Layer.provideMerge(PreviewAutomationBroker.layer),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), { prefix: "zain-mcp-evaluate-lane-" }),
+            ),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      ),
+    ),
 );
 
 it.effect("checks each preview_act action against that action's own input", () =>

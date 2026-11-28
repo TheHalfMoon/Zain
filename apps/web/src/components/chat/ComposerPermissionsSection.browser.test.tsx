@@ -18,9 +18,9 @@ import { runtimeModeConfig, runtimeModeOptions } from "./runtimeModeConfig";
 const options = runtimeModeOptions.map((mode) => ({ mode, ...runtimeModeConfig[mode] }));
 
 // Mirrors the overflow menu: mode radio items first, then the Permissions section.
-function OverflowMenu() {
+function OverflowMenu({ initialMode = "approval-required" }: { initialMode?: RuntimeMode }) {
   const [interaction, setInteraction] = useState("plan");
-  const [mode, setMode] = useState<RuntimeMode>("full-access");
+  const [mode, setMode] = useState<RuntimeMode>(initialMode);
   const composerMenuProps = useComposerMenuProps();
   const triggerRef = useRef<HTMLButtonElement>(null);
   return (
@@ -81,10 +81,10 @@ it("marks the current mode as checked and closes on Escape", async () => {
   await using screen = await render(<OverflowMenu />, { router: false }); // no routes involved
   await userEvent.tab();
   await userEvent.keyboard("{ArrowDown}");
-  const fullAccess = page.getByRole("menuitemradio", { name: "Full access" });
-  await expect.element(fullAccess).toHaveAttribute("aria-checked", "true");
+  const supervised = page.getByRole("menuitemradio", { name: "Supervised" });
+  await expect.element(supervised).toHaveAttribute("aria-checked", "true");
   await userEvent.keyboard("{Escape}");
-  await expect.element(fullAccess).not.toBeInTheDocument();
+  await expect.element(supervised).not.toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "More" })).toHaveFocus();
 });
 
@@ -96,12 +96,12 @@ function withComposer(children: ReactNode) {
 }
 
 it("returns focus to the editor after a pick", async () => {
-  const { handle, ui } = withComposer(<OverflowMenu />);
+  const { handle, ui } = withComposer(<OverflowMenu initialMode="auto-accept-edits" />);
   await using screen = await render(ui, { router: false }); // no routes involved
   await userEvent.tab();
   await userEvent.keyboard("{ArrowDown}");
   await expect.element(page.getByRole("menuitemradio", { name: "Chat" })).toHaveFocus();
-  await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+  await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowLeft}{Enter}");
   await expect.element(screen.getByRole("status")).toHaveTextContent("approval-required");
   await vi.waitFor(() => expect(handle.focusAtEnd).toHaveBeenCalled());
 });
@@ -111,23 +111,23 @@ it("opens on the checked permission when composer.mode marked the trigger", asyn
   const trigger = screen.getByRole("button", { name: "More" });
   markOpenToPermissions(trigger.element() as HTMLElement);
   await userEvent.click(trigger);
-  await expect.element(page.getByRole("menuitemradio", { name: "Full access" })).toHaveFocus();
+  await expect.element(page.getByRole("menuitemradio", { name: "Supervised" })).toHaveFocus();
 
   // The mark is used once: a plain reopen lands on the menu's usual first focus.
   await userEvent.keyboard("{Escape}");
   await userEvent.click(trigger);
-  await expect.element(page.getByRole("menuitemradio", { name: "Full access" })).not.toHaveFocus();
+  await expect.element(page.getByRole("menuitemradio", { name: "Supervised" })).not.toHaveFocus();
 });
 
 // Mirrors ComposerControlsBar: the chip shows only while the mode differs from the default.
 function PermissionsChip() {
-  const [mode, setMode] = useState<RuntimeMode>("approval-required");
+  const [mode, setMode] = useState<RuntimeMode>("auto-accept-edits");
   return (
     <div data-slot="composer-shell">
       <button type="button" data-composer-shortcut="composer.effort composer.mode">
         Model
       </button>
-      {mode === "full-access" ? null : (
+      {mode === "approval-required" ? null : (
         <ComposerFooterModeControls
           showInteractionModeToggle={false}
           interactionMode="default"
@@ -145,8 +145,8 @@ function PermissionsChip() {
 it("returns focus to the editor when picking the default hides the chip", async () => {
   const { handle, ui } = withComposer(<PermissionsChip />);
   await using screen = await render(ui, { router: false }); // no routes involved
-  await userEvent.click(screen.getByRole("button", { name: "Permissions: Supervised" }));
-  await userEvent.click(page.getByRole("menuitemradio", { name: "Full access" }));
+  await userEvent.click(screen.getByRole("button", { name: "Permissions: Auto-accept edits" }));
+  await userEvent.click(page.getByRole("menuitemradio", { name: "Supervised" }));
   await vi.waitFor(() => expect(handle.focusAtEnd).toHaveBeenCalled());
   await expect.element(screen.getByRole("button", { name: "Model" })).not.toHaveFocus();
 });
@@ -157,30 +157,33 @@ function ContextPermissions() {
     <ComposerContextPermissions
       environmentId={null}
       runtimeMode={mode}
-      supportedRuntimeModes={["approval-required", "full-access"]}
+      supportedRuntimeModes={["approval-required", "auto-accept-edits", "full-access"]}
       onRuntimeModeChange={setMode}
     />
   );
 }
 
-it("opens permissions directly from the context strip and applies a supported mode", async () => {
+it("clamps legacy full-access to Supervised and applies a supported mode", async () => {
   await using screen = await render(<ContextPermissions />, { router: false }); // no routes involved
-  await userEvent.click(screen.getByRole("button", { name: "Permissions: Full access" }));
+  await userEvent.click(screen.getByRole("button", { name: "Permissions: Supervised" }));
+  await expect
+    .element(page.getByRole("menuitemradio", { name: "Supervised" }))
+    .toHaveAttribute("aria-checked", "true");
   await expect
     .element(page.getByRole("menuitemradio", { name: "Full access" }))
-    .toHaveAttribute("aria-checked", "true");
+    .not.toBeInTheDocument();
   await expect
     .element(page.getByRole("menuitemradio", { name: "Auto", exact: true }))
     .not.toBeInTheDocument();
-  await userEvent.click(page.getByRole("menuitemradio", { name: "Supervised" }));
-  const trigger = screen.getByRole("button", { name: "Permissions: Supervised" });
+  await userEvent.click(page.getByRole("menuitemradio", { name: "Auto-accept edits" }));
+  const trigger = screen.getByRole("button", { name: "Permissions: Auto-accept edits" });
   await expect.element(trigger).toBeVisible();
   await expect
-    .element(page.getByRole("menuitemradio", { name: "Supervised" }))
+    .element(page.getByRole("menuitemradio", { name: "Auto-accept edits" }))
     .not.toBeInTheDocument();
   await userEvent.click(trigger);
   await expect
-    .element(page.getByRole("menuitemradio", { name: "Supervised" }))
+    .element(page.getByRole("menuitemradio", { name: "Auto-accept edits" }))
     .toHaveAttribute("aria-checked", "true");
   await userEvent.keyboard("{Escape}");
   await expect.element(trigger).toHaveFocus();

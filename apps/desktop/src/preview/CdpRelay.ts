@@ -63,22 +63,142 @@ const BROWSER_CONTEXT_ID = "t3-preview";
 const ANNOUNCE = Symbol("announce");
 const PAGE_SESSION_ID = "t3-preview-page";
 
-const ACKNOWLEDGED = new Set([
-  "Target.setDiscoverTargets",
+const ACKNOWLEDGED = new Set(["Target.setDiscoverTargets", "Browser.cancelDownload"]);
+
+/** Browser-scope methods explicitly denied with the preview relay denial message (BRW-AT-14 / Y-00). */
+const DENIED_BROWSER_METHODS = new Set([
   "Browser.grantPermissions",
   "Browser.resetPermissions",
-  "Browser.cancelDownload",
-]);
-
-/** Cookie-read CDP methods — rejected on every session (BRW-AT-14 / Y-00). */
-const DENIED_COOKIE_READ = new Set([
+  "Emulation.grantPermissions",
   "Storage.getCookies",
+  "Storage.setCookies",
   "Network.getAllCookies",
   "Network.getCookies",
+  "Network.setCookie",
+  "Network.setCookies",
+  "Security.setIgnoreCertificateErrors",
 ]);
 
-const cookieReadDeniedMessage = (method: string) =>
-  `CDP method denied for preview relay: ${method}`;
+/**
+ * Closed allowlist of page/frame CDP methods safe to forward from an attached
+ * client (Playwright / ServerBrowser viewer). Storage/cookie/permission/CSP/cert
+ * bypass/debugger methods are excluded and rejected fail-closed (BRW-AT-14 / Y-00).
+ */
+export const ALLOWED_PAGE_CDP_METHODS: ReadonlySet<string> = new Set([
+  "Accessibility.disable",
+  "Accessibility.enable",
+  "Accessibility.getFullAXTree",
+  "Accessibility.getPartialAXTree",
+  "Accessibility.queryAXTree",
+  "CSS.disable",
+  "CSS.enable",
+  "CSS.getStyleSheetText",
+  "Console.enable",
+  "DOM.describeNode",
+  "DOM.disable",
+  "DOM.enable",
+  "DOM.getBoxModel",
+  "DOM.getContentQuads",
+  "DOM.getDocument",
+  "DOM.getFrameOwner",
+  "DOM.resolveNode",
+  "DOM.scrollIntoViewIfNeeded",
+  "DOM.setFileInputFiles",
+  "Emulation.setActiveAndFocused",
+  "Emulation.setDefaultBackgroundColorOverride",
+  "Emulation.setDeviceMetricsOverride",
+  "Emulation.setEmulatedMedia",
+  "Emulation.setFocusEmulationEnabled",
+  "Emulation.setGeolocationOverride",
+  "Emulation.setJavaScriptEnabled",
+  "Emulation.setLocaleOverride",
+  "Emulation.setOrientationOverride",
+  "Emulation.setScriptExecutionDisabled",
+  "Emulation.setTimezoneOverride",
+  "Emulation.setTouchEmulationEnabled",
+  "Emulation.setUserAgentOverride",
+  "Input.dispatchDragEvent",
+  "Input.dispatchKeyEvent",
+  "Input.dispatchMouseEvent",
+  "Input.dispatchTouchEvent",
+  "Input.imeSetComposition",
+  "Input.insertText",
+  "Input.setInterceptDrags",
+  "Log.enable",
+  "Network.emulateNetworkConditions",
+  "Network.enable",
+  "Network.getResponseBody",
+  "Network.loadNetworkResource",
+  "Network.setCacheDisabled",
+  "Network.setEmulateOfflineState",
+  "Network.setExtraHTTPHeaders",
+  "Page.addScriptToEvaluateOnNewDocument",
+  "Page.bringToFront",
+  "Page.captureScreenshot",
+  "Page.close",
+  "Page.createIsolatedWorld",
+  "Page.enable",
+  "Page.getFrameTree",
+  "Page.getLayoutMetrics",
+  "Page.getNavigationHistory",
+  "Page.getResourceTree",
+  "Page.handleJavaScriptDialog",
+  "Page.navigate",
+  "Page.navigateToHistoryEntry",
+  "Page.reload",
+  "Page.removeScriptToEvaluateOnNewDocument",
+  "Page.screencastFrameAck",
+  "Page.setDefaultBackgroundColorOverride",
+  "Page.setEmulatedMedia",
+  "Page.setFontFamilies",
+  "Page.setInterceptFileChooserDialog",
+  "Page.setLifecycleEventsEnabled",
+  "Page.startScreencast",
+  "Page.stopLoading",
+  "Page.stopScreencast",
+  "Runtime.addBinding",
+  "Runtime.callFunctionOn",
+  "Runtime.disposeObject",
+  "Runtime.enable",
+  "Runtime.evaluate",
+  "Runtime.getProperties",
+  "Runtime.releaseObject",
+  "Runtime.releaseObjectGroup",
+  "Runtime.runIfWaitingForDebugger",
+  "Runtime.terminateExecution",
+  "Target.activateTarget",
+  "Target.detachFromTarget",
+  "Target.getTargetInfo",
+  "Target.setAutoAttach",
+]);
+
+/**
+ * Restricted CDP methods required only on the primary ServerBrowser controller
+ * session (`owner === undefined`, e.g., PDF interception and user clear actions).
+ * Extra attached sessions (`owner !== undefined`) are denied.
+ */
+export const ALLOWED_CONTROLLER_ONLY_PAGE_CDP_METHODS: ReadonlySet<string> = new Set([
+  "Fetch.continueRequest",
+  "Fetch.continueWithAuth",
+  "Fetch.disable",
+  "Fetch.enable",
+  "Fetch.failRequest",
+  "Fetch.fulfillRequest",
+  "Network.clearBrowserCache",
+  "Network.clearBrowserCookies",
+]);
+
+export function isPageCdpMethodAllowed(
+  method: string,
+  owner: string | undefined,
+  allowedMethods: ReadonlySet<string> = ALLOWED_PAGE_CDP_METHODS,
+): boolean {
+  if (allowedMethods.has(method)) return true;
+  if (owner === undefined && ALLOWED_CONTROLLER_ONLY_PAGE_CDP_METHODS.has(method)) return true;
+  return false;
+}
+
+const methodDeniedMessage = (method: string) => `CDP method denied for preview relay: ${method}`;
 
 export function createCdpRelayConnection(
   target: CdpRelayTarget,
@@ -128,8 +248,8 @@ export function createCdpRelayConnection(
   });
 
   const browserCommand = async (command: CdpCommand): Promise<unknown> => {
-    if (DENIED_COOKIE_READ.has(command.method))
-      throw new Error(cookieReadDeniedMessage(command.method));
+    if (DENIED_BROWSER_METHODS.has(command.method))
+      throw new Error(methodDeniedMessage(command.method));
     if (ACKNOWLEDGED.has(command.method)) return {};
     switch (command.method) {
       case "Browser.setDownloadBehavior": {
@@ -201,11 +321,12 @@ export function createCdpRelayConnection(
   };
 
   const pageCommand = (command: CdpCommand): Promise<unknown> => {
-    if (DENIED_COOKIE_READ.has(command.method))
-      return Promise.reject(new Error(cookieReadDeniedMessage(command.method)));
     const child = sessions.get(command.sessionId!) === "page" ? undefined : command.sessionId;
     const owner =
       child === undefined && command.sessionId !== PAGE_SESSION_ID ? command.sessionId : undefined;
+    if (!isPageCdpMethodAllowed(command.method, owner)) {
+      return Promise.reject(new Error(methodDeniedMessage(command.method)));
+    }
     // Child frames/workers pause on auto-attach until resumed; only the main page can skip this command.
     if (command.method === "Runtime.runIfWaitingForDebugger" && child === undefined) {
       return Promise.resolve({});

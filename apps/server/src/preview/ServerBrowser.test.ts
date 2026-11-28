@@ -10,9 +10,12 @@ import { it } from "@effect/vitest";
 import {
   type BrowserRecordingFrameRate,
   EnvironmentId,
+  INCOGNITO_BROWSER_PROFILE_ID,
   PreviewTabId,
   ProviderInstanceId,
   ThreadId,
+  isAgentEphemeralProfileId,
+  makeAgentEphemeralProfileId,
   type PreviewAutomationSnapshot,
   type PreviewAutomationStatus,
 } from "@thehalfmoon/contracts";
@@ -52,6 +55,21 @@ vi.mock("./ServerBrowserContexts.ts", () => ({
       if (contextFailure) throw contextFailure;
       await contextGate?.promise;
       const context = makeContext(this.onClose);
+      const bucket =
+        isolationKey !== undefined ||
+        profileId === INCOGNITO_BROWSER_PROFILE_ID ||
+        isAgentEphemeralProfileId(profileId)
+          ? undefined
+          : profileId;
+      context.cookies =
+        bucket === undefined
+          ? new Map<string, string>()
+          : (persistentCookieJars.get(bucket) ??
+            (() => {
+              const jar = new Map<string, string>();
+              persistentCookieJars.set(bucket, jar);
+              return jar;
+            })());
       const setupFailure = pageSetupFailure;
       if (setupFailure) {
         context.newCDPSession = async () => {
@@ -233,6 +251,7 @@ function makeContext(onClose?: (context: BrowserContext) => void, initialUrl = "
   const context = {
     page,
     sessions,
+    cookies: new Map<string, string>(),
     cssViewport,
     newPage: async () => page as unknown as Page,
     grantPermissions: vi.fn(async () => {}),
@@ -297,6 +316,7 @@ function makeEncoderPage() {
 }
 
 const contexts: ReturnType<typeof makeContext>[] = [];
+const persistentCookieJars = new Map<string, Map<string, string>>();
 const encoderStreams: Array<{ frameRate: number | undefined; bitsPerSecond: number }> = [];
 const contextRequests: Array<{ profileId: string; isolated: boolean }> = [];
 let contextGate: PromiseWithResolvers<void> | null = null;
@@ -445,6 +465,7 @@ const openDesktopViewer = Effect.gen(function* () {
 
 beforeEach(() => {
   contexts.length = 0;
+  persistentCookieJars.clear();
   encoderStreams.length = 0;
   contextRequests.length = 0;
   contextGate = null;
@@ -2061,7 +2082,7 @@ it.live("a session's own tab stays its default while other sessions' tabs are li
 );
 
 it.live(
-  "preview_open picks a reported profile by id or name and defaults to the reported one",
+  "preview_open forces agent tabs into ephemeral zain-agent-* partitions and refuses human persistent profiles (BRW-AT-04)",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -2084,19 +2105,22 @@ it.live(
               ...(profileId === undefined ? {} : { profileId }),
             },
           });
+        const expectedAgentProfile = makeAgentEphemeralProfileId(
+          `${scope.environmentId}\u0000${scope.thread.providerSessionId}\u0000${scope.thread.threadId}`,
+        );
         const byDefault = yield* openWith();
-        const byName = yield* openWith("WORK");
-        const byId = yield* openWith("incognito");
+        const byIncognito = yield* openWith("incognito");
+        const byEphemeral = yield* openWith("zain-agent-custom-run");
         const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
         const profileOf = (tabId: string | null) =>
           sessions.find((session) => session.tabId === tabId)?.profileId;
-        expect(profileOf(byDefault.tabId)).toBe("profile-work");
-        expect(profileOf(byName.tabId)).toBe("profile-work");
-        expect(profileOf(byId.tabId)).toBe("incognito");
+        expect(profileOf(byDefault.tabId)).toBe(expectedAgentProfile);
+        expect(profileOf(byIncognito.tabId)).toBe(expectedAgentProfile);
+        expect(profileOf(byEphemeral.tabId)).toBe("zain-agent-custom-run");
         expect(contextRequests).toEqual([
-          { profileId: "profile-work", isolated: false },
-          { profileId: "profile-work", isolated: false },
-          { profileId: "incognito", isolated: true },
+          { profileId: expectedAgentProfile, isolated: true },
+          { profileId: expectedAgentProfile, isolated: true },
+          { profileId: "zain-agent-custom-run", isolated: true },
         ]);
         expect(byDefault).toMatchObject({
           defaultProfileId: "profile-work",
@@ -2106,12 +2130,91 @@ it.live(
             { id: "profile-work", name: "Work" },
           ],
         });
+        // Persistent human Preview profiles must fail closed on agent preview_open.
+        for (const persistent of ["WORK", "profile-work", "default"]) {
+          const denied = yield* openWith(persistent).pipe(Effect.flip);
+          expect(denied).toMatchObject({
+            _tag: "PreviewAutomationExecutionError",
+          });
+          expect(String(denied.reason)).toContain("isolated ephemeral partitions");
+        }
+        expect(contextRequests).toHaveLength(3);
         const unknown = yield* openWith("Personal").pipe(Effect.flip);
         expect(unknown).toMatchObject({
           _tag: "PreviewAutomationExecutionError",
           reason:
             'No browser profile is named "Personal". Use one of: Default (id default), Incognito (id incognito), Work (id profile-work).',
         });
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.live(
+  "agent tabs cannot read human Preview cookies even when human Preview holds persistent cookies (BRW-AT-04 + M4)",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        persistentCookieJars.clear();
+        contexts.length = 0;
+        contextRequests.length = 0;
+        const browser = yield* ServerBrowser.ServerBrowser;
+        const broker = yield* Broker.PreviewAutomationBroker;
+        const manager = yield* Manager.PreviewManager;
+        yield* Effect.yieldNow;
+        const reportProfiles = yield* browser.profileReporter;
+        yield* reportProfiles({
+          profiles: [{ id: "profile-work", name: "Work", kind: "persistent" }],
+          defaultProfileId: "profile-work",
+        });
+
+        // Human Preview session opens persistent profile-work and receives a session cookie.
+        const humanTab = yield* manager.open({
+          threadId: scope.thread.threadId,
+          runtime: "server",
+          profileId: "profile-work",
+          url: "https://preview.local/",
+        });
+        yield* browser.attachViewer(viewerInput(humanTab.tabId, false));
+        expect(humanTab.profileId).toBe("profile-work");
+        const humanContext = contexts[0]!;
+        humanContext.cookies.set("zain_preview_secret", "human-only-cookie");
+
+        // Agent session opens the same URL: receives an isolated zain-agent-* partition with empty cookies.
+        const agentStatus = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { reuseExistingTab: false, show: false, url: "https://preview.local/" },
+        });
+        expect(agentStatus.tabId).not.toBeNull();
+        const agentContext = contexts.at(-1)!;
+        expect(agentContext).not.toBe(humanContext);
+        expect(agentContext.cookies.get("zain_preview_secret")).toBeUndefined();
+        const expectedAgentProfile = makeAgentEphemeralProfileId(
+          `${scope.environmentId}\u0000${scope.thread.providerSessionId}\u0000${scope.thread.threadId}`,
+        );
+        expect(contextRequests.at(-1)).toEqual({
+          profileId: expectedAgentProfile,
+          isolated: true,
+        });
+
+        // M4 mutation control: opening through the unisolated persistent Preview profile path
+        // (the pre-Y-00 resolver fallback behavior) leaks the human cookie and fails the same guard.
+        const assertNoHumanCookieLeak = (ctx: {
+          readonly cookies: ReadonlyMap<string, string>;
+        }) => {
+          expect(ctx.cookies.get("zain_preview_secret")).toBeUndefined();
+        };
+        assertNoHumanCookieLeak(agentContext);
+
+        const mutantTab = yield* manager.open({
+          threadId: scope.thread.threadId,
+          runtime: "server",
+          profileId: "profile-work",
+          url: "https://preview.local/m4",
+        });
+        yield* browser.attachViewer(viewerInput(mutantTab.tabId, false));
+        const unisolatedMutantContext = contexts.at(-1)!;
+        expect(() => assertNoHumanCookieLeak(unisolatedMutantContext)).toThrow();
       }),
     ).pipe(Effect.provide(layer)),
 );
@@ -2123,6 +2226,18 @@ it.live("profiles reported by one client survive another client's report", () =>
       contextRequests.length = 0;
       const work = { id: "profile-work", name: "Work", kind: "persistent" } as const;
       const shared = { id: "profile-shared", name: "Shared", kind: "persistent" } as const;
+      const readStatus = () =>
+        broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "status",
+          input: {},
+        });
+      const openAgent = () =>
+        broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { reuseExistingTab: false, show: false },
+        });
       const openWork = () =>
         broker.invoke<PreviewAutomationStatus>({
           scope,
@@ -2136,7 +2251,7 @@ it.live("profiles reported by one client survive another client's report", () =>
       );
       yield* reportFromA({ profiles: [work, shared], defaultProfileId: work.id });
       yield* reportFromB({ profiles: [shared], defaultProfileId: shared.id });
-      expect(yield* openWork()).toMatchObject({
+      expect(yield* openAgent()).toMatchObject({
         defaultProfileId: shared.id,
         profiles: [
           { id: "default", name: "Default" },
@@ -2145,9 +2260,16 @@ it.live("profiles reported by one client survive another client's report", () =>
           { id: shared.id, name: shared.name },
         ],
       });
-      expect(contextRequests).toEqual([{ profileId: work.id, isolated: false }]);
+      expect(contextRequests).toEqual([
+        {
+          profileId: makeAgentEphemeralProfileId(
+            `${scope.environmentId}\u0000${scope.thread.providerSessionId}\u0000${scope.thread.threadId}`,
+          ),
+          isolated: true,
+        },
+      ]);
       yield* Scope.close(clientB, Exit.void);
-      expect(yield* openWork()).toMatchObject({ defaultProfileId: work.id });
+      expect(yield* readStatus()).toMatchObject({ defaultProfileId: work.id });
       yield* reportFromA({ profiles: [shared], defaultProfileId: shared.id });
       const removed = yield* openWork().pipe(Effect.flip);
       expect(removed).toMatchObject({

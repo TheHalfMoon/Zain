@@ -27,6 +27,42 @@ export type BrowserProfile = typeof BrowserProfile.Type;
 
 export const DEFAULT_BROWSER_PROFILE_ID: BrowserProfileId = "default";
 export const INCOGNITO_BROWSER_PROFILE_ID: BrowserProfileId = "incognito";
+export const AGENT_EPHEMERAL_PROFILE_PREFIX = "zain-agent-";
+
+export function isAgentEphemeralProfileId(id: string | undefined): boolean {
+  return (
+    typeof id === "string" &&
+    id.startsWith(AGENT_EPHEMERAL_PROFILE_PREFIX) &&
+    id.length > AGENT_EPHEMERAL_PROFILE_PREFIX.length
+  );
+}
+
+const CONTROL_CHAR_RE = /\p{Cc}/gu;
+
+function stableHexDigest(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= code + i;
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
+export function makeAgentEphemeralProfileId(runOrSessionKey: string): BrowserProfileId {
+  const cleaned = runOrSessionKey.replace(CONTROL_CHAR_RE, "").trim();
+  const maxSuffix = 64 - AGENT_EPHEMERAL_PROFILE_PREFIX.length;
+  if (cleaned.length > 0 && cleaned === runOrSessionKey && cleaned.length <= maxSuffix) {
+    return BrowserProfileId.make(`${AGENT_EPHEMERAL_PROFILE_PREFIX}${cleaned}`);
+  }
+  const digest = stableHexDigest(runOrSessionKey);
+  const head = cleaned.slice(0, Math.max(0, maxSuffix - digest.length - 1));
+  const suffix = head.length > 0 ? `${head}-${digest}` : digest;
+  return BrowserProfileId.make(`${AGENT_EPHEMERAL_PROFILE_PREFIX}${suffix}`);
+}
 
 export const BUILT_IN_BROWSER_PROFILES: ReadonlyArray<BrowserProfile> = [
   { id: DEFAULT_BROWSER_PROFILE_ID, name: "Default", kind: "persistent" },

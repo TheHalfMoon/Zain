@@ -24,8 +24,8 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
-import { claimPreviewRecording, layerStandard } from "./handlers.ts";
-import { PreviewStandardToolkit } from "./tools.ts";
+import { claimPreviewRecording, layerEvaluate, layerStandard } from "./handlers.ts";
+import { PreviewEvaluateToolkit, PreviewStandardToolkit } from "./tools.ts";
 
 it.effect("preview_open navigates the opened tab to a dev server in one tool call", () =>
   Effect.scoped(
@@ -102,6 +102,72 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
       ),
     ),
   ),
+);
+
+it.effect(
+  "preview_evaluate rejects agent lane without broker calls and allows preview lane (Y-00)",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+        const connected = yield* Deferred.make<void>();
+        const requests: PreviewAutomationRequest[] = [];
+        const events = yield* broker.connect({
+          clientId: "eval-client-1",
+          environmentId: scope.environmentId,
+        });
+        yield* Stream.runForEach(events, (event) => {
+          if (event.type === "connected") return Deferred.succeed(connected, undefined);
+          requests.push(event.request);
+          return broker.respond({
+            clientId: "eval-client-1",
+            connectionId: event.connectionId,
+            requestId: event.request.requestId,
+            ok: true,
+            result: "ok",
+          });
+        }).pipe(Effect.forkScoped);
+        yield* Deferred.await(connected);
+
+        const agentToolkit = yield* PreviewEvaluateToolkit.pipe(
+          Effect.provide(McpToolAccess.HandlersLayer.layer(layerEvaluate("agent"))),
+        );
+        const denied = yield* agentToolkit
+          .handle("preview_evaluate", { expression: "1 + 1" })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.flip);
+        expect(denied).toMatchObject({ _tag: "OrchestratorMcpFailure", code: "capability_denied" });
+        expect(requests).toHaveLength(0);
+
+        // Mutation control: preview lane reaches the broker.
+        const previewToolkit = yield* PreviewEvaluateToolkit.pipe(
+          Effect.provide(McpToolAccess.HandlersLayer.layer(layerEvaluate("preview"))),
+        );
+        const allowed = yield* previewToolkit
+          .handle("preview_evaluate", { expression: "1 + 1" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(allowed.at(-1)?.result).toEqual({ value: "ok" });
+        expect(requests.map((r) => r.operation)).toEqual(["evaluate", "status"]);
+      }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("environment-1"),
+          requestNamespace: "provider-session-1",
+          thread: {
+            threadId: ThreadId.make("thread-1"),
+            providerSessionId: "provider-session-1",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["preview"] as const),
+          issuedAt: 1,
+        }),
+        Effect.provide(
+          Layer.mergeAll(PreviewAutomationBroker.layer, liveThreadsLayer).pipe(
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      ),
+    ),
 );
 
 describe("claimPreviewRecording", () => {

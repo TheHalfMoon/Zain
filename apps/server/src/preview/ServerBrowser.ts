@@ -2,12 +2,15 @@
 // Screencasts ignore emulated device scale; real 2x keeps captures sharp.
 // --disable-gpu uses cheaper software compositing while preserving SwiftShader WebGL.
 import {
+  BrowserProfileId,
   BUILT_IN_BROWSER_PROFILES,
   DEFAULT_BROWSER_PROFILE_ID,
   DEFAULT_BROWSER_RECORDING_FRAME_RATE,
   FILL_PREVIEW_VIEWPORT,
   findBrowserProfile,
   INCOGNITO_BROWSER_PROFILE_ID,
+  isAgentEphemeralProfileId,
+  makeAgentEphemeralProfileId,
   resolveBrowserProfiles,
   type BrowserProfile,
   type PreviewReportProfilesInput,
@@ -100,6 +103,7 @@ const DESKTOP_ATTACH_TIMEOUT = "10 seconds";
 const VIEWER_OUTPUT_LIMIT = 64;
 const RECORDING_SCREENCAST = { format: "jpeg", quality: 90, everyNthFrame: 1 } as const;
 const decodeViewportSetting = Schema.decodeUnknownSync(PreviewViewportSettingSchema);
+const isBrowserProfileId = Schema.is(BrowserProfileId);
 const AGENT_CURSOR_MOVE_MS = 160;
 const AGENT_CURSOR_CLICK_LEAD_MS = 40;
 /** A dialog blocks page script, so a desktop size read gives up after this. */
@@ -816,8 +820,9 @@ const make = Effect.gen(function* () {
     const isolatedContext =
       adopted === undefined &&
       desktop === null &&
-      ((snapshot.automationOwner !== undefined && snapshot.profileId === undefined) ||
-        snapshot.profileId === INCOGNITO_BROWSER_PROFILE_ID);
+      (snapshot.automationOwner !== undefined ||
+        snapshot.profileId === INCOGNITO_BROWSER_PROFILE_ID ||
+        isAgentEphemeralProfileId(snapshot.profileId));
     const context =
       adopted?.page.context() ??
       desktop?.page.context() ??
@@ -1555,16 +1560,37 @@ const make = Effect.gen(function* () {
     };
   };
 
-  const resolveOpenProfile = (requested: string | undefined): string | undefined => {
-    if (requested === undefined) return reportedProfiles?.defaultProfileId;
+  const resolveAgentOpenProfile = (
+    requested: string | undefined,
+    agentSessionId: string | undefined,
+  ): BrowserProfileId => {
+    // BRW-AT-04 / Y-00: Agent automation tabs must run in isolated ephemeral zain-agent-<run> partitions
+    // and must never open or read persistent human Preview profile storage.
+    const agentProfileId = makeAgentEphemeralProfileId(agentSessionId ?? "agent");
+    if (requested === undefined) return agentProfileId;
+    if (isAgentEphemeralProfileId(requested)) {
+      if (!isBrowserProfileId(requested)) {
+        throw new ServerBrowserPage.ServerBrowserOperationError(
+          "PreviewAutomationExecutionError",
+          `Invalid agent ephemeral profile id "${requested}".`,
+        );
+      }
+      return requested;
+    }
     const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
     const wanted = requested.toLowerCase();
     const match =
       findBrowserProfile(profiles, requested) ??
       profiles.find((profile) => profile.name.toLowerCase() === wanted);
-    if (match) return match.id;
+    if (match) {
+      if (match.kind === "incognito") return agentProfileId;
+      throw new ServerBrowserPage.ServerBrowserOperationError(
+        "PreviewAutomationExecutionError",
+        `Agent browser sessions run in isolated ephemeral partitions and cannot open persistent Preview profile "${match.name}" (id ${match.id}). Omit profileId to use an isolated agent session.`,
+      );
+    }
     throw new ServerBrowserPage.ServerBrowserOperationError(
-      "PreviewAutomationUnknownProfileError",
+      "PreviewAutomationExecutionError",
       `No browser profile is named "${requested}". Use one of: ${profiles
         .map((profile) => `${profile.name} (id ${profile.id})`)
         .join(", ")}.`,
@@ -1998,7 +2024,9 @@ const make = Effect.gen(function* () {
             ? found
             : undefined;
         const navigationTimeout = Math.min(request.timeoutMs, NAVIGATION_TIMEOUT_MS);
-        const profileId = existing ? undefined : resolveOpenProfile(open.profileId);
+        const profileId = existing
+          ? undefined
+          : resolveAgentOpenProfile(open.profileId, request.agentSessionId);
         if (!existing) closeIdleAgentTabs();
         const tab =
           existing ??

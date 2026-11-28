@@ -160,4 +160,34 @@ describe("ElectronBrowserHost", () => {
     expect(after).toHaveLength(2);
     expect(after.every((node, index) => node.isSameNode(before[index]!))).toBe(true);
   });
+
+  it("forces agent-owned tabs onto ephemeral zain-agent-* partitions instead of default profile", async () => {
+    using _state = setup();
+    reconcilePreviewServerSessions(threadRef, {
+      sessions: [
+        {
+          ...snapshot("tab_agent_1", "2026-01-01T00:00:01.000Z"),
+          automationOwner: "agent-run-1",
+        },
+        {
+          ...snapshot("tab_agent_2", "2026-01-01T00:00:02.000Z"),
+          automationOwner: "agent-run-2",
+          profileId: "default",
+        },
+      ],
+      serverEpoch: "server-a",
+      revision: 1,
+    });
+    await using _screen = await renderHost();
+
+    expect(mocks.getPreviewConfig).toHaveBeenCalledWith(
+      threadRef.environmentId,
+      "zain-agent-agent-run-1",
+    );
+    expect(mocks.getPreviewConfig).toHaveBeenCalledWith(
+      threadRef.environmentId,
+      "zain-agent-agent-run-2",
+    );
+    expect(mocks.getPreviewConfig).not.toHaveBeenCalledWith(threadRef.environmentId, "default");
+  });
 });

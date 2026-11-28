@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { createCdpRelayConnection, type CdpRelayTarget } from "./CdpRelay.ts";
+import {
+  ALLOWED_PAGE_CDP_METHODS,
+  createCdpRelayConnection,
+  isPageCdpMethodAllowed,
+  type CdpRelayTarget,
+} from "./CdpRelay.ts";
 
 const makeTarget = (
   send: CdpRelayTarget["send"],
@@ -115,30 +120,167 @@ describe("CDP relay", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  // BRW-AT-14 / Y-00 Increment 1: cookie-read CDP must not reach the guest debugger.
-  it.each(["Storage.getCookies", "Network.getAllCookies", "Network.getCookies"] as const)(
-    "denies %s on the page session without calling target.send",
+  // BRW-AT-14 / Y-00: closed allowlist rejects cookie, permission, security-bypass, and unlisted CDP methods.
+  it.each([
+    "Storage.getCookies",
+    "Storage.setCookies",
+    "Network.getAllCookies",
+    "Network.getCookies",
+    "Network.setCookie",
+    "Network.setCookies",
+    "Browser.grantPermissions",
+    "Browser.resetPermissions",
+    "Emulation.grantPermissions",
+    "Page.setBypassCSP",
+    "Page.setDownloadBehavior",
+    "Security.setIgnoreCertificateErrors",
+    "Debugger.enable",
+    "DOMStorage.getDOMStorageItems",
+    "IndexedDB.requestData",
+    "SystemInfo.getInfo",
+  ] as const)(
+    "denies %s on root, browser, main page, and extra page sessions without calling target.send (BRW-AT-14)",
     async (method) => {
-      const send = vi.fn(async () => ({ cookies: [{ name: "secret" }] }));
+      const send = vi.fn(async () => ({ leaked: true }));
       const written: Array<Record<string, unknown>> = [];
       const relay = makeRelay(makeTarget(send), (raw) => written.push(JSON.parse(raw)));
-      relay.receive(JSON.stringify({ id: 1, method, sessionId: "t3-preview-page" }));
+      relay.receive(JSON.stringify({ id: 1, method: "Target.attachToBrowserTarget" }));
       await settle();
+      const browserSession = (
+        written.find((m) => m["id"] === 1)!["result"] as { sessionId: string }
+      ).sessionId;
+      relay.receive(
+        JSON.stringify({
+          id: 2,
+          method: "Target.attachToTarget",
+          params: { targetId: "GUEST-TARGET", flatten: true },
+          sessionId: browserSession,
+        }),
+      );
+      await settle();
+      const extraSession = (written.find((m) => m["id"] === 2)!["result"] as { sessionId: string })
+        .sessionId;
+      written.length = 0;
+
+      relay.receive(JSON.stringify({ id: 10, method }));
+      relay.receive(JSON.stringify({ id: 11, method, sessionId: browserSession }));
+      relay.receive(JSON.stringify({ id: 12, method, sessionId: "t3-preview-page" }));
+      relay.receive(JSON.stringify({ id: 13, method, sessionId: extraSession }));
+      await settle();
+
       expect(send).not.toHaveBeenCalled();
-      expect(written).toEqual([
-        {
-          id: 1,
-          error: {
-            code: -32000,
-            message: `CDP method denied for preview relay: ${method}`,
-          },
-          sessionId: "t3-preview-page",
+      for (const replyId of [10, 11, 12, 13]) {
+        const reply = written.find((m) => m["id"] === replyId);
+        expect(reply).toHaveProperty("error");
+      }
+      expect(written.find((m) => m["id"] === 12)).toEqual({
+        id: 12,
+        error: {
+          code: -32000,
+          message: `CDP method denied for preview relay: ${method}`,
         },
-      ]);
+        sessionId: "t3-preview-page",
+      });
+      expect(written.find((m) => m["id"] === 13)).toEqual({
+        id: 13,
+        error: {
+          code: -32000,
+          message: `CDP method denied for preview relay: ${method}`,
+        },
+        sessionId: extraSession,
+      });
     },
   );
 
-  it("still forwards non-cookie page methods after the cookie deny list", async () => {
+  it("allows Fetch and cache-clear only on the primary controller session, never extra sessions", async () => {
+    const send = vi.fn(async () => ({ ok: true }));
+    const written: Array<Record<string, unknown>> = [];
+    const relay = makeRelay(makeTarget(send), (raw) => written.push(JSON.parse(raw)));
+    relay.receive(JSON.stringify({ id: 1, method: "Target.attachToBrowserTarget" }));
+    await settle();
+    const browserSession = (written.find((m) => m["id"] === 1)!["result"] as { sessionId: string })
+      .sessionId;
+    relay.receive(
+      JSON.stringify({
+        id: 2,
+        method: "Target.attachToTarget",
+        params: { targetId: "GUEST-TARGET", flatten: true },
+        sessionId: browserSession,
+      }),
+    );
+    await settle();
+    const extraSession = (written.find((m) => m["id"] === 2)!["result"] as { sessionId: string })
+      .sessionId;
+    written.length = 0;
+
+    relay.receive(JSON.stringify({ id: 3, method: "Fetch.enable", sessionId: "t3-preview-page" }));
+    relay.receive(
+      JSON.stringify({
+        id: 4,
+        method: "Network.clearBrowserCookies",
+        sessionId: "t3-preview-page",
+      }),
+    );
+    relay.receive(JSON.stringify({ id: 5, method: "Fetch.enable", sessionId: extraSession }));
+    relay.receive(
+      JSON.stringify({ id: 6, method: "Network.clearBrowserCookies", sessionId: extraSession }),
+    );
+    await settle();
+
+    expect(send.mock.calls).toEqual([
+      ["Fetch.enable", {}, undefined, undefined],
+      ["Network.clearBrowserCookies", {}, undefined, undefined],
+    ]);
+    expect(written.find((m) => m["id"] === 3)).toEqual({
+      id: 3,
+      result: { ok: true },
+      sessionId: "t3-preview-page",
+    });
+    expect(written.find((m) => m["id"] === 5)).toEqual({
+      id: 5,
+      error: { code: -32000, message: "CDP method denied for preview relay: Fetch.enable" },
+      sessionId: extraSession,
+    });
+    expect(written.find((m) => m["id"] === 6)).toEqual({
+      id: 6,
+      error: {
+        code: -32000,
+        message: "CDP method denied for preview relay: Network.clearBrowserCookies",
+      },
+      sessionId: extraSession,
+    });
+  });
+
+  it("M14 mutation control: widening the closed allowlist causes the allowlist assertion to fail", () => {
+    const blockedMethods = [
+      "Browser.grantPermissions",
+      "Page.setBypassCSP",
+      "Security.setIgnoreCertificateErrors",
+      "Storage.getCookies",
+      "SystemInfo.getInfo",
+    ] as const;
+
+    const assertClosedAllowlist = (allowedSet: ReadonlySet<string>) => {
+      for (const method of blockedMethods) {
+        if (
+          isPageCdpMethodAllowed(method, undefined, allowedSet) ||
+          isPageCdpMethodAllowed(method, "viewer-1", allowedSet)
+        ) {
+          throw new Error(`Allowlist leak: ${method} was permitted`);
+        }
+      }
+    };
+
+    expect(() => assertClosedAllowlist(ALLOWED_PAGE_CDP_METHODS)).not.toThrow();
+
+    // M14 mutant: adding a privileged method to the allowlist set causes the exact assertion to fail.
+    const permissiveMutant = new Set([...ALLOWED_PAGE_CDP_METHODS, "Page.setBypassCSP"]);
+    expect(() => assertClosedAllowlist(permissiveMutant)).toThrow(
+      "Allowlist leak: Page.setBypassCSP",
+    );
+  });
+
+  it("forwards allowlisted non-cookie page methods", async () => {
     const send = vi.fn(async () => ({ enabled: true }));
     const written: Array<Record<string, unknown>> = [];
     const relay = makeRelay(makeTarget(send), (raw) => written.push(JSON.parse(raw)));

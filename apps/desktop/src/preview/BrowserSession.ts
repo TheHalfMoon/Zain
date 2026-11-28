@@ -14,9 +14,10 @@ import * as ElectronDialog from "../electron/ElectronDialog.ts";
 const PREVIEW_PARTITION_PREFIX = "persist:zain-preview-";
 /** Ephemeral partitions omit persist: but retain a product prefix so the webview gate recognizes them. */
 const PREVIEW_EPHEMERAL_PARTITION_PREFIX = "zain-preview-ephemeral-";
+export const AGENT_EPHEMERAL_PARTITION_PREFIX = "zain-agent-";
 const PROFILE_PARTITION_MARKER = "profile-";
 
-export type BrowserSessionPartitionNamespace = "profile";
+export type BrowserSessionPartitionNamespace = "profile" | "agent";
 
 // Electron's clipboard API uses clipboard-sanitized-write and checks both permission handlers.
 const ALLOWED_PREVIEW_PERMISSIONS: ReadonlySet<string> = new Set([
@@ -270,8 +271,13 @@ export const make = Effect.gen(function* BrowserSessionMake() {
           }),
       ),
     );
+    const shortHash = Hex.encode(digest).slice(0, 20);
+    if (namespace === "agent") {
+      // Agent automation sessions are strictly non-persistent even if persistent=true was passed.
+      return `${AGENT_EPHEMERAL_PARTITION_PREFIX}${shortHash}`;
+    }
     const prefix = persistent ? PREVIEW_PARTITION_PREFIX : PREVIEW_EPHEMERAL_PARTITION_PREFIX;
-    return `${prefix}${namespace === "profile" ? PROFILE_PARTITION_MARKER : ""}${Hex.encode(digest).slice(0, 20)}`;
+    return `${prefix}${namespace === "profile" ? PROFILE_PARTITION_MARKER : ""}${shortHash}`;
   });
 
   const getSession = Effect.fn("BrowserSession.getSession")(function* (
@@ -360,7 +366,8 @@ export const make = Effect.gen(function* BrowserSessionMake() {
     getPartition,
     isPartition: (partition) =>
       partition.startsWith(PREVIEW_PARTITION_PREFIX) ||
-      partition.startsWith(PREVIEW_EPHEMERAL_PARTITION_PREFIX),
+      partition.startsWith(PREVIEW_EPHEMERAL_PARTITION_PREFIX) ||
+      partition.startsWith(AGENT_EPHEMERAL_PARTITION_PREFIX),
     getSession,
     clearCookies: Effect.fn("BrowserSession.clearCookies")(function* (partitions?) {
       const sessions = yield* SynchronizedRef.get(sessionsRef);

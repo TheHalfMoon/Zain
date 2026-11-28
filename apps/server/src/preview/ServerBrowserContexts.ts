@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Owns Playwright resources outside the Effect runtime.
-import { INCOGNITO_BROWSER_PROFILE_ID } from "@thehalfmoon/contracts";
+import { INCOGNITO_BROWSER_PROFILE_ID, isAgentEphemeralProfileId } from "@thehalfmoon/contracts";
 import { constVoid } from "effect/Function";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
@@ -165,7 +165,11 @@ export class ServerBrowserContexts {
 
   private async createContext(profileId: string, isolationKey?: string) {
     const contextOptions = { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 };
-    if (isolationKey !== undefined || profileId === INCOGNITO_BROWSER_PROFILE_ID) {
+    if (
+      isolationKey !== undefined ||
+      profileId === INCOGNITO_BROWSER_PROFILE_ID ||
+      isAgentEphemeralProfileId(profileId)
+    ) {
       const browser = await this.sharedBrowser();
       return browser.newContext(contextOptions);
     }
@@ -210,7 +214,7 @@ export class ServerBrowserContexts {
   }
 
   async clearProfile(profileId: string) {
-    if (profileId === INCOGNITO_BROWSER_PROFILE_ID) return;
+    if (profileId === INCOGNITO_BROWSER_PROFILE_ID || isAgentEphemeralProfileId(profileId)) return;
     const key = JSON.stringify([profileId, null]);
     const existing = this.clearing.get(key);
     if (existing) return existing;

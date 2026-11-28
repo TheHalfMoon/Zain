@@ -1,6 +1,6 @@
 import * as NodeEvents from "node:events";
 
-import { INCOGNITO_BROWSER_PROFILE_ID } from "@thehalfmoon/contracts";
+import { INCOGNITO_BROWSER_PROFILE_ID, makeAgentEphemeralProfileId } from "@thehalfmoon/contracts";
 import { chromium, type Browser, type BrowserContext, type BrowserType } from "playwright-core";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -292,5 +292,22 @@ describe("ServerBrowserContexts", () => {
     await pool.close();
     expect(browser.close).toHaveBeenCalledTimes(1);
     expect(browser.contexts[0]?.close).toHaveBeenCalled();
+  });
+
+  it("treats zain-agent-* profile ids as non-persistent ephemeral contexts (BRW-AT-04)", async () => {
+    const browser = makeBrowser();
+    launches.launch.mockResolvedValue(browser as unknown as Browser);
+    const pool = new ServerBrowserContexts(options());
+    const agentProfile = makeAgentEphemeralProfileId("run-1");
+
+    const agentContext = await pool.contextFor(agentProfile);
+    expect(agentContext).toBeDefined();
+    expect(launches.persistent).not.toHaveBeenCalled();
+    expect(launches.mkdir).not.toHaveBeenCalled();
+    expect(browser.newContext).toHaveBeenCalledTimes(1);
+
+    await pool.clearProfile(agentProfile);
+    expect(launches.rm).not.toHaveBeenCalled();
+    await pool.close();
   });
 });

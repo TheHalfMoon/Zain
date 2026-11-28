@@ -33,7 +33,12 @@ import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
-import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
+import {
+  PreviewEvaluateToolkit,
+  PreviewSnapshotToolkit,
+  PreviewStandardToolkit,
+  PreviewToolkit,
+} from "./tools.ts";
 
 /** Whether a preview the agent
  * said nothing about surfaces is the user's `browserAutoShowFloatingPreview`
@@ -238,14 +243,6 @@ const handlers = {
       ),
     ),
   ),
-  preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, ...input }) =>
-    invoke<unknown>("evaluate", input, undefined, tabId).pipe(
-      Effect.map(({ result, toolIcon }) => ({
-        value: result ?? null,
-        ...(toolIcon ? { toolIcon } : {}),
-      })),
-    ),
-  ),
   preview_wait_for: McpToolAccess.readsAsCaller((input) =>
     invokeTargeted<object>("waitFor", input, input.timeoutMs),
   ),
@@ -275,3 +272,26 @@ export const layerStandard = McpToolAccess.toLayer(PreviewStandardToolkit, stand
 export const layerSnapshot = McpToolAccess.toLayer(PreviewSnapshotToolkit, {
   preview_snapshot,
 });
+
+export type PreviewEvaluateLane = "agent" | "preview" | "test";
+
+/** `preview_evaluate` is default-off for agent sessions and permitted only on explicit Preview/Test lanes (`Y-00`). */
+export const layerEvaluate = (lane: PreviewEvaluateLane = "agent") =>
+  McpToolAccess.toLayer(PreviewEvaluateToolkit, {
+    preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, ...input }) =>
+      Effect.gen(function* () {
+        if (lane === "agent") {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "preview_evaluate is disabled in the agent lane; use preview_snapshot and preview_act.",
+          });
+        }
+        const { result, toolIcon } = yield* invoke<unknown>("evaluate", input, undefined, tabId);
+        return {
+          value: result ?? null,
+          ...(toolIcon ? { toolIcon } : {}),
+        };
+      }),
+    ),
+  });

@@ -115,6 +115,27 @@ describe("BrowserSession", () => {
     }).pipe(Effect.provide(layer)),
   );
 
+  it.effect(
+    "forces agent partitions to ephemeral zain-agent-* names distinct from profiles (BRW-AT-04)",
+    () =>
+      Effect.gen(function* () {
+        const browserSessions = yield* BrowserSession.BrowserSession;
+
+        const humanDefault = yield* browserSessions.getPartition("env-1", true);
+        const humanProfile = yield* browserSessions.getPartition("env-1", true, "profile");
+        // Even when persistent=true is passed, the agent namespace must never produce a persist: partition.
+        const agentForcedEphemeral = yield* browserSessions.getPartition("env-1", true, "agent");
+        const agentEphemeral = yield* browserSessions.getPartition("env-1", false, "agent");
+
+        assert.strictEqual(agentForcedEphemeral, agentEphemeral);
+        assert.isTrue(agentEphemeral.startsWith("zain-agent-"));
+        assert.isFalse(agentEphemeral.startsWith("persist:"));
+        assert.notStrictEqual(agentEphemeral, humanDefault);
+        assert.notStrictEqual(agentEphemeral, humanProfile);
+        assert.isTrue(browserSessions.isPartition(agentEphemeral));
+      }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("keeps the guest's effective User-Agent equal to Electron's native one", () =>
     Effect.gen(function* () {
       const nativeUserAgent =

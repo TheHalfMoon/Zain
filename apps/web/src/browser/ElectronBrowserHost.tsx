@@ -5,6 +5,8 @@ import {
   type DesktopPreviewOpenLinkEvent,
   type EnvironmentId,
   FILL_PREVIEW_VIEWPORT,
+  isAgentEphemeralProfileId,
+  makeAgentEphemeralProfileId,
 } from "@thehalfmoon/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@thehalfmoon/client-runtime/state/runtime";
@@ -136,6 +138,13 @@ export function ElectronBrowserHost() {
     <div className="contents" data-electron-browser-host>
       {sessions.map(({ threadRef, snapshot, runtimeTabId, pictureInPicture, zoomFactor }) => {
         const url = snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url;
+        // Agent-owned tabs must stay in an ephemeral zain-agent-* partition and never inherit human Preview profiles.
+        const effectiveProfileId =
+          snapshot.automationOwner !== undefined
+            ? isAgentEphemeralProfileId(snapshot.profileId)
+              ? snapshot.profileId
+              : makeAgentEphemeralProfileId(snapshot.automationOwner)
+            : snapshot.profileId;
         return (
           <AuthorizedBrowserWebview
             key={runtimeTabId}
@@ -145,7 +154,7 @@ export function ElectronBrowserHost() {
             initialUrl={url}
             viewport={snapshot.viewport ?? FILL_PREVIEW_VIEWPORT}
             pictureInPicture={pictureInPicture}
-            profileId={snapshot.profileId}
+            profileId={effectiveProfileId}
             zoomFactor={zoomFactor}
             serverDriven={snapshot.runtime === "server"}
             {...(snapshot.runtime === "server"
