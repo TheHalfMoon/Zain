@@ -176,6 +176,9 @@ function makeAcpRegistryRuntime(
     });
 }
 
+const CLAUDE_ACP_COMMAND_RE = /^claude-agent-acp(?:\.(?:exe|cmd|mjs|cjs|js))?$/i;
+const CLAUDE_ACP_ARG_RE = /(?:^|[\\/])claude-agent-acp(?:[\\/]|(?:\.(?:exe|cmd|mjs|cjs|js))?$)/i;
+
 export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(function* (
   options: AcpRegistryAdapterV2Options,
 ) {
@@ -195,9 +198,8 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
   const isClaude =
     registryAgentId === "claude-acp" ||
     (options.settings.source === "local" &&
-      /^claude-agent-acp(\.exe|\.cmd)?$/i.test(
-        options.settings.commandPath.split(/[\\/]/).pop() ?? "",
-      ));
+      (CLAUDE_ACP_COMMAND_RE.test(options.settings.commandPath.split(/[\\/]/).pop() ?? "") ||
+        options.settings.commandArgs.some((arg) => CLAUDE_ACP_ARG_RE.test(arg.trim()))));
   const runtimeOptions = isClaude
     ? {
         ...options,

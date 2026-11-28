@@ -1,11 +1,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
-import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientResponse, UrlParams } from "effect/http";
 import { describe, expect, it } from "vite-plus/test";
 
 import * as ClaudeResetCredits from "./claudeResetCredits.ts";
@@ -18,7 +15,7 @@ const grant = (overrides: Record<string, unknown>) => ({
   ...overrides,
 });
 
-const writeLogin = Effect.gen(function* () {
+const makeTrackedCredentialsFixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* fs.makeTempDirectoryScoped();
@@ -28,14 +25,41 @@ const writeLogin = Effect.gen(function* () {
   );
   const accountConfigPath = path.join(directory, ".claude.json");
   yield* fs.writeFileString(accountConfigPath, '{"oauthAccount":{"organizationUuid":"org-1"}}');
-  return { configDir: directory, accountConfigPath };
-});
 
-const respond = (status: number, body: unknown) =>
-  HttpClient.make((request) =>
-    Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body, { status }))),
-  );
-const refuseRequests = HttpClient.make(() => Effect.die("must not send a request"));
+  const accessedPaths: string[] = [];
+  const recordPath = (targetPath: string): void => {
+    accessedPaths.push(targetPath);
+  };
+  const auditedFs: FileSystem.FileSystem = {
+    ...fs,
+    access: (targetPath, options) => {
+      recordPath(targetPath);
+      return fs.access(targetPath, options);
+    },
+    exists: (targetPath) => {
+      recordPath(targetPath);
+      return fs.exists(targetPath);
+    },
+    open: (targetPath, options) => {
+      recordPath(targetPath);
+      return fs.open(targetPath, options);
+    },
+    readFile: (targetPath) => {
+      recordPath(targetPath);
+      return fs.readFile(targetPath);
+    },
+    readFileString: (targetPath, encoding) => {
+      recordPath(targetPath);
+      return fs.readFileString(targetPath, encoding);
+    },
+    stat: (targetPath) => {
+      recordPath(targetPath);
+      return fs.stat(targetPath);
+    },
+  };
+
+  return { configDir: directory, accountConfigPath, accessedPaths, auditedFs };
+});
 
 describe("claudeResetCreditsToContract", () => {
   it("counts live grants and pins the next usable one", () => {
@@ -87,133 +111,60 @@ describe("claudeResetCreditsToContract", () => {
   });
 });
 
-effectIt.layer(NodeServices.layer)("readClaudeResetCredits", (it) => {
-  it.effect("reads the grants with the CLI's request", () =>
+effectIt.layer(NodeServices.layer)("readClaudeResetCredits (T7 no-read enforcement)", (it) => {
+  it.effect("returns undefined without reading .credentials.json", () =>
     Effect.gen(function* () {
-      const { configDir } = yield* writeLogin;
-      const client = HttpClient.make((request) => {
-        expect(request.method).toBe("GET");
-        expect(request.url).toBe("https://api.anthropic.com/api/oauth/usage");
-        expect(UrlParams.toString(request.urlParams)).toBe("cedar_ember=1&skip_spend=1");
-        expect(request.headers.authorization).toBe("Bearer oauth-token");
-        expect(request.headers["anthropic-beta"]).toBe("oauth-2025-04-20");
-        expect(request.headers["user-agent"]).toBe("claude-cli/2.1.0 (external, cli)");
-        return Effect.succeed(
-          HttpClientResponse.fromWeb(
-            request,
-            Response.json({
-              cedar_ember: { eligible: true, next_grant_id: "grant_a", grants: [grant({})] },
-            }),
-          ),
-        );
-      });
+      const { configDir, accessedPaths, auditedFs } = yield* makeTrackedCredentialsFixture;
       const credits = yield* ClaudeResetCredits.readClaudeResetCredits(configDir, "2.1.0").pipe(
-        Effect.provideService(HostProcess.Platform, "linux"),
-        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provideService(FileSystem.FileSystem, auditedFs),
       );
-      expect(credits).toEqual({ availableCount: 1, nextCreditId: "grant_a" });
-    }),
-  );
-
-  it.effect("reads nothing from keychain logins or failed requests", () =>
-    Effect.gen(function* () {
-      const { configDir } = yield* writeLogin;
-      const darwin = yield* ClaudeResetCredits.readClaudeResetCredits(configDir, "2.1.0").pipe(
-        Effect.provideService(HostProcess.Platform, "darwin"),
-        Effect.provideService(HttpClient.HttpClient, refuseRequests),
-      );
-      const limited = yield* ClaudeResetCredits.readClaudeResetCredits(configDir, "2.1.0").pipe(
-        Effect.provideService(HostProcess.Platform, "linux"),
-        Effect.provideService(HttpClient.HttpClient, respond(429, {})),
-      );
-      expect([darwin, limited]).toEqual([undefined, undefined]);
+      expect(credits).toBeUndefined();
+      expect(accessedPaths.some((p) => p.endsWith(".credentials.json"))).toBe(false);
     }),
   );
 });
 
-const ClaimBody = Schema.fromJsonString(
-  Schema.Struct({ program: Schema.String, grant_id: Schema.String, request_id: Schema.String }),
-);
-const decodeClaimBody = Schema.decodeEffect(ClaimBody);
-
-const consume = (client: HttpClient.HttpClient, ids = { grantId: "grant_a", requestId: "r-1" }) =>
-  Effect.gen(function* () {
-    const login = yield* writeLogin;
-    return yield* ClaudeResetCredits.consumeClaudeResetCredit({
-      ...login,
-      version: "2.1.0",
-      ...ids,
-    }).pipe(
-      Effect.provideService(HostProcess.Platform, "linux"),
-      Effect.provideService(HttpClient.HttpClient, client),
-      Effect.result,
-    );
-  });
-
-effectIt.layer(NodeServices.layer)("consumeClaudeResetCredit", (it) => {
-  it.effect("claims the grant for the organization", () =>
+effectIt.layer(NodeServices.layer)("consumeClaudeResetCredit (T7 no-read enforcement)", (it) => {
+  it.effect("fails closed as signedOut without reading .credentials.json", () =>
     Effect.gen(function* () {
-      const client = HttpClient.make((request) =>
-        Effect.gen(function* () {
-          expect(request.method).toBe("POST");
-          expect(request.url).toBe(
-            "https://api.anthropic.com/api/organizations/org-1/reset_rate_limits",
-          );
-          expect(request.headers.authorization).toBe("Bearer oauth-token");
-          const body =
-            request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
-          expect(yield* decodeClaimBody(body)).toEqual({
-            program: "cedar_ember",
-            grant_id: "grant_a",
-            request_id: "r-1",
-          });
-          return HttpClientResponse.fromWeb(request, Response.json({ result: "reset" }));
-        }).pipe(Effect.orDie),
-      );
-      expect(yield* consume(client)).toMatchObject({ _tag: "Success", success: "reset" });
+      const { configDir, accountConfigPath, accessedPaths, auditedFs } =
+        yield* makeTrackedCredentialsFixture;
+      const result = yield* ClaudeResetCredits.consumeClaudeResetCredit({
+        configDir,
+        accountConfigPath,
+        version: "2.1.0",
+        grantId: "grant_a",
+        requestId: "r-1",
+      }).pipe(Effect.provideService(FileSystem.FileSystem, auditedFs), Effect.result);
+      expect(result._tag).toBe("Failure");
+      if (result._tag === "Failure") {
+        expect(result.failure.reason).toBe("signedOut");
+        expect(ClaudeResetCredits.isSettledClaudeResetCreditFailure(result.failure)).toBe(true);
+      }
+      expect(accessedPaths.some((p) => p.endsWith(".credentials.json"))).toBe(false);
     }),
   );
 
-  it.effect("maps each answer to an outcome or a failure", () =>
+  it.effect("refuses malformed ids before failing closed", () =>
     Effect.gen(function* () {
-      for (const [result, outcome] of [
-        ["not_limited", "nothingToReset"],
-        ["already_used", "alreadyRedeemed"],
-        ["ineligible", "noCredit"],
-      ] as const) {
-        expect(yield* consume(respond(200, { result }))).toMatchObject({ success: outcome });
-      }
-      for (const client of [
-        respond(200, { result: "cooldown" }),
-        respond(429, {}),
-        respond(401, {}),
-      ]) {
-        const result = yield* consume(client);
-        expect(result).toMatchObject({ _tag: "Failure" });
-        if (result._tag === "Failure") {
-          expect(ClaudeResetCredits.isSettledClaudeResetCreditFailure(result.failure)).toBe(true);
-        }
-      }
-      for (const client of [respond(500, {}), respond(200, { result: "unavailable" })]) {
-        const unanswered = yield* consume(client);
-        expect(unanswered).toMatchObject({ _tag: "Failure" });
-        if (unanswered._tag === "Failure") {
-          expect(ClaudeResetCredits.isSettledClaudeResetCreditFailure(unanswered.failure)).toBe(
-            false,
-          );
-        }
-      }
-    }),
-  );
-
-  it.effect("refuses malformed ids without sending anything", () =>
-    Effect.gen(function* () {
+      const { configDir, accountConfigPath, accessedPaths, auditedFs } =
+        yield* makeTrackedCredentialsFixture;
       for (const ids of [
         { grantId: "Bad Grant", requestId: "r-1" },
         { grantId: "grant_a", requestId: "has space" },
       ]) {
-        expect(yield* consume(refuseRequests, ids)).toMatchObject({ _tag: "Failure" });
+        const result = yield* ClaudeResetCredits.consumeClaudeResetCredit({
+          configDir,
+          accountConfigPath,
+          version: "2.1.0",
+          ...ids,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, auditedFs), Effect.result);
+        expect(result._tag).toBe("Failure");
+        if (result._tag === "Failure") {
+          expect(result.failure.reason).toBe("malformedCredit");
+        }
       }
+      expect(accessedPaths.some((p) => p.endsWith(".credentials.json"))).toBe(false);
     }),
   );
 });

@@ -168,6 +168,12 @@ describe("editing scheduled task branch settings", () => {
     expect(draft.baseRef).toBe("release");
     expect(draft.startFromOrigin).toBe(false);
   });
+  it("clamps legacy full-access runtimeMode to Supervised when loading task into draft (F-07 / UI-01)", () => {
+    const draft = taskToDraft(legacyTask);
+    expect(draft.runtimeMode).toBe("approval-required");
+    const autoDraft = taskToDraft({ ...legacyTask, runtimeMode: "auto" });
+    expect(autoDraft.runtimeMode).toBe("auto");
+  });
 });
 
 describe("one-time scheduled tasks", () => {

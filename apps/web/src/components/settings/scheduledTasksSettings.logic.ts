@@ -1,5 +1,6 @@
 import { isWebhookDedupeTemplate } from "@thehalfmoon/contracts";
 import {
+  clampSelectableRuntimeMode,
   EnvironmentId,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   type ProjectId,
@@ -265,7 +266,7 @@ export function taskToDraft(task: ScheduledTask): DraftState {
         ? task.workspaceStrategy.worktreePath
         : "",
     modelKey: `${task.modelSelection.instanceId}:${task.modelSelection.model}`,
-    runtimeMode: task.runtimeMode,
+    runtimeMode: clampSelectableRuntimeMode(task.runtimeMode),
     interactionMode: task.interactionMode,
     baseModelSelection: task.modelSelection,
     ...(schedule.type === "webhook" && schedule.signature !== null

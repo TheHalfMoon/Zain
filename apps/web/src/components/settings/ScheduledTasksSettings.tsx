@@ -33,6 +33,7 @@ import {
   type WebhookFilterDraft,
 } from "@thehalfmoon/client-runtime/scheduled-task-webhook";
 import {
+  clampSelectableRuntimeMode,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
@@ -1359,9 +1360,12 @@ function ScheduledTaskEditorForm({
       workspaceStrategy,
       modelSelection,
       // Tasks have no mode picker; a mode above the administrator's ceiling would fail every run.
-      runtimeMode:
-        clampManagedRuntimeMode(environment?.serverConfig?.managedPolicy, draft.runtimeMode) ??
-        draft.runtimeMode,
+      runtimeMode: clampSelectableRuntimeMode(
+        clampManagedRuntimeMode(
+          environment?.serverConfig?.managedPolicy,
+          clampSelectableRuntimeMode(draft.runtimeMode),
+        ) ?? clampSelectableRuntimeMode(draft.runtimeMode),
+      ),
       interactionMode: draft.interactionMode,
       creationSource: "web",
     };

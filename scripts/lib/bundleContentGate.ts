@@ -30,14 +30,19 @@ export const FORBIDDEN_PACKAGED_PACKAGE_PREFIXES = [
 const FORBIDDEN_BUNDLED_MODULE_PATH_RE =
   /node_modules[/\\](?:\.pnpm[/\\][^/\\]+[/\\]node_modules[/\\])?(@anthropic-ai[/\\+]claude-agent-sdk|@cursor[/\\+]sdk|@clerk[/\\+]electron-passkeys|electron-webauthn|@electron-webauthn[/\\+][^/\\]+|heic-to)(?:[/\\]|["'`]|$)/;
 
-const FORBIDDEN_REQUIRE_OR_IMPORT_RE =
-  /\b(?:require|import)\s*\(\s*["'`](@anthropic-ai\/claude-agent-sdk(?:\/[^"'`]*)?|@cursor\/sdk(?:\/[^"'`]*)?|@clerk\/electron-passkeys|electron-webauthn|@electron-webauthn\/[^"'`]+|heic-to(?:\/[^"'`]*)?)["'`]\s*\)|from\s+["'`](@anthropic-ai\/claude-agent-sdk(?:\/[^"'`]*)?|@cursor\/sdk(?:\/[^"'`]*)?|@clerk\/electron-passkeys|electron-webauthn|@electron-webauthn\/[^"'`]+|heic-to(?:\/[^"'`]*)?)["'`]/;
+const FORBIDDEN_SPECIFIER_PATTERN =
+  "@anthropic-ai\\/claude-agent-sdk(?:\\/[^\"'`]*)?|@cursor\\/sdk(?:\\/[^\"'`]*)?|@clerk\\/electron-passkeys|electron-webauthn|@electron-webauthn\\/[^\"'`]+|heic-to(?:\\/[^\"'`]*)?";
+
+const FORBIDDEN_REQUIRE_OR_IMPORT_RE = new RegExp(
+  `\\b(?:require|import|createRequire\\([^)]*\\))\\s*\\(\\s*["'\`](${FORBIDDEN_SPECIFIER_PATTERN})["'\`]\\s*\\)|from\\s+["'\`](${FORBIDDEN_SPECIFIER_PATTERN})["'\`]`,
+);
 
 const FORBIDDEN_FAST_SUBSTRING_RE =
   /claude-agent-sdk|@cursor[/\\+]sdk|electron-passkeys|electron-webauthn|heic-to/;
 
 const PackageManifestDependencies = Schema.Struct({
   dependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  optionalDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 const decodePackageManifestDependencies = Schema.decodeUnknownSync(
   Schema.fromJsonString(PackageManifestDependencies),
@@ -81,55 +86,81 @@ function isForbiddenPackageId(id: string): boolean {
  * and `SEE LICENSE` / `UNLICENSED` strings return false.
  */
 export function isApprovedLicenseExpression(raw: string): boolean {
-  const tokens = raw.match(/\(|\)|[A-Za-z0-9./+-]+/g);
-  if (!tokens || tokens.length === 0) return false;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return false;
+
+  const tokens: string[] = [];
+  const tokenPattern = /\s+|\(|\)|[A-Za-z0-9./+-]+|./gy;
+  let match: RegExpExecArray | null;
+  while ((match = tokenPattern.exec(trimmed)) !== null) {
+    const token = match[0];
+    if (/^\s+$/.test(token)) continue;
+    if (token === "(" || token === ")" || /^[A-Za-z0-9./+-]+$/.test(token)) {
+      tokens.push(token);
+      continue;
+    }
+    return false;
+  }
+  if (tokens.length === 0) return false;
 
   let index = 0;
   const peek = (): string | undefined => tokens[index];
   const consume = (): string | undefined => tokens[index++];
+  const isKeyword = (token: string | undefined): boolean => {
+    const upper = token?.toUpperCase();
+    return upper === "AND" || upper === "OR" || upper === "WITH";
+  };
 
-  const parseOr = (): boolean => {
+  const parseOr = (): boolean | null => {
     let result = parseAnd();
+    if (result === null) return null;
     while (peek()?.toUpperCase() === "OR") {
       consume();
       const right = parseAnd();
+      if (right === null) return null;
       result = result || right;
     }
     return result;
   };
 
-  const parseAnd = (): boolean => {
+  const parseAnd = (): boolean | null => {
     let result = parseAtom();
+    if (result === null) return null;
     while (peek()?.toUpperCase() === "AND") {
       consume();
       const right = parseAtom();
+      if (right === null) return null;
       result = result && right;
     }
     return result;
   };
 
-  const parseAtom = (): boolean => {
+  const parseAtom = (): boolean | null => {
     const token = consume();
-    if (!token) return false;
+    if (!token) return null;
     if (token === "(") {
       const inner = parseOr();
-      if (consume() !== ")") return false;
+      if (inner === null || consume() !== ")") return null;
       return inner;
     }
-    if (token === ")" || token.toUpperCase() === "AND" || token.toUpperCase() === "OR") {
-      return false;
+    if (token === ")" || isKeyword(token)) {
+      return null;
     }
+    let exceptionApproved = true;
     // Consume SPDX `WITH <exception>` if present; both base license and exception must be approved.
     if (peek()?.toUpperCase() === "WITH") {
       consume();
       const exception = consume();
-      if (!exception || !APPROVED_SPDX_EXCEPTIONS.has(exception.toLowerCase())) return false;
+      if (!exception || exception === "(" || exception === ")" || isKeyword(exception)) {
+        return null;
+      }
+      exceptionApproved = APPROVED_SPDX_EXCEPTIONS.has(exception.toLowerCase());
     }
-    return APPROVED_PERMISSIVE_SPDX.has(token.toLowerCase());
+    return exceptionApproved && APPROVED_PERMISSIVE_SPDX.has(token.toLowerCase());
   };
 
   const approved = parseOr();
-  return approved && index === tokens.length;
+  return approved === true && index === tokens.length;
 }
 
 export function scanCompiledBundleSourceForForbiddenPackages(
@@ -199,21 +230,35 @@ async function listBundleFiles(rootDir: string): Promise<ReadonlyArray<string>> 
   return files.sort();
 }
 
+async function directoryExists(dir: string): Promise<boolean> {
+  try {
+    const stat = await NodeFSP.stat(dir);
+    return stat.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export async function runBundleAndStageContentGate(repoRoot: string): Promise<{
   readonly scannedFileCount: number;
   readonly violations: ReadonlyArray<string>;
 }> {
   const violations: string[] = [];
-  const scanDirs = [
-    NodePath.join(repoRoot, "apps/server/dist"),
-    NodePath.join(repoRoot, "apps/web/dist"),
+  const scanDirs: ReadonlyArray<{ readonly rel: string; readonly required: boolean }> = [
+    { rel: "apps/server/dist", required: true },
+    { rel: "apps/web/dist", required: true },
+    { rel: "apps/desktop/dist-electron", required: false },
   ];
 
   let scannedFileCount = 0;
-  for (const dir of scanDirs) {
+  for (const spec of scanDirs) {
+    const dir = NodePath.join(repoRoot, spec.rel);
+    if (!spec.required && !(await directoryExists(dir))) {
+      continue;
+    }
     const files = await listBundleFiles(dir);
     if (files.length === 0) {
-      violations.push(`Missing built bundle output in ${NodePath.relative(repoRoot, dir)}`);
+      violations.push(`Missing built bundle output in ${spec.rel}`);
       continue;
     }
     scannedFileCount += files.length;
@@ -234,28 +279,46 @@ export async function runBundleAndStageContentGate(repoRoot: string): Promise<{
       }),
     );
   }
+
+  for (const manifestRel of [
+    "apps/server/package.json",
+    "apps/desktop/package.json",
+    "apps/web/package.json",
+  ] as const) {
+    const manifest = decodePackageManifestDependencies(
+      await NodeFSP.readFile(NodePath.join(repoRoot, manifestRel), "utf8"),
+    );
+    for (const [section, deps] of [
+      ["dependencies", manifest.dependencies],
+      ["optionalDependencies", manifest.optionalDependencies],
+    ] as const) {
+      for (const dep of Object.keys(deps ?? {})) {
+        if (isForbiddenPackageId(dep)) {
+          violations.push(`${manifestRel} ${section} declares forbidden package: ${dep}`);
+        }
+      }
+    }
+    if (manifestRel === "apps/server/package.json") {
+      for (const dep of Object.keys(
+        selectCliRuntimeExternalDependencies(manifest.dependencies ?? {}),
+      )) {
+        if (isForbiddenPackageId(dep)) {
+          violations.push(`${manifestRel} staged runtime dependency: ${dep}`);
+        }
+      }
+    }
+    if (manifestRel === "apps/desktop/package.json") {
+      for (const dep of Object.keys(
+        selectDesktopRuntimeExternalDependencies(manifest.dependencies ?? {}),
+      )) {
+        if (isForbiddenPackageId(dep)) {
+          violations.push(`${manifestRel} staged runtime dependency: ${dep}`);
+        }
+      }
+    }
+  }
+
   violations.sort();
-
-  const serverPkg = decodePackageManifestDependencies(
-    await NodeFSP.readFile(NodePath.join(repoRoot, "apps/server/package.json"), "utf8"),
-  );
-  const serverStaged = selectCliRuntimeExternalDependencies(serverPkg.dependencies ?? {});
-  for (const dep of Object.keys(serverStaged)) {
-    if (isForbiddenPackageId(dep)) {
-      violations.push(`apps/server/package.json staged runtime dependency: ${dep}`);
-    }
-  }
-
-  const desktopPkg = decodePackageManifestDependencies(
-    await NodeFSP.readFile(NodePath.join(repoRoot, "apps/desktop/package.json"), "utf8"),
-  );
-  const desktopStaged = selectDesktopRuntimeExternalDependencies(desktopPkg.dependencies ?? {});
-  for (const dep of Object.keys(desktopStaged)) {
-    if (isForbiddenPackageId(dep)) {
-      violations.push(`apps/desktop/package.json staged runtime dependency: ${dep}`);
-    }
-  }
-
   return { scannedFileCount, violations };
 }
 

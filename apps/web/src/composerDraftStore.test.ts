@@ -2573,4 +2573,69 @@ describe("composerDraftStore attachment references", () => {
       prompt,
     );
   });
+
+  it("clamps legacy full-access runtime modes in persisted drafts, persisted draft threads, and setRuntimeMode", () => {
+    const legacyThreadId = ThreadId.make("thread-legacy-full-access");
+    const legacyDraftKey = threadKeyFor(legacyThreadId, TEST_ENVIRONMENT_ID);
+    const legacyProjectId = ProjectId.make("project-legacy-full-access");
+    const merged = useComposerDraftStore.persist.getOptions().merge!(
+      {
+        draftsByThreadKey: {
+          [legacyDraftKey]: {
+            prompt: "keep prompt",
+            attachments: [],
+            runtimeMode: "full-access",
+          },
+        },
+        draftThreadsByThreadKey: {
+          [legacyDraftKey]: {
+            threadId: legacyThreadId,
+            environmentId: TEST_ENVIRONMENT_ID,
+            projectId: legacyProjectId,
+            logicalProjectKey: `${TEST_ENVIRONMENT_ID}:/tmp/project-legacy-full-access`,
+            createdAt: "2026-08-01T00:00:00.000Z",
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            envMode: "local",
+            startFromOrigin: false,
+            promotedTo: null,
+          },
+        },
+      },
+      useComposerDraftStore.getInitialState(),
+    );
+    expect(merged.draftsByThreadKey[legacyDraftKey]?.runtimeMode).toBe("approval-required");
+    expect(merged.draftThreadsByThreadKey[legacyDraftKey]?.runtimeMode).toBe("approval-required");
+
+    const legacyProjectRef = scopeProjectRef(TEST_ENVIRONMENT_ID, legacyProjectId);
+    const legacyDraftId = DraftId.make("draft-legacy-full-access");
+    useComposerDraftStore.getState().setProjectDraftThreadId(legacyProjectRef, legacyDraftId, {
+      threadId,
+      runtimeMode: "full-access",
+    });
+    expect(
+      useComposerDraftStore.getState().draftThreadsByThreadKey[legacyDraftId]?.runtimeMode,
+    ).toBe("approval-required");
+
+    useComposerDraftStore.getState().setDraftThreadContext(legacyDraftId, {
+      projectRef: legacyProjectRef,
+      runtimeMode: "full-access",
+    });
+    expect(
+      useComposerDraftStore.getState().draftThreadsByThreadKey[legacyDraftId]?.runtimeMode,
+    ).toBe("approval-required");
+
+    useComposerDraftStore.getState().setRuntimeMode(threadRef, "full-access");
+    expect(useComposerDraftStore.getState().draftsByThreadKey[legacyDraftId]?.runtimeMode).toBe(
+      "approval-required",
+    );
+
+    const unmappedThreadId = ThreadId.make("thread-unmapped-runtime-mode");
+    useComposerDraftStore
+      .getState()
+      .setRuntimeMode(scopeThreadRef(TEST_ENVIRONMENT_ID, unmappedThreadId), "full-access");
+    expect(draftFor(unmappedThreadId, TEST_ENVIRONMENT_ID)?.runtimeMode).toBe("approval-required");
+  });
 });

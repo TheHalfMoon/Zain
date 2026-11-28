@@ -1040,6 +1040,17 @@ describe("AcpRegistryAdapterV2", () => {
         "1",
       );
       assert.equal(
+        yield* launchSwitch(
+          {
+            source: "local",
+            commandPath: "node.exe",
+            commandArgs: ["C:\\tools\\claude-agent-acp\\dist\\index.js"],
+          },
+          { PATH: "C:\\Program Files\\nodejs" },
+        ),
+        "1",
+      );
+      assert.equal(
         yield* launchSwitch({ agentId: "claude-acp" }, { CLAUDE_AGENT_ACP_EXPERIMENTAL_V2: "0" }),
         "0",
       );

@@ -8,6 +8,7 @@ import * as Path from "effect/Path";
 
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 
+import * as ClaudeResetCredits from "./claudeResetCredits.ts";
 import {
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
@@ -19,8 +20,85 @@ import {
   ZAIN_CLAUDE_SDK_PATH_ENV,
 } from "./claudeSdkLoader.ts";
 
-function containsCredentialFileReadReference(source: string): boolean {
-  return source.includes(".credentials.json");
+const TEST_OR_FIXTURE_FILE_RE = /\.(?:test|spec|testkit)\.[^./\\]+$/i;
+const PRODUCTION_SOURCE_EXT_RE = /\.(?:ts|tsx|mts|cts|mjs|cjs|js)$/i;
+
+function isNonTestProductionSource(fileName: string): boolean {
+  return PRODUCTION_SOURCE_EXT_RE.test(fileName) && !TEST_OR_FIXTURE_FILE_RE.test(fileName);
+}
+
+const findCredentialFileReadViolations = Effect.fn("claudeSdkLoader.test.findCredentialViolations")(
+  function* (roots: ReadonlyArray<string>) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const violations: string[] = [];
+
+    const walk = (dir: string): Effect.Effect<void, unknown> =>
+      Effect.gen(function* () {
+        const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
+        for (const name of entries) {
+          if (name === "node_modules" || name === "dist" || name === "dist-electron") {
+            continue;
+          }
+          const fullPath = path.join(dir, name);
+          const stat = yield* fs.stat(fullPath).pipe(Effect.orElseSucceed(() => undefined));
+          if (!stat) continue;
+          if (stat.type === "Directory") {
+            yield* walk(fullPath);
+          } else if (isNonTestProductionSource(name)) {
+            const content = yield* fs.readFileString(fullPath);
+            if (content.includes(".credentials.json")) {
+              violations.push(fullPath);
+            }
+          }
+        }
+      });
+
+    for (const root of roots) {
+      yield* walk(root);
+    }
+    return violations;
+  },
+);
+
+function createAuditedFileSystem(inner: FileSystem.FileSystem): {
+  readonly fs: FileSystem.FileSystem;
+  readonly accessedPaths: ReadonlyArray<string>;
+} {
+  const accessedPaths: string[] = [];
+  const record = (target: string): void => {
+    accessedPaths.push(target);
+  };
+  return {
+    accessedPaths,
+    fs: {
+      ...inner,
+      access: (target, options) => {
+        record(target);
+        return inner.access(target, options);
+      },
+      exists: (target) => {
+        record(target);
+        return inner.exists(target);
+      },
+      open: (target, options) => {
+        record(target);
+        return inner.open(target, options);
+      },
+      readFile: (target) => {
+        record(target);
+        return inner.readFile(target);
+      },
+      readFileString: (target, encoding) => {
+        record(target);
+        return inner.readFileString(target, encoding);
+      },
+      stat: (target) => {
+        record(target);
+        return inner.stat(target);
+      },
+    },
+  };
 }
 
 it.layer(NodeServices.layer)(
@@ -31,7 +109,10 @@ it.layer(NodeServices.layer)(
       () =>
         Effect.gen(function* () {
           const error = yield* Effect.tryPromise(() =>
-            loadClaudeAgentSdk({ ZAIN_FORCE_UNCONFIGURED_CLAUDE_SDK: "1" }),
+            loadClaudeAgentSdk({
+              ...process.env,
+              ZAIN_FORCE_UNCONFIGURED_CLAUDE_SDK: "1",
+            }),
           ).pipe(Effect.flip);
           assert.instanceOf(error.cause, ClaudeAgentSdkNotConfiguredError);
           assert.include(String(error.cause), ZAIN_CLAUDE_SDK_PATH_ENV);
@@ -51,6 +132,7 @@ it.layer(NodeServices.layer)(
             name: "@anthropic-ai/claude-agent-sdk",
             version: "0.3.284-user-test",
             type: "module",
+            main: "./index.mjs",
             exports: "./index.mjs",
           }),
         );
@@ -76,6 +158,14 @@ it.layer(NodeServices.layer)(
         assert.strictEqual(Reflect.get(result, "source"), "user-provided-sdk");
         assert.isTrue(Reflect.get(result, "hasPrompt"));
 
+        const loadedFromPkgDir = yield* Effect.promise(() =>
+          loadClaudeAgentSdk({ [ZAIN_CLAUDE_SDK_PATH_ENV]: pkgDir }),
+        );
+        assert.strictEqual(
+          Reflect.get(loadedFromPkgDir.query({ prompt: "pkg", options: {} }), "source"),
+          "user-provided-sdk",
+        );
+
         const loadedFromEntry = yield* Effect.promise(() =>
           loadClaudeAgentSdk({ [ZAIN_CLAUDE_SDK_PATH_ENV]: entryPath }),
         );
@@ -85,7 +175,7 @@ it.layer(NodeServices.layer)(
     );
 
     it.effect(
-      "T7 / CC-T04: never reads ~/.claude/.credentials.json and mutation control fails on planted read",
+      "T7 / CC-T04: never reads ~/.claude/.credentials.json and mutation controls catch planted reads",
       () =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
@@ -94,18 +184,22 @@ it.layer(NodeServices.layer)(
           const claudeDir = path.join(fakeHome, ".claude");
           yield* fs.makeDirectory(claudeDir, { recursive: true });
           const sentinelSecret = "sk-ant-oauth-sentinel-never-read";
+          const credentialsPath = path.join(claudeDir, ".credentials.json");
           yield* fs.writeFileString(
-            path.join(claudeDir, ".credentials.json"),
+            credentialsPath,
             JSON.stringify({ claudeAiOauth: { accessToken: sentinelSecret } }),
           );
 
+          const { fs: auditedFs, accessedPaths } = createAuditedFileSystem(fs);
           const hostEnv = { HOME: fakeHome, USERPROFILE: fakeHome };
           const home = yield* resolveClaudeHomePath({ homePath: "" }, hostEnv).pipe(
             Effect.provideService(HostProcess.HomeDirectory, fakeHome),
+            Effect.provideService(FileSystem.FileSystem, auditedFs),
           );
           assert.strictEqual(home, claudeDir);
           const env = yield* makeClaudeEnvironment({ homePath: "" }, hostEnv).pipe(
             Effect.provideService(HostProcess.HomeDirectory, fakeHome),
+            Effect.provideService(FileSystem.FileSystem, auditedFs),
           );
           const merged = yield* mergeClaudeProcessEnvironment(
             { homePath: "" },
@@ -115,33 +209,52 @@ it.layer(NodeServices.layer)(
             Effect.provideService(HostProcess.HomeDirectory, fakeHome),
             Effect.provideService(HostProcess.Environment, hostEnv),
             Effect.provideService(HostProcess.Platform, "win32"),
+            Effect.provideService(FileSystem.FileSystem, auditedFs),
           );
+          const credits = yield* ClaudeResetCredits.readClaudeResetCredits(claudeDir, "2.1.0").pipe(
+            Effect.provideService(FileSystem.FileSystem, auditedFs),
+          );
+          const claimResult = yield* ClaudeResetCredits.consumeClaudeResetCredit({
+            configDir: claudeDir,
+            accountConfigPath: path.join(claudeDir, ".claude.json"),
+            version: "2.1.0",
+            grantId: "grant_a",
+            requestId: "req-1",
+          }).pipe(Effect.provideService(FileSystem.FileSystem, auditedFs), Effect.result);
+
+          assert.isUndefined(credits);
+          assert.strictEqual(claimResult._tag, "Failure");
           assert.notInclude(JSON.stringify(env), sentinelSecret);
           assert.notInclude(JSON.stringify(merged), sentinelSecret);
-
-          const serverSrc = path.resolve(NodeURL.fileURLToPath(new URL("..", import.meta.url)));
-          const checkedFiles = [
-            path.join(serverSrc, "provider", "claudeSdkLoader.ts"),
-            path.join(serverSrc, "provider", "ClaudeProvider.ts"),
-            path.join(serverSrc, "provider", "Drivers", "ClaudeHome.ts"),
-            path.join(serverSrc, "provider", "Drivers", "ClaudeSkills.ts"),
-            path.join(serverSrc, "provider", "Drivers", "ClaudeExecutable.ts"),
-            path.join(serverSrc, "provider", "Drivers", "claudeUsage.ts"),
-          ];
-          for (const file of checkedFiles) {
-            const content = yield* fs.readFileString(file);
-            assert.isFalse(
-              containsCredentialFileReadReference(content),
-              `${file} must never reference .credentials.json`,
-            );
-          }
-
-          // Mutation control: injected credential read reference triggers detection.
-          assert.isTrue(
-            containsCredentialFileReadReference(
-              'fs.readFileString(path.join(home, ".credentials.json"))',
-            ),
+          assert.isFalse(
+            accessedPaths.some((entry) => entry.endsWith(".credentials.json")),
+            "runtime Claude helpers must never access .credentials.json",
           );
+
+          const repoRoot = path.resolve(
+            NodeURL.fileURLToPath(new URL("../../../..", import.meta.url)),
+          );
+          const prodViolations = yield* findCredentialFileReadViolations([
+            path.join(repoRoot, "apps/server/src"),
+            path.join(repoRoot, "apps/desktop/src"),
+            path.join(repoRoot, "apps/web/src"),
+            path.join(repoRoot, "packages"),
+          ]);
+          assert.deepStrictEqual(prodViolations, []);
+
+          // Mutation control 1: static scanner catches a planted non-test .credentials.json read.
+          const plantedSrcDir = yield* fs.makeTempDirectoryScoped({ prefix: "zain-t7-mutation-" });
+          const plantedFile = path.join(plantedSrcDir, "leak.ts");
+          yield* fs.writeFileString(
+            plantedFile,
+            'export const read = (home: string) => fs.readFileString(path.join(home, ".credentials.json"));\n',
+          );
+          const mutationHits = yield* findCredentialFileReadViolations([plantedSrcDir]);
+          assert.deepStrictEqual(mutationHits, [plantedFile]);
+
+          // Mutation control 2: audited FileSystem detects a direct read of ~/.claude/.credentials.json.
+          yield* auditedFs.readFileString(credentialsPath);
+          assert.isTrue(accessedPaths.some((entry) => entry.endsWith(".credentials.json")));
         }),
     );
   },
