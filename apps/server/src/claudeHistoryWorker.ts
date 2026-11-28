@@ -1,5 +1,6 @@
-import { forkSession, getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
 import * as Schema from "effect/Schema";
+
+import { loadClaudeAgentSdk } from "./provider/claudeSdkLoader.ts";
 
 // Bundled import.meta.main is always true; imports must have no side effects.
 const decodeHistoryOptions = Schema.decodeSync(
@@ -19,6 +20,7 @@ export async function runClaudeHistoryWorker(
 ): Promise<void> {
   const options = decodeHistoryOptions(rawOptions ?? "{}");
   if (!sessionId) throw new Error("Claude history session id is required.");
+  const { forkSession, getSessionMessages } = await loadClaudeAgentSdk();
   const result =
     method === "getSessionMessages"
       ? await getSessionMessages(sessionId, options)

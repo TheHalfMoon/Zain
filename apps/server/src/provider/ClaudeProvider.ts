@@ -17,13 +17,13 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { createModelCapabilities } from "@thehalfmoon/shared/model";
 import { resolveSpawnCommand } from "@thehalfmoon/shared/shell";
 import {
-  query as claudeQuery,
   type Options as ClaudeQueryOptions,
   type SlashCommand as ClaudeSlashCommand,
   type SDKControlGetUsageResponse,
   type SDKUserMessage,
   type SettingSource,
 } from "@anthropic-ai/claude-agent-sdk";
+import { loadClaudeAgentSdk } from "./claudeSdkLoader.ts";
 
 import {
   buildServerProvider,
@@ -334,6 +334,7 @@ const probeClaudeCapabilities = (
     );
     const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
     return yield* Effect.tryPromise(async () => {
+      const { query: claudeQuery } = await loadClaudeAgentSdk(claudeEnvironment);
       const q = claudeQuery({
         // oxlint-disable-next-line require-yield -- never yields, so no prompt reaches the API
         prompt: (async function* (): AsyncGenerator<SDKUserMessage> {

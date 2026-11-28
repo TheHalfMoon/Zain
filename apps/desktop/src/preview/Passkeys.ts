@@ -110,10 +110,13 @@ const isTrustworthyOrigin = (origin: string) => {
 };
 
 // Chromium already delegates to Windows Hello.
-const backendFor = (platform: NodeJS.Platform): PasskeyBackend | undefined =>
-  platform === "darwin" ? macPasskeyBackend : undefined;
+const backendFor = (
+  platform: NodeJS.Platform,
+  overrideBackend?: PasskeyBackend,
+): PasskeyBackend | undefined =>
+  platform === "darwin" ? (overrideBackend ?? macPasskeyBackend) : undefined;
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("PreviewPasskeys.make")(function* (overrideBackend?: PasskeyBackend) {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
 
@@ -128,7 +131,10 @@ const make = Effect.gen(function* () {
           )
       : undefined;
   const keychainAccessGroup = metadata?.touchIdKeychainAccessGroup;
-  const backend = metadata?.browserPasskeys === true ? backendFor(environment.platform) : undefined;
+  const backend =
+    metadata?.browserPasskeys === true
+      ? backendFor(environment.platform, overrideBackend)
+      : undefined;
   const bridgeEnabled = backend !== undefined;
   const sessionsWithHandlers = new WeakSet<Session>();
 
@@ -208,6 +214,9 @@ const make = Effect.gen(function* () {
       return detach;
     },
   });
-}).pipe(Effect.withSpan("PreviewPasskeys.make"));
+});
 
-export const layer = Layer.effect(PreviewPasskeys, make);
+export const makeLayer = (overrideBackend?: PasskeyBackend) =>
+  Layer.effect(PreviewPasskeys, make(overrideBackend));
+
+export const layer = makeLayer();

@@ -15,14 +15,6 @@ import type { SnapShotSource } from "@thehalfmoon/contracts";
 import { hydrateImagesFromPersisted } from "../composerDraftStore";
 import { resizeSnapShotSource } from "./snapShotSource";
 
-const mocks = vi.hoisted(() => ({
-  heicTo: vi.fn(),
-}));
-
-vi.mock("heic-to/csp", () => ({
-  heicTo: mocks.heicTo,
-}));
-
 const originalCreateImageBitmap = globalThis.createImageBitmap;
 const originalOffscreenCanvas = globalThis.OffscreenCanvas;
 
@@ -48,45 +40,6 @@ beforeEach(() => {
 
 function makeFile(sizeBytes: number, type = "image/png"): File {
   return new File([new Uint8Array(sizeBytes).fill(7)], "shot.png", { type });
-}
-
-function makeHeicFile(options?: {
-  name?: string;
-  type?: string;
-  width?: number;
-  height?: number;
-  lastModified?: number;
-}): File {
-  const encoder = new TextEncoder();
-  const makeBox = (name: string, ...contents: Uint8Array[]) => {
-    const bytes = new Uint8Array(8 + contents.reduce((size, content) => size + content.length, 0));
-    new DataView(bytes.buffer).setUint32(0, bytes.length);
-    bytes.set(encoder.encode(name), 4);
-    let offset = 8;
-    for (const content of contents) {
-      bytes.set(content, offset);
-      offset += content.length;
-    }
-    return bytes;
-  };
-
-  const dimensions = new Uint8Array(12);
-  const view = new DataView(dimensions.buffer);
-  view.setUint32(4, options?.width ?? 4000);
-  view.setUint32(8, options?.height ?? 3000);
-  const properties = makeBox("iprp", makeBox("ipco", makeBox("ispe", dimensions)));
-
-  return new File(
-    [
-      makeBox("ftyp", encoder.encode("heic"), new Uint8Array(4)),
-      makeBox("meta", new Uint8Array(4), properties),
-    ],
-    options?.name ?? "photo.heic",
-    {
-      type: options?.type ?? "image/heic",
-      ...(options?.lastModified !== undefined ? { lastModified: options.lastModified } : {}),
-    },
-  );
 }
 
 function stubCanvasPipeline(
@@ -135,7 +88,6 @@ function stubCanvasPipeline(
 }
 
 afterEach(() => {
-  mocks.heicTo.mockReset();
   vi.unstubAllGlobals();
   globalThis.createImageBitmap = originalCreateImageBitmap;
   globalThis.OffscreenCanvas = originalOffscreenCanvas;
@@ -263,69 +215,18 @@ describe("composer image thumbnails", () => {
 });
 
 describe("HEIC attachment preparation", () => {
-  it("converts a HEIC photo with a missing MIME type into a named JPEG", async () => {
-    const original = makeHeicFile({
-      name: "IMG_1234.HEIC",
-      type: "",
-      lastModified: 123,
-    });
-    mocks.heicTo.mockResolvedValueOnce(
-      new Blob([new Uint8Array([4, 5, 6, 7])], { type: "image/jpeg" }),
-    );
-
-    const result = await prepareImageForAttachment(original, 1024);
-
-    expect(mocks.heicTo).toHaveBeenCalledWith({
-      blob: original,
-      type: "image/jpeg",
-      quality: 0.92,
-    });
-    expect(result.ok && result.file.name).toBe("IMG_1234.jpg");
-    expect(result.ok && result.file.type).toBe("image/jpeg");
-    expect(result.ok && result.file.size).toBe(4);
-    expect(result.ok && result.file.lastModified).toBe(123);
-    expect(result.ok && result.recompressed).toBe(true);
-  });
-
-  it("compresses JPEG intermediates above the source safety ceiling", async () => {
-    const original = makeHeicFile({
-      name: "large.heic",
-      type: "image/heic",
-    });
-    mocks.heicTo.mockResolvedValueOnce(
-      new Blob([new Uint8Array(MAX_COMPRESSIBLE_SOURCE_BYTES + 1)], {
-        type: "image/jpeg",
-      }),
-    );
-    const { close } = stubCanvasPipeline(() => 200_000);
-
-    const result = await prepareImageForAttachment(original, 1_000_000);
-
-    expect(result.ok && result.file.name).toBe("large.jpg");
-    expect(result.ok && result.file.type).toBe("image/jpeg");
-    expect(result.ok && result.file.size).toBeLessThanOrEqual(1_000_000);
-    expect(close).toHaveBeenCalled();
-  });
-
-  it("rejects oversized HEIC dimensions before loading the decoder", async () => {
-    const original = makeHeicFile({ width: 16_000, height: 4001 });
-
-    expect(await prepareImageForAttachment(original, 1024)).toEqual({
+  it("fails closed without bundling LGPL heic-to decoder for HEIC photos", async () => {
+    const withEmptyMime = new File(["heic-bytes"], "IMG_1234.HEIC", { type: "" });
+    expect(await prepareImageForAttachment(withEmptyMime, 1024)).toEqual({
       ok: false,
-      reason: "too-large",
+      reason: "unreadable",
     });
-    expect(mocks.heicTo).not.toHaveBeenCalled();
-  });
 
-  it("rejects unsafe HEIC sources before loading the decoder", async () => {
-    const original = new File(["photo"], "large.heic", { type: "image/heic" });
-    Object.defineProperty(original, "size", { value: MAX_COMPRESSIBLE_SOURCE_BYTES + 1 });
-
-    expect(await prepareImageForAttachment(original, 1024)).toEqual({
+    const withHeicMime = new File(["heic-bytes"], "photo.heic", { type: "image/heic" });
+    expect(await prepareImageForAttachment(withHeicMime, 1024)).toEqual({
       ok: false,
-      reason: "too-large",
+      reason: "unreadable",
     });
-    expect(mocks.heicTo).not.toHaveBeenCalled();
   });
 });
 

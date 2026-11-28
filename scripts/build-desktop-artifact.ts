@@ -101,11 +101,7 @@ const StageWorkspaceConfig = Schema.Struct({
 });
 type StageWorkspaceConfig = typeof StageWorkspaceConfig.Type;
 
-// TypeScript is a typings-only peer; pnpm auto-installation would ship a compiler.
-const STAGE_PACKAGE_EXTENSIONS = {
-  "electron-webauthn": { peerDependenciesMeta: { typescript: { optional: true } } },
-  "@electron-webauthn/macos": { peerDependenciesMeta: { typescript: { optional: true } } },
-} as const;
+const STAGE_PACKAGE_EXTENSIONS: NonNullable<StageWorkspaceConfig["packageExtensions"]> = {};
 
 const RepoRoot = Effect.service(Path.Path).pipe(
   Effect.flatMap((path) => path.fromFileUrl(new URL("..", import.meta.url))),

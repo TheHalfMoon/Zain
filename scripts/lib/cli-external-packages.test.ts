@@ -37,11 +37,12 @@ describe("shouldBundleCliDependency", () => {
       "@yuuang/ffi-rs-win32-x64-msvc",
       "@ff-labs/fff-node",
       "@napi-rs/keyring",
-      "@clerk/electron-passkeys",
       "node-addon-api",
+      "@anthropic-ai/claude-agent-sdk",
     ]) {
       assert.strictEqual(shouldBundleCliDependency(id), false, id);
     }
+    assert.strictEqual(isRuntimeExternalCliDependency("@anthropic-ai/claude-agent-sdk"), false);
   });
 
   it("treats prefix-matched siblings as external", () => {

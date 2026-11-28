@@ -10,7 +10,10 @@ const electron = vi.hoisted(() => ({
   showMessageBox: vi.fn(),
   fromWebContents: vi.fn(),
 }));
-const webauthn = vi.hoisted(() => ({ createCredential: vi.fn(), getCredential: vi.fn() }));
+const mockBackend = vi.hoisted(() => ({
+  create: vi.fn(),
+  get: vi.fn(),
+}));
 
 vi.mock("electron", () => ({
   app: { configureWebAuthn: electron.configureWebAuthn },
@@ -18,14 +21,14 @@ vi.mock("electron", () => ({
   BrowserWindow: { fromWebContents: electron.fromWebContents },
   webContents: { fromFrame: () => undefined },
 }));
-vi.mock("electron-webauthn", () => webauthn);
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { PASSKEY_CREATE_CHANNEL, PASSKEY_GET_CHANNEL } from "./GuestProtocol.ts";
+import type { PasskeyBackend } from "./PasskeyBackend.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
 
-const layerFor = (packageJson: object, isPackaged = true) =>
-  PreviewPasskeys.layer.pipe(
+const layerFor = (packageJson: object, isPackaged = true, overrideBackend?: PasskeyBackend) =>
+  PreviewPasskeys.makeLayer(overrideBackend).pipe(
     Layer.provide(
       Layer.succeed(
         DesktopEnvironment.DesktopEnvironment,
@@ -64,25 +67,7 @@ const makeGuest = (origin = "https://accounts.example.com") => {
   return { guest: guest as unknown as Electron.WebContents, mainFrame, handlers, state, call };
 };
 
-const bridgeLayer = layerFor({ zainWebAuthn: { browserPasskeys: true } });
-
-const attestationObject = (authData: ReadonlyArray<number>) => {
-  const text = (value: string) => [0x60 + value.length, ...Buffer.from(value)];
-  const bytes = (value: ReadonlyArray<number>) => [0x58, value.length, ...value];
-  return Buffer.from([
-    0xa3,
-    ...text("fmt"),
-    ...text("packed"),
-    ...text("attStmt"),
-    0xa2,
-    ...text("alg"),
-    0x26,
-    ...text("sig"),
-    ...bytes(Array.from({ length: 70 }, () => 7)),
-    ...text("authData"),
-    ...bytes(authData),
-  ]).toString("base64url");
-};
+const bridgeLayer = layerFor({ zainWebAuthn: { browserPasskeys: true } }, true, mockBackend);
 
 describe("PreviewPasskeys", () => {
   beforeEach(() => {
@@ -96,140 +81,52 @@ describe("PreviewPasskeys", () => {
     vi.useRealTimers();
   });
 
-  it.effect("pins each guest ceremony to the origin of the frame that asked", () =>
+  it.effect("returns NotSupportedError on default macOS backend without electron-webauthn", () =>
+    Effect.gen(function* () {
+      const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
+      assert.isTrue(passkeys.bridgeEnabled);
+      const { guest, call } = makeGuest();
+      passkeys.attachGuest(guest);
+      const publicKey = { challenge: new Uint8Array([1]), rpId: "example.com" };
+
+      assert.deepStrictEqual(yield* call(PASSKEY_CREATE_CHANNEL, publicKey), {
+        success: false,
+        error: "NotSupportedError",
+      });
+      assert.deepStrictEqual(yield* call(PASSKEY_GET_CHANNEL, publicKey), {
+        success: false,
+        error: "NotSupportedError",
+      });
+    }).pipe(Effect.provide(layerFor({ zainWebAuthn: { browserPasskeys: true } }))),
+  );
+
+  it.effect("pins each guest ceremony to the committed origin of the frame that asked", () =>
     Effect.gen(function* () {
       const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
       const { guest, handlers, call } = makeGuest();
-      webauthn.getCredential.mockResolvedValue({
-        success: false,
-        error: "NotAllowedError",
-        errorObject: new Error("native detail"),
-      });
+      mockBackend.get.mockResolvedValue({ success: false, error: "NotAllowedError" });
 
       const detach = passkeys.attachGuest(guest);
       const publicKey = { challenge: new Uint8Array([1]), rpId: "example.com" };
       const result = yield* call(PASSKEY_GET_CHANNEL, publicKey);
 
       assert.deepStrictEqual(result, { success: false, error: "NotAllowedError" });
-      const [sentPublicKey, options] = webauthn.getCredential.mock.calls[0] ?? [];
+      const [sentPublicKey, context] = mockBackend.get.mock.calls[0] ?? [];
       assert.deepStrictEqual(sentPublicKey, publicKey);
-      assert.strictEqual(options.currentOrigin, "https://accounts.example.com");
-      assert.strictEqual(options.topFrameOrigin, "https://accounts.example.com");
-      assert.isTrue(options.isPublicSuffix("com"));
-      assert.isTrue(options.isPublicSuffix("github.io"));
-      assert.isFalse(options.isPublicSuffix("example.com"));
-      assert.isFalse(options.isPublicSuffix("localhost"));
-
-      yield* call(PASSKEY_GET_CHANNEL, { challenge: new Uint8Array([1]) });
-      assert.strictEqual(webauthn.getCredential.mock.calls[1]?.[0].rpId, "accounts.example.com");
+      assert.strictEqual(context?.origin, "https://accounts.example.com");
 
       const forged = yield* call(PASSKEY_CREATE_CHANNEL, publicKey, {
         origin: "https://evil.example",
       });
       assert.deepStrictEqual(forged, { success: false, error: "NotAllowedError" });
-      assert.strictEqual(webauthn.createCredential.mock.calls.length, 0);
+      assert.strictEqual(mockBackend.create.mock.calls.length, 0);
+
+      const malformed = yield* call(PASSKEY_CREATE_CHANNEL, "not-an-object");
+      assert.deepStrictEqual(malformed, { success: false, error: "TypeError" });
+      assert.strictEqual(mockBackend.create.mock.calls.length, 0);
 
       detach();
       assert.strictEqual(handlers.size, 0);
-    }).pipe(Effect.provide(bridgeLayer)),
-  );
-
-  it.effect("registers ES256 keys only and reports their real authenticator data", () =>
-    Effect.gen(function* () {
-      const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
-      const { guest, call } = makeGuest();
-      passkeys.attachGuest(guest);
-      webauthn.createCredential.mockResolvedValue({
-        success: true,
-        data: {
-          credentialId: "AQ",
-          clientDataJSON: "Ag",
-          attestationObject: attestationObject([1, 2, 3, 4]),
-          authData: Buffer.from('{"parsed":true}').toString("base64url"),
-          publicKey: "BQ",
-          publicKeyAlgorithm: -7,
-          transports: ["hybrid", "internal"],
-          extensions: {},
-        },
-      });
-      const publicKey = {
-        challenge: new Uint8Array([1]),
-        pubKeyCredParams: [
-          { type: "public-key", alg: -8 },
-          { type: "public-key", alg: -7 },
-          { type: "public-key", alg: -257 },
-        ],
-      };
-
-      const result = yield* call(PASSKEY_CREATE_CHANNEL, publicKey);
-
-      assert.deepStrictEqual(webauthn.createCredential.mock.calls[0]?.[0].pubKeyCredParams, [
-        { type: "public-key", alg: -7 },
-      ]);
-      assert.deepInclude(result, { success: true });
-      const data = (result as { readonly data: Record<string, unknown> }).data;
-      assert.strictEqual(data.authData, Buffer.from([1, 2, 3, 4]).toString("base64url"));
-      assert.deepStrictEqual(data.transports, []);
-
-      const unsupported = yield* call(PASSKEY_CREATE_CHANNEL, {
-        ...publicKey,
-        pubKeyCredParams: [{ type: "public-key", alg: -8 }],
-      });
-      assert.deepStrictEqual(unsupported, { success: false, error: "NotSupportedError" });
-      assert.strictEqual(webauthn.createCredential.mock.calls.length, 1);
-
-      const malformed = yield* call(PASSKEY_CREATE_CHANNEL, {
-        ...publicKey,
-        pubKeyCredParams: { type: "public-key", alg: -7 },
-      });
-      assert.deepStrictEqual(malformed, { success: false, error: "TypeError" });
-      assert.strictEqual(webauthn.createCredential.mock.calls.length, 1);
-
-      webauthn.createCredential.mockResolvedValueOnce({
-        success: true,
-        data: { credentialId: "AQ", attestationObject: Buffer.from([0x00]).toString("base64url") },
-      });
-      assert.deepStrictEqual(yield* call(PASSKEY_CREATE_CHANNEL, publicKey), {
-        success: false,
-        error: "NotAllowedError",
-      });
-    }).pipe(Effect.provide(bridgeLayer)),
-  );
-
-  it.effect("answers only with a credential the site allowed", () =>
-    Effect.gen(function* () {
-      const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
-      const { guest, call } = makeGuest();
-      passkeys.attachGuest(guest);
-      const assertion = (credentialId: string) => ({
-        success: true,
-        data: {
-          credentialId,
-          clientDataJSON: "Ag",
-          authenticatorData: "Aw",
-          signature: "BA",
-          userHandle: "BQ",
-        },
-      });
-      const publicKey = {
-        challenge: new Uint8Array([1]),
-        rpId: "example.com",
-        allowCredentials: [{ type: "public-key", id: new Uint8Array([1]) }],
-      };
-
-      webauthn.getCredential.mockResolvedValueOnce(assertion("Ag"));
-      const other = yield* call(PASSKEY_GET_CHANNEL, publicKey);
-      assert.deepStrictEqual(other, { success: false, error: "NotAllowedError" });
-
-      webauthn.getCredential.mockResolvedValueOnce(assertion("AQ"));
-      assert.deepInclude(yield* call(PASSKEY_GET_CHANNEL, publicKey), { success: true });
-
-      webauthn.getCredential.mockResolvedValueOnce(assertion("Ag"));
-      const discoverable = yield* call(PASSKEY_GET_CHANNEL, {
-        challenge: new Uint8Array([1]),
-        rpId: "example.com",
-      });
-      assert.deepInclude(discoverable, { success: true });
     }).pipe(Effect.provide(bridgeLayer)),
   );
 
@@ -250,12 +147,12 @@ describe("PreviewPasskeys", () => {
       passkeys.attachGuest(page.guest);
       page.state.focused = false;
       assert.deepStrictEqual(yield* page.call(PASSKEY_GET_CHANNEL, publicKey), notAllowed);
-      assert.strictEqual(webauthn.getCredential.mock.calls.length, 0);
+      assert.strictEqual(mockBackend.get.mock.calls.length, 0);
 
       page.state.focused = true;
       let finish: (value: unknown) => void = () => {};
       const ceremonyStarted = Promise.withResolvers<void>();
-      webauthn.getCredential.mockImplementationOnce(() => {
+      mockBackend.get.mockImplementationOnce(() => {
         ceremonyStarted.resolve();
         return new Promise((resolve) => (finish = resolve));
       });
