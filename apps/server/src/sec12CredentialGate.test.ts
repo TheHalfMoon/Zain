@@ -200,6 +200,22 @@ describe("F-22 / SEC12-01: secrets at rest, log/trace redaction & heap snapshot 
         const wrappedTracerLogger = ServerLogger.redactingCredentials(Logger.tracerLogger);
 
         yield* Effect.gen(function* () {
+          const errorWithCause = Object.assign(
+            new Error(`Outer error ${CANARY_SECRETS[0]}`, {
+              cause: {
+                authorization: `Bearer ${CANARY_SECRETS[4]}`,
+                nestedError: new Error(`Inner cause ${CANARY_SECRETS[2]}`),
+              },
+            }),
+            {
+              apiKey: CANARY_SECRETS[1],
+              refresh_token: CANARY_SECRETS[6],
+            },
+          );
+          const benignErrorWithSensitiveExtra = Object.assign(new Error("Benign wrapper message"), {
+            apiKey: CANARY_SECRETS[1],
+            refresh_token: CANARY_SECRETS[6],
+          });
           yield* Effect.annotateCurrentSpan({
             "http.url": `https://127.0.0.1:3773/ws?wsTicket=${CANARY_SECRETS[4]}&api_key=${CANARY_SECRETS[5]}`,
             payload: JSON.stringify({ apiKey: CANARY_SECRETS[6] }),
@@ -207,6 +223,8 @@ describe("F-22 / SEC12-01: secrets at rest, log/trace redaction & heap snapshot 
               apiKey: CANARY_SECRETS[6],
               err: new Error(`Nested span err ${CANARY_SECRETS[0]}`),
             },
+            errorWithCause,
+            benignErrorWithSensitiveExtra,
           });
           yield* Effect.logError(
             `Auth error Bearer ${CANARY_SECRETS[4]} ANTHROPIC_API_KEY=${CANARY_SECRETS[5]} ${CANARY_SECRETS[0]} ${CANARY_SECRETS[1]}`,
@@ -214,6 +232,8 @@ describe("F-22 / SEC12-01: secrets at rest, log/trace redaction & heap snapshot 
           ).pipe(
             Effect.annotateLogs({
               jsonPayload: JSON.stringify({ apiKey: CANARY_SECRETS[6] }),
+              errorWithCause,
+              benignErrorWithSensitiveExtra,
             }),
           );
           yield* Effect.failCause(

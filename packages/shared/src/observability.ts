@@ -485,7 +485,27 @@ export function redactStructuredCredentials(
       value.cause === undefined
         ? undefined
         : redactStructuredCredentials(value.cause, seen, depth + 1);
+    const errorDescriptors = Object.getOwnPropertyDescriptors(value);
+    let extraChanged = false;
+    for (const [entryKey, descriptor] of Object.entries(errorDescriptors)) {
+      if (
+        !descriptor.enumerable ||
+        !("value" in descriptor) ||
+        entryKey === "name" ||
+        entryKey === "message" ||
+        entryKey === "stack" ||
+        entryKey === "cause"
+      ) {
+        continue;
+      }
+      const nextVal = redactNamedEntry(entryKey, descriptor.value, seen, depth + 1);
+      if (nextVal !== descriptor.value) {
+        extraChanged = true;
+      }
+      Object.defineProperty(clone, entryKey, { ...descriptor, value: nextVal });
+    }
     if (
+      !extraChanged &&
       scrubbedMessage === value.message &&
       scrubbedStack === value.stack &&
       scrubbedCause === value.cause

@@ -199,11 +199,29 @@ export class SecretKeyringBackend extends Context.Service<
   }
 >()("zain/auth/ServerSecretStore/SecretKeyringBackend") {}
 
+export interface RawKeyringPasswordStore {
+  readonly getPassword: (service: string, account: string) => Promise<string | null | undefined>;
+  readonly setPassword: (service: string, account: string, password: string) => Promise<void>;
+  readonly deleteCredential: (service: string, account: string) => Promise<boolean | void>;
+}
+
 const BASE64URL_RE = /^[A-Za-z0-9_-]*$/;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 // Windows Credential Manager enforces CRED_MAX_CREDENTIAL_BLOB_SIZE = 2560 UTF-16LE bytes (1280 chars).
 // Encoding 768 raw bytes as base64url produces <= 1024 ASCII chars (2048 UTF-16LE bytes), staying well under limit.
 const KEYRING_CHUNK_RAW_BYTES = 768;
-const KEYRING_CHUNK_MANIFEST_PREFIX = "zain-keyring-chunks-v1:";
+const KEYRING_CHUNK_MANIFEST_V1_PREFIX = "zain-keyring-chunks-v1:";
+const KEYRING_CHUNK_MANIFEST_V2_PREFIX = "zain-keyring-chunks-v2:";
+
+type ChunkSlot = "a" | "b";
+type ChunkManifest =
+  | { readonly version: 1; readonly count: number }
+  | {
+      readonly version: 2;
+      readonly slot: ChunkSlot;
+      readonly count: number;
+      readonly sha256Hex: string;
+    };
 
 export const isMissingKeyringEntryError = (error: SecretKeyringBackendError): boolean => {
   if (isCorruptKeyringPayloadError(error.cause)) {
@@ -216,20 +234,62 @@ export const isMissingKeyringEntryError = (error: SecretKeyringBackendError): bo
   );
 };
 
-const chunkAccountName = (account: string, index: number): string => `${account}#chunk:${index}`;
+const chunkLegacyAccountName = (account: string, index: number): string =>
+  `${account}#chunk:${index}`;
 
-function parseChunkManifest(account: string, encoded: string): number | null {
-  if (!encoded.startsWith(KEYRING_CHUNK_MANIFEST_PREFIX)) {
+const chunkSlotAccountName = (account: string, slot: ChunkSlot, index: number): string =>
+  `${account}#chunk:${slot}:${index}`;
+
+function parseChunkManifest(account: string, encoded: string): ChunkManifest | null {
+  if (encoded.startsWith(KEYRING_CHUNK_MANIFEST_V2_PREFIX)) {
+    const body = encoded.slice(KEYRING_CHUNK_MANIFEST_V2_PREFIX.length);
+    const parts = body.split(":");
+    const [slot, countText, sha256Hex] = parts;
+    if (
+      parts.length !== 3 ||
+      (slot !== "a" && slot !== "b") ||
+      countText === undefined ||
+      !/^[1-9][0-9]*$/.test(countText) ||
+      sha256Hex === undefined ||
+      !SHA256_HEX_RE.test(sha256Hex)
+    ) {
+      throw new CorruptKeyringPayloadError({
+        resource: account,
+        detail: "invalid v2 chunk manifest header",
+      });
+    }
+    return {
+      version: 2,
+      slot,
+      count: Number.parseInt(countText, 10),
+      sha256Hex,
+    };
+  }
+  if (encoded.startsWith(KEYRING_CHUNK_MANIFEST_V1_PREFIX)) {
+    const countText = encoded.slice(KEYRING_CHUNK_MANIFEST_V1_PREFIX.length);
+    if (!/^[1-9][0-9]*$/.test(countText)) {
+      throw new CorruptKeyringPayloadError({
+        resource: account,
+        detail: "invalid chunk manifest header",
+      });
+    }
+    return {
+      version: 1,
+      count: Number.parseInt(countText, 10),
+    };
+  }
+  return null;
+}
+
+function parseChunkManifestSafe(account: string, encoded: string | null): ChunkManifest | null {
+  if (encoded === null) {
     return null;
   }
-  const countText = encoded.slice(KEYRING_CHUNK_MANIFEST_PREFIX.length);
-  if (!/^[1-9][0-9]*$/.test(countText)) {
-    throw new CorruptKeyringPayloadError({
-      resource: account,
-      detail: "invalid chunk manifest header",
-    });
+  try {
+    return parseChunkManifest(account, encoded);
+  } catch {
+    return null;
   }
-  return Number.parseInt(countText, 10);
 }
 
 function decodeBase64UrlChunk(resource: string, encoded: string): Uint8Array {
@@ -242,13 +302,30 @@ function decodeBase64UrlChunk(resource: string, encoded: string): Uint8Array {
   return Uint8Array.from(Buffer.from(encoded, "base64url"));
 }
 
-export function makeOsKeyringBackend(): SecretKeyringBackend["Service"] {
-  const require = NodeModule.createRequire(import.meta.url);
-  const { AsyncEntry } = require("@napi-rs/keyring") as typeof import("@napi-rs/keyring");
+/**
+ * Wraps a single-entry keyring store with two-slot (`a`/`b`) staged chunking and
+ * whole-payload SHA-256 verification so multi-KB credentials stay under Windows
+ * CredWriteW limits and interrupted overwrites never corrupt the active secret.
+ */
+export function makeChunkedKeyringBackend(
+  raw: RawKeyringPasswordStore,
+): SecretKeyringBackend["Service"] {
+  const getOptionalPassword = async (service: string, account: string): Promise<string | null> => {
+    try {
+      const value = await raw.getPassword(service, account);
+      return value ?? null;
+    } catch (cause) {
+      const wrapped = new SecretKeyringBackendError({ cause });
+      if (isMissingKeyringEntryError(wrapped)) {
+        return null;
+      }
+      throw cause;
+    }
+  };
 
   const deleteOptionalEntry = async (service: string, account: string): Promise<void> => {
     try {
-      await new AsyncEntry(service, account).deleteCredential();
+      await raw.deleteCredential(service, account);
     } catch (cause) {
       const wrapped = new SecretKeyringBackendError({ cause });
       if (!isMissingKeyringEntryError(wrapped)) {
@@ -257,28 +334,68 @@ export function makeOsKeyringBackend(): SecretKeyringBackend["Service"] {
     }
   };
 
+  const deleteChunkRun = async (
+    service: string,
+    nameAt: (index: number) => string,
+    knownCount: number,
+    startIndex = 0,
+  ): Promise<void> => {
+    // Locate the contiguous tail and delete backwards so any mid-cleanup failure preserves index 0
+    // and keeps subsequent cleanup probes able to reach remaining chunks.
+    let end = Math.max(startIndex, knownCount);
+    for (; ; end++) {
+      const existing = await getOptionalPassword(service, nameAt(end));
+      if (existing === null) {
+        break;
+      }
+    }
+    for (let index = end - 1; index >= startIndex; index--) {
+      await deleteOptionalEntry(service, nameAt(index));
+    }
+  };
+
+  const cleanupSlot = (
+    service: string,
+    account: string,
+    slot: ChunkSlot,
+    prevMeta: ChunkManifest | null,
+    startIndex = 0,
+  ) => {
+    const knownCount =
+      startIndex === 0 && prevMeta?.version === 2 && prevMeta.slot === slot ? prevMeta.count : 0;
+    return deleteChunkRun(
+      service,
+      (index) => chunkSlotAccountName(account, slot, index),
+      knownCount,
+      startIndex,
+    );
+  };
+
   return {
     get: (service, account) =>
       Effect.tryPromise({
         try: async () => {
-          const entry = new AsyncEntry(service, account);
-          const encoded = await entry.getPassword();
-          if (encoded === undefined || encoded === null) {
+          const encoded = await getOptionalPassword(service, account);
+          if (encoded === null) {
             return Option.none<Uint8Array>();
           }
-          const chunkCount = parseChunkManifest(account, encoded);
-          if (chunkCount === null) {
+          const manifest = parseChunkManifest(account, encoded);
+          if (manifest === null) {
             return Option.some(decodeBase64UrlChunk(account, encoded));
           }
           const parts: Uint8Array[] = [];
           let totalBytes = 0;
-          for (let index = 0; index < chunkCount; index++) {
-            const chunkName = chunkAccountName(account, index);
-            const chunkEncoded = await new AsyncEntry(service, chunkName).getPassword();
-            if (chunkEncoded === undefined || chunkEncoded === null) {
+          for (let index = 0; index < manifest.count; index++) {
+            const chunkName =
+              manifest.version === 2
+                ? chunkSlotAccountName(account, manifest.slot, index)
+                : chunkLegacyAccountName(account, index);
+            // Missing chunks after a valid manifest must fail closed rather than returning Option.none().
+            const chunkEncoded = await getOptionalPassword(service, chunkName);
+            if (chunkEncoded === null) {
               throw new CorruptKeyringPayloadError({
                 resource: account,
-                detail: `missing chunk ${index + 1}/${chunkCount}`,
+                detail: `missing chunk ${index + 1}/${manifest.count}`,
               });
             }
             const chunkBytes = decodeBase64UrlChunk(chunkName, chunkEncoded);
@@ -291,79 +408,100 @@ export function makeOsKeyringBackend(): SecretKeyringBackend["Service"] {
             merged.set(part, offset);
             offset += part.byteLength;
           }
+          if (manifest.version === 2) {
+            const actualSha256 = NodeCrypto.createHash("sha256").update(merged).digest("hex");
+            if (actualSha256 !== manifest.sha256Hex) {
+              throw new CorruptKeyringPayloadError({
+                resource: account,
+                detail: "chunk payload sha256 mismatch",
+              });
+            }
+          }
           return Option.some(merged);
         },
         catch: (cause) => new SecretKeyringBackendError({ cause }),
-      }).pipe(Effect.catchIf(isMissingKeyringEntryError, () => Effect.succeedNone)),
+      }),
     set: (service, account, value) =>
       Effect.tryPromise({
         try: async () => {
-          const entry = new AsyncEntry(service, account);
-          const existingManifest = await entry.getPassword().catch((cause) => {
-            const wrapped = new SecretKeyringBackendError({ cause });
-            if (isMissingKeyringEntryError(wrapped)) return null;
-            throw cause;
-          });
-          let previousChunkCount = 0;
-          if (typeof existingManifest === "string") {
-            try {
-              previousChunkCount = parseChunkManifest(account, existingManifest) ?? 0;
-            } catch {
-              previousChunkCount = 0;
-            }
-          }
+          const existingManifestText = await getOptionalPassword(service, account);
+          const prevMeta = parseChunkManifestSafe(account, existingManifestText);
 
           if (value.byteLength <= KEYRING_CHUNK_RAW_BYTES) {
-            await entry.setPassword(Buffer.from(value).toString("base64url"));
-            for (let index = 0; index < previousChunkCount; index++) {
-              await deleteOptionalEntry(service, chunkAccountName(account, index));
-            }
+            await raw.setPassword(service, account, Buffer.from(value).toString("base64url"));
+            await cleanupSlot(service, account, "a", prevMeta);
+            await cleanupSlot(service, account, "b", prevMeta);
+            await deleteChunkRun(
+              service,
+              (index) => chunkLegacyAccountName(account, index),
+              prevMeta?.version === 1 ? prevMeta.count : 0,
+            );
             return;
           }
 
+          // Stage into the inactive slot so failed/interrupted updates leave the prior slot intact.
+          const nextSlot: ChunkSlot = prevMeta?.version === 2 && prevMeta.slot === "a" ? "b" : "a";
+          const otherSlot: ChunkSlot = nextSlot === "a" ? "b" : "a";
           const newChunkCount = Math.ceil(value.byteLength / KEYRING_CHUNK_RAW_BYTES);
-          // Write data chunks before updating the manifest pointer so readers never observe torn manifests.
+          const sha256Hex = NodeCrypto.createHash("sha256").update(value).digest("hex");
+
           for (let index = 0; index < newChunkCount; index++) {
             const slice = value.subarray(
               index * KEYRING_CHUNK_RAW_BYTES,
               (index + 1) * KEYRING_CHUNK_RAW_BYTES,
             );
-            await new AsyncEntry(service, chunkAccountName(account, index)).setPassword(
+            await raw.setPassword(
+              service,
+              chunkSlotAccountName(account, nextSlot, index),
               Buffer.from(slice).toString("base64url"),
             );
           }
-          await entry.setPassword(`${KEYRING_CHUNK_MANIFEST_PREFIX}${newChunkCount}`);
-          for (let index = newChunkCount; index < previousChunkCount; index++) {
-            await deleteOptionalEntry(service, chunkAccountName(account, index));
-          }
+
+          await raw.setPassword(
+            service,
+            account,
+            `${KEYRING_CHUNK_MANIFEST_V2_PREFIX}${nextSlot}:${newChunkCount}:${sha256Hex}`,
+          );
+
+          await cleanupSlot(service, account, otherSlot, prevMeta);
+          await cleanupSlot(service, account, nextSlot, null, newChunkCount);
+          await deleteChunkRun(
+            service,
+            (index) => chunkLegacyAccountName(account, index),
+            prevMeta?.version === 1 ? prevMeta.count : 0,
+          );
         },
         catch: (cause) => new SecretKeyringBackendError({ cause }),
       }),
     remove: (service, account) =>
       Effect.tryPromise({
         try: async () => {
-          const entry = new AsyncEntry(service, account);
-          const existingManifest = await entry.getPassword().catch((cause) => {
-            const wrapped = new SecretKeyringBackendError({ cause });
-            if (isMissingKeyringEntryError(wrapped)) return null;
-            throw cause;
-          });
-          if (typeof existingManifest === "string") {
-            let chunkCount = 0;
-            try {
-              chunkCount = parseChunkManifest(account, existingManifest) ?? 0;
-            } catch {
-              chunkCount = 0;
-            }
-            for (let index = 0; index < chunkCount; index++) {
-              await deleteOptionalEntry(service, chunkAccountName(account, index));
-            }
-          }
-          await entry.deleteCredential();
+          const existingManifestText = await getOptionalPassword(service, account);
+          const prevMeta = parseChunkManifestSafe(account, existingManifestText);
+          await deleteOptionalEntry(service, account);
+          await cleanupSlot(service, account, "a", prevMeta);
+          await cleanupSlot(service, account, "b", prevMeta);
+          await deleteChunkRun(
+            service,
+            (index) => chunkLegacyAccountName(account, index),
+            prevMeta?.version === 1 ? prevMeta.count : 0,
+          );
         },
         catch: (cause) => new SecretKeyringBackendError({ cause }),
-      }).pipe(Effect.catchIf(isMissingKeyringEntryError, () => Effect.void)),
+      }),
   };
+}
+
+export function makeOsKeyringBackend(): SecretKeyringBackend["Service"] {
+  const require = NodeModule.createRequire(import.meta.url);
+  const { AsyncEntry } = require("@napi-rs/keyring") as typeof import("@napi-rs/keyring");
+
+  return makeChunkedKeyringBackend({
+    getPassword: (service, account) => new AsyncEntry(service, account).getPassword(),
+    setPassword: (service, account, password) =>
+      new AsyncEntry(service, account).setPassword(password),
+    deleteCredential: (service, account) => new AsyncEntry(service, account).deleteCredential(),
+  });
 }
 
 const memoryStoresByNamespace = new Map<string, Map<string, Uint8Array>>();
@@ -392,14 +530,15 @@ export function makeMemoryKeyringBackend(namespaceKey: string): SecretKeyringBac
   };
 }
 
-const keyCreateSemaphores = new Map<string, Semaphore.Semaphore>();
+const MAX_CONCURRENT_SECRET_READS = 1024;
+const keyRwSemaphores = new Map<string, Semaphore.Semaphore>();
 
 function semaphoreForKey(serviceName: string, account: string): Semaphore.Semaphore {
   const key = `${serviceName}\u0000${account}`;
-  let semaphore = keyCreateSemaphores.get(key);
+  let semaphore = keyRwSemaphores.get(key);
   if (semaphore === undefined) {
-    semaphore = Semaphore.makeUnsafe(1);
-    keyCreateSemaphores.set(key, semaphore);
+    semaphore = Semaphore.makeUnsafe(MAX_CONCURRENT_SECRET_READS);
+    keyRwSemaphores.set(key, semaphore);
   }
   return semaphore;
 }
@@ -565,14 +704,16 @@ export const make = Effect.gen(function* () {
     );
 
   const getKeyring: ServerSecretStore["Service"]["get"] = (name) =>
-    backend.get(serviceName, name).pipe(
-      Effect.map((found) => Option.map(found, (bytes) => Uint8Array.from(bytes))),
-      Effect.mapError(
-        (cause) =>
-          new SecretStoreReadError({
-            resource: `secret ${name}`,
-            cause: unwrapBackendFailure(cause),
-          }),
+    semaphoreForKey(serviceName, name).withPermits(1)(
+      backend.get(serviceName, name).pipe(
+        Effect.map((found) => Option.map(found, (bytes) => Uint8Array.from(bytes))),
+        Effect.mapError(
+          (cause) =>
+            new SecretStoreReadError({
+              resource: `secret ${name}`,
+              cause: unwrapBackendFailure(cause),
+            }),
+        ),
       ),
     );
 
@@ -588,10 +729,12 @@ export const make = Effect.gen(function* () {
     );
 
   const setKeyring: ServerSecretStore["Service"]["set"] = (name, value) =>
-    semaphoreForKey(serviceName, name).withPermits(1)(setKeyringUnlocked(name, value));
+    semaphoreForKey(serviceName, name).withPermits(MAX_CONCURRENT_SECRET_READS)(
+      setKeyringUnlocked(name, value),
+    );
 
   const createKeyring: ServerSecretStore["Service"]["create"] = (name, value) =>
-    semaphoreForKey(serviceName, name).withPermits(1)(
+    semaphoreForKey(serviceName, name).withPermits(MAX_CONCURRENT_SECRET_READS)(
       Effect.gen(function* () {
         const existing = yield* backend.get(serviceName, name).pipe(
           Effect.mapError(
@@ -619,7 +762,7 @@ export const make = Effect.gen(function* () {
     );
 
   const removeKeyring: ServerSecretStore["Service"]["remove"] = (name) =>
-    semaphoreForKey(serviceName, name).withPermits(1)(
+    semaphoreForKey(serviceName, name).withPermits(MAX_CONCURRENT_SECRET_READS)(
       backend.remove(serviceName, name).pipe(
         Effect.mapError(
           (cause) =>

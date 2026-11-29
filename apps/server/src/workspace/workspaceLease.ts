@@ -1,3 +1,4 @@
+import { normalizeProjectPathForComparison } from "@thehalfmoon/shared/path";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -8,14 +9,15 @@ export const withWorkspaceLease = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
   Effect.suspend(() => {
-    const lease = leases.get(cwd) ?? { semaphore: Semaphore.makeUnsafe(1), users: 0 };
-    leases.set(cwd, lease);
+    const key = normalizeProjectPathForComparison(cwd);
+    const lease = leases.get(key) ?? { semaphore: Semaphore.makeUnsafe(1), users: 0 };
+    leases.set(key, lease);
     lease.users++;
     return lease.semaphore.withPermit(effect).pipe(
       Effect.ensuring(
         Effect.sync(() => {
           lease.users--;
-          if (lease.users === 0) leases.delete(cwd);
+          if (lease.users === 0) leases.delete(key);
         }),
       ),
     );

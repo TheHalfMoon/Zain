@@ -5,7 +5,11 @@ import {
 } from "@thehalfmoon/contracts";
 import { markdownDestinationHostPath } from "@thehalfmoon/shared/markdownLinks";
 import { chatMarkdownImageSources } from "@thehalfmoon/shared/markdownPipeline";
-import { isAbsolutePath, isNetworkPath } from "@thehalfmoon/shared/path";
+import {
+  isAbsolutePath,
+  isNetworkPath,
+  normalizeProjectPathForComparison,
+} from "@thehalfmoon/shared/path";
 
 /** A file from a guest's message request, saved by the multipart parser to a temporary path. */
 export interface GuestUpload {
@@ -79,11 +83,17 @@ export function repliesShowImage<Reply extends { readonly text: string }>(
   imageSources: (reply: Reply) => ReadonlyArray<string> = (reply) =>
     chatMarkdownImageSources(reply.text),
 ) {
+  const normalizedTarget = normalizeProjectPathForComparison(path);
   // Parsing is the slow part; a reply with no image syntax shows no image.
   return replies.some(
     (reply) =>
       (reply.text.includes("![") || /<img/i.test(reply.text)) &&
-      imageSources(reply).some((source) => markdownDestinationHostPath(source) === path),
+      imageSources(reply).some((source) => {
+        const hostPath = markdownDestinationHostPath(source);
+        return (
+          hostPath !== null && normalizeProjectPathForComparison(hostPath) === normalizedTarget
+        );
+      }),
   );
 }
 

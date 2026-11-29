@@ -86,8 +86,20 @@ function tool(
   return { displayName, labels, icon, summaryAction };
 }
 
-// Codex registers "zain-direct" for T3 tools kept out of Code Mode.
-const T3_MCP_SERVER_ALIASES = new Set(["zain", "t3_code", "zain", "zain-direct", "t3_code_direct"]);
+// Codex registers "zain-direct" for tools kept out of Code Mode.
+const T3_MCP_SERVER_ALIASES: ReadonlySet<string> = new Set([
+  "zain",
+  "zain_code",
+  "zain-code",
+  "zain-direct",
+  "zain_direct",
+  "zain_code_direct",
+  "zain-code-direct",
+  "t3_code",
+  "t3-code",
+  "t3_code_direct",
+  "t3-code-direct",
+]);
 
 const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   link_pull_request: tool(
@@ -408,23 +420,32 @@ function resolveT3McpToolName(value: string): string | null {
 // ACP tool prefixes vary; match loosely but require a known display-name entry.
 function parseT3McpToolName(value: string): string | null {
   const label = normalizeT3McpToolLabel(value);
+  if (Object.hasOwn(T3_MCP_TOOLS, label)) return label;
+
   const mcpMatch = /^mcp__(?<server>.+?)__(?<tool>.+)$/i.exec(label);
   if (mcpMatch?.groups) {
     const { server, tool } = mcpMatch.groups;
     return server !== undefined &&
       tool !== undefined &&
-      T3_MCP_SERVER_ALIASES.has(server.toLowerCase())
+      T3_MCP_SERVER_ALIASES.has(server.toLowerCase()) &&
+      Object.hasOwn(T3_MCP_TOOLS, tool)
       ? tool
       : null;
   }
 
   const namespaceMatch =
-    /^(?<server>t3[-_]code[-_]direct|zain|t3_code|zain)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(label);
+    /^(?<server>zain[-_]code[-_]direct|zain[-_]code|zain[-_]direct|zain|t3[-_]code[-_]direct|t3[-_]code)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(
+      label,
+    );
   if (namespaceMatch?.groups) {
-    return namespaceMatch.groups.tool ?? null;
+    const tool = namespaceMatch.groups.tool;
+    return tool !== undefined && Object.hasOwn(T3_MCP_TOOLS, tool) ? tool : null;
   }
 
-  const prefixed = /^(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])(?<tool>.+)$/i.exec(label);
+  const prefixed =
+    /^(?:mcp[-_]{1,2})?(?:zain(?:[-_ ]?code)?|t3[-_ ]?code)(?:__|[-_.:/ ])(?<tool>.+)$/i.exec(
+      label,
+    );
   const candidate = prefixed?.groups?.tool ?? label;
   if (Object.hasOwn(T3_MCP_TOOLS, candidate)) return candidate;
   // OpenCode 2 thread prefixes can contain underscores; choose the longest known tool-name suffix.

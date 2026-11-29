@@ -17,6 +17,12 @@ describe("guest host images", () => {
     ["![a](C:\\w\\win.png)", "C:\\w\\win.png", "image/png"],
     ["![a][r]\n\n[r]: C:\\w\\ref.png", "C:/w/ref.png", "image/png"],
     [
+      "![a](file:///d:/workspace/shots/my%20shot.png)",
+      "D:\\workspace\\shots\\my shot.png",
+      "image/png",
+    ],
+    ["![a](file://evil-host/share/shot.png)", "\\\\evil-host\\share\\shot.png", null],
+    [
       '<picture><source media="(prefers-color-scheme: dark)" srcset="/w/dark.png"><img src="/w/light.png"></picture>',
       "/w/dark.png",
       "image/png",

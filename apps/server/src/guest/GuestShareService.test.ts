@@ -25,6 +25,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -1011,15 +1012,17 @@ it.effect("serves an image on the host only when an agent reply the guest sees s
     const { orchestrator, guestShares } = yield* shareThread;
     const runId = yield* ownerRun;
     const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
     const directory = yield* fileSystem.makeTempDirectoryScoped();
-    const shot = `${directory}/my shot.png`;
-    const fileUrl = `${directory}/file-url.png`;
-    const page = `${directory}/page.png`;
-    const fromUser = `${directory}/from-user.png`;
-    const unnamed = `${directory}/unnamed.png`;
-    const later = `${directory}/later.png`;
-    for (const path of [shot, fileUrl, fromUser, unnamed, later]) {
-      yield* fileSystem.writeFile(path, PNG);
+    const shot = path.join(directory, "my shot.png");
+    const fileUrl = path.join(directory, "file-url.png");
+    const fileUrlHref = (yield* path.toFileUrl(fileUrl)).href;
+    const page = path.join(directory, "page.png");
+    const fromUser = path.join(directory, "from-user.png");
+    const unnamed = path.join(directory, "unnamed.png");
+    const later = path.join(directory, "later.png");
+    for (const filePath of [shot, fileUrl, fromUser, unnamed, later]) {
+      yield* fileSystem.writeFile(filePath, PNG);
     }
     yield* fileSystem.writeFileString(page, "<script>alert(1)</script>");
     const eventSink = yield* EventSink.EventSinkV2;
@@ -1070,7 +1073,7 @@ it.effect("serves an image on the host only when an agent reply the guest sees s
       events: [
         item("item:agent-images", 1, {
           type: "assistant_message",
-          text: `Done: ![Shot](<${shot}>) ![Other](file://${encodeURI(fileUrl)}) ![Page](${page})`,
+          text: `Done: ![Shot](<${shot}>) ![Other](${fileUrlHref}) ![Page](${page})`,
         }),
         // A guest's sent message is a user message; it must not open files on the host.
         item("item:guest-image", 2, { type: "user_message", text: `![Mine](${fromUser})` }),
@@ -1163,8 +1166,11 @@ it.effect("serves an image on the host only when an agent reply the guest sees s
         mimeType: "image/png",
       });
     }
-    for (const path of [page, fromUser, unnamed, `${directory}/missing.png`]) {
-      assert.equal((yield* Effect.flip(guestShares.media(session, path))).reason, "unavailable");
+    for (const filePath of [page, fromUser, unnamed, path.join(directory, "missing.png")]) {
+      assert.equal(
+        (yield* Effect.flip(guestShares.media(session, filePath))).reason,
+        "unavailable",
+      );
     }
 
     // A reply edited to drop its image stops allowing it.
