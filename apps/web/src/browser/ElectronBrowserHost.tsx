@@ -5,6 +5,7 @@ import {
   type DesktopPreviewOpenLinkEvent,
   type EnvironmentId,
   FILL_PREVIEW_VIEWPORT,
+  type PreviewSessionSnapshot,
   isAgentEphemeralProfileId,
   makeAgentEphemeralProfileId,
 } from "@thehalfmoon/contracts";
@@ -96,6 +97,16 @@ function startAnnotationThemeSync(preview: DesktopPreviewBridge): () => void {
   };
 }
 
+function resolveEffectiveProfileId(snapshot: PreviewSessionSnapshot): string | undefined {
+  if (snapshot.automationOwner === undefined) {
+    return snapshot.profileId;
+  }
+  if (isAgentEphemeralProfileId(snapshot.profileId)) {
+    return snapshot.profileId;
+  }
+  return makeAgentEphemeralProfileId(snapshot.automationOwner);
+}
+
 function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEvent): void {
   const source = hostedBrowserSessions(
     readActivePreviewSessions(),
@@ -106,7 +117,7 @@ function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEve
     threadRef: source.threadRef,
     url,
     openPreview: (input) => runAtomCommand(appAtomRegistry, previewEnvironment.open, input),
-    profileId: source.snapshot.profileId,
+    profileId: resolveEffectiveProfileId(source.snapshot),
     background,
   });
 }
@@ -139,12 +150,7 @@ export function ElectronBrowserHost() {
       {sessions.map(({ threadRef, snapshot, runtimeTabId, pictureInPicture, zoomFactor }) => {
         const url = snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url;
         // Agent-owned tabs must stay in an ephemeral zain-agent-* partition and never inherit human Preview profiles.
-        const effectiveProfileId =
-          snapshot.automationOwner !== undefined
-            ? isAgentEphemeralProfileId(snapshot.profileId)
-              ? snapshot.profileId
-              : makeAgentEphemeralProfileId(snapshot.automationOwner)
-            : snapshot.profileId;
+        const effectiveProfileId = resolveEffectiveProfileId(snapshot);
         return (
           <AuthorizedBrowserWebview
             key={runtimeTabId}

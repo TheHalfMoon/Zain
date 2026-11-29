@@ -190,11 +190,11 @@ export const ALLOWED_CONTROLLER_ONLY_PAGE_CDP_METHODS: ReadonlySet<string> = new
 
 export function isPageCdpMethodAllowed(
   method: string,
-  owner: string | undefined,
+  isPrimaryController: boolean,
   allowedMethods: ReadonlySet<string> = ALLOWED_PAGE_CDP_METHODS,
 ): boolean {
   if (allowedMethods.has(method)) return true;
-  if (owner === undefined && ALLOWED_CONTROLLER_ONLY_PAGE_CDP_METHODS.has(method)) return true;
+  if (isPrimaryController && ALLOWED_CONTROLLER_ONLY_PAGE_CDP_METHODS.has(method)) return true;
   return false;
 }
 
@@ -324,7 +324,9 @@ export function createCdpRelayConnection(
     const child = sessions.get(command.sessionId!) === "page" ? undefined : command.sessionId;
     const owner =
       child === undefined && command.sessionId !== PAGE_SESSION_ID ? command.sessionId : undefined;
-    if (!isPageCdpMethodAllowed(command.method, owner)) {
+    // Controller-only CDP methods are permitted solely on the root PAGE_SESSION_ID, never child frames or extra sessions.
+    const isPrimaryController = child === undefined && owner === undefined;
+    if (!isPageCdpMethodAllowed(command.method, isPrimaryController)) {
       return Promise.reject(new Error(methodDeniedMessage(command.method)));
     }
     // Child frames/workers pause on auto-attach until resumed; only the main page can skip this command.

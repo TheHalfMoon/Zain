@@ -29,6 +29,10 @@ async function withTempRepo(run: (tempRoot: string) => Promise<void>): Promise<v
 }
 
 async function seedCleanTempRepo(tempRoot: string): Promise<void> {
+  await writeText(
+    NodePath.join(tempRoot, "apps/desktop/package.json"),
+    JSON.stringify({ name: "@thehalfmoon/desktop", dependencies: {} }),
+  );
   await writeText(NodePath.join(tempRoot, "apps/desktop/src/main.ts"), "export const ok = true;\n");
   await writeText(NodePath.join(tempRoot, "apps/server/dist/bin.mjs"), "export const ok = true;\n");
   await writeText(NodePath.join(tempRoot, "apps/web/dist/index.js"), "export const ok = true;\n");
@@ -82,12 +86,27 @@ describe("BRW-G01 / Y-00: browser-cookie import & secret-reader removal gate", (
     });
   });
 
-  it("mutation control (Mutant B): fails when a Safari binarycookies reader string leaks into a compiled desktop bundle", async () => {
+  it("mutation control (Mutant B): fails on libsecret search, folded IPC strings, extensionless imports, binarycookies, and desktop keyring dep", async () => {
     await withTempRepo(async (tempRoot) => {
       await seedCleanTempRepo(tempRoot);
       await writeText(
         NodePath.join(tempRoot, "apps/desktop/dist-electron/main.cjs"),
-        'module.exports = { path: "~/Library/Cookies/Cookies.binarycookies" };\n',
+        'module.exports = { path: "~/Library/Cookies/Cookies.binarycookies", ch: "desktop:preview-import-cookies" };\n',
+      );
+      await writeText(
+        NodePath.join(tempRoot, "native/secret-probe/main.c"),
+        "void read() { secret_service_search_sync(NULL, NULL, NULL, 0, NULL, NULL); }\n",
+      );
+      await writeText(
+        NodePath.join(tempRoot, "apps/desktop/src/reintro.ts"),
+        'export * from "./browserImport";\n',
+      );
+      await writeText(
+        NodePath.join(tempRoot, "apps/desktop/package.json"),
+        JSON.stringify({
+          name: "@thehalfmoon/desktop",
+          dependencies: { "@napi-rs/keyring": "^1.3.0" },
+        }),
       );
 
       const mutated = await runBrowserSecurityGate({
@@ -99,7 +118,30 @@ describe("BRW-G01 / Y-00: browser-cookie import & secret-reader removal gate", (
           (v) =>
             v.includes("apps/desktop/dist-electron/main.cjs") && v.includes("safari-binarycookies"),
         ),
-        `Expected safari-binarycookies bundle violation, got: ${JSON.stringify(mutated.violations)}`,
+        `Expected safari-binarycookies hit, got: ${JSON.stringify(mutated.violations)}`,
+      );
+      assert.isTrue(
+        mutated.violations.some(
+          (v) =>
+            v.includes("apps/desktop/dist-electron/main.cjs") && v.includes("browser-import-ipc"),
+        ),
+        `Expected browser-import-ipc hit, got: ${JSON.stringify(mutated.violations)}`,
+      );
+      assert.isTrue(
+        mutated.violations.some(
+          (v) => v.includes("native/secret-probe/main.c") && v.includes("chromium-keychain-lookup"),
+        ),
+        `Expected chromium-keychain-lookup hit, got: ${JSON.stringify(mutated.violations)}`,
+      );
+      assert.isTrue(
+        mutated.violations.some(
+          (v) => v.includes("apps/desktop/src/reintro.ts") && v.includes("browser-import-ref"),
+        ),
+        `Expected browser-import-ref hit, got: ${JSON.stringify(mutated.violations)}`,
+      );
+      assert.isTrue(
+        mutated.violations.some((v) => v.includes("@napi-rs/keyring")),
+        `Expected @napi-rs/keyring hit, got: ${JSON.stringify(mutated.violations)}`,
       );
     });
   });

@@ -24,7 +24,8 @@ interface ForbiddenPatternRule {
 const FORBIDDEN_PATTERN_RULES: ReadonlyArray<ForbiddenPatternRule> = [
   {
     id: "browser-import-ref",
-    pattern: /\bBrowserImport\b|preview[/\\]BrowserImport|browserImport\.ts/,
+    pattern:
+      /\bBrowserImport\b|preview[/\\]BrowserImport|[/\\"']browserImport(?:\.[mc]?[jt]s)?(?:["'/?#]|$)/,
   },
   {
     id: "browser-secret-helper",
@@ -41,16 +42,16 @@ const FORBIDDEN_PATTERN_RULES: ReadonlyArray<ForbiddenPatternRule> = [
   {
     id: "browser-import-ipc",
     pattern:
-      /PREVIEW_IMPORT_COOKIES_CHANNEL|PREVIEW_IMPORT_SOURCES_CHANNEL|\bimportBrowserCookies\b|\blistBrowserImportSources\b/,
+      /PREVIEW_IMPORT_COOKIES_CHANNEL|PREVIEW_IMPORT_SOURCES_CHANNEL|desktop:preview-import-cookies|desktop:preview-import-sources|\bimportBrowserCookies\b|\blistBrowserImportSources\b/,
   },
   {
     id: "chromium-keychain-lookup",
-    pattern: /secret_service_search_items_sync|Chrome Safe Storage|Chromium Safe Storage/,
+    pattern: /secret_service_search(?:_items)?_sync|Chrome Safe Storage|Chromium Safe Storage/,
   },
 ];
 
 const FAST_PREFILTER_RE =
-  /BrowserImport|browserImport\.ts|browser-secret|CryptUnprotectData|Cookies\.binarycookies|PREVIEW_IMPORT_|importBrowserCookies|listBrowserImportSources|secret_service_search_items_sync|Chrome Safe Storage|Chromium Safe Storage/;
+  /BrowserImport|browserImport|browser-secret|CryptUnprotectData|Cookies\.binarycookies|PREVIEW_IMPORT_|desktop:preview-import-|importBrowserCookies|listBrowserImportSources|secret_service_search|Chrome Safe Storage|Chromium Safe Storage/;
 
 const SOURCE_SCAN_ROOTS = ["apps", "packages", "scripts", "native"] as const;
 const SOURCE_SKIP_DIRS = new Set([
@@ -75,6 +76,9 @@ const SOURCE_EXTENSIONS = new Set([
   ".h",
   ".cpp",
   ".rs",
+  ".ps1",
+  ".sh",
+  ".py",
 ]);
 const TEST_FILE_RE = /\.test\.[a-z]+$/i;
 const SELF_GATE_REL_PATHS = new Set([
@@ -184,6 +188,22 @@ export async function runBrowserSecurityGate(options: {
   for (const rel of REMOVED_BROWSER_IMPORT_PATHS) {
     if (await pathExists(NodePath.join(repoRoot, rel))) {
       violations.push(`Removed browser-import path still present: ${rel}`);
+    }
+  }
+
+  const desktopPkgPath = NodePath.join(repoRoot, "apps/desktop/package.json");
+  if (await pathExists(desktopPkgPath)) {
+    const rawManifest = JSON.parse(await NodeFSP.readFile(desktopPkgPath, "utf8")) as {
+      readonly dependencies?: Readonly<Record<string, unknown>>;
+      readonly optionalDependencies?: Readonly<Record<string, unknown>>;
+    };
+    if (
+      rawManifest.dependencies?.["@napi-rs/keyring"] !== undefined ||
+      rawManifest.optionalDependencies?.["@napi-rs/keyring"] !== undefined
+    ) {
+      violations.push(
+        "apps/desktop/package.json must not declare @napi-rs/keyring (removed with ChromiumKeys)",
+      );
     }
   }
 

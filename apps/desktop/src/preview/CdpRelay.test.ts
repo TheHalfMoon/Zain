@@ -192,7 +192,7 @@ describe("CDP relay", () => {
     },
   );
 
-  it("allows Fetch and cache-clear only on the primary controller session, never extra sessions", async () => {
+  it("allows Fetch and cache-clear only on the primary controller session, never child frames or extra sessions", async () => {
     const send = vi.fn(async () => ({ ok: true }));
     const written: Array<Record<string, unknown>> = [];
     const relay = makeRelay(makeTarget(send), (raw) => written.push(JSON.parse(raw)));
@@ -225,6 +225,14 @@ describe("CDP relay", () => {
     relay.receive(
       JSON.stringify({ id: 6, method: "Network.clearBrowserCookies", sessionId: extraSession }),
     );
+    relay.receive(JSON.stringify({ id: 7, method: "Fetch.enable", sessionId: "iframe-session" }));
+    relay.receive(
+      JSON.stringify({
+        id: 8,
+        method: "Network.clearBrowserCookies",
+        sessionId: "iframe-session",
+      }),
+    );
     await settle();
 
     expect(send.mock.calls).toEqual([
@@ -236,19 +244,18 @@ describe("CDP relay", () => {
       result: { ok: true },
       sessionId: "t3-preview-page",
     });
-    expect(written.find((m) => m["id"] === 5)).toEqual({
-      id: 5,
-      error: { code: -32000, message: "CDP method denied for preview relay: Fetch.enable" },
-      sessionId: extraSession,
-    });
-    expect(written.find((m) => m["id"] === 6)).toEqual({
-      id: 6,
-      error: {
-        code: -32000,
-        message: "CDP method denied for preview relay: Network.clearBrowserCookies",
-      },
-      sessionId: extraSession,
-    });
+    for (const [id, sessionId, method] of [
+      [5, extraSession, "Fetch.enable"],
+      [6, extraSession, "Network.clearBrowserCookies"],
+      [7, "iframe-session", "Fetch.enable"],
+      [8, "iframe-session", "Network.clearBrowserCookies"],
+    ] as const) {
+      expect(written.find((m) => m["id"] === id)).toEqual({
+        id,
+        error: { code: -32000, message: `CDP method denied for preview relay: ${method}` },
+        sessionId,
+      });
+    }
   });
 
   it("M14 mutation control: widening the closed allowlist causes the allowlist assertion to fail", () => {
@@ -263,8 +270,8 @@ describe("CDP relay", () => {
     const assertClosedAllowlist = (allowedSet: ReadonlySet<string>) => {
       for (const method of blockedMethods) {
         if (
-          isPageCdpMethodAllowed(method, undefined, allowedSet) ||
-          isPageCdpMethodAllowed(method, "viewer-1", allowedSet)
+          isPageCdpMethodAllowed(method, true, allowedSet) ||
+          isPageCdpMethodAllowed(method, false, allowedSet)
         ) {
           throw new Error(`Allowlist leak: ${method} was permitted`);
         }
