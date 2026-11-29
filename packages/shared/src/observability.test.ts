@@ -741,6 +741,12 @@ describe("redactSensitiveCredentials", () => {
       assert.fail("Expected circular object");
     }
     expect("secret" in scrubbed.circular ? scrubbed.circular.secret : undefined).toBe("<redacted>");
+
+    // Regression: unterminated escaped JSON payloads with thousands of backslashes complete linearly without ReDoS.
+    const adversarial = `\\"privateKey\\":\\"${"\\\\".repeat(5000)}abc`;
+    expect(redactSensitiveCredentials(adversarial)).toBe(adversarial);
+    const terminatedEscapedPem = `{\\"privateKey\\":\\"${"\\\\n".repeat(100)}SECRET_KEY_BODY\\"}`;
+    expect(redactSensitiveCredentials(terminatedEscapedPem)).not.toContain("SECRET_KEY_BODY");
   });
 
   it.effect("scrubs LocalFileSpan events, names, and nested attributes forwarded to delegate", () =>

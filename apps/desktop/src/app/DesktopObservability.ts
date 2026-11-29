@@ -413,10 +413,9 @@ const writeBackendChildLogRecord = Effect.fn("desktop.observability.writeBackend
   ): Effect.fn.Return<void> {
     return yield* Effect.gen(function* () {
       const timestamp = DateTime.formatIso(yield* DateTime.now);
-      const redactedAnnotations: Record<string, unknown> = {};
-      for (const [key, val] of Object.entries(input.annotations)) {
-        redactedAnnotations[key] = SharedObservability.redactStructuredCredentials(val);
-      }
+      const redacted = SharedObservability.redactStructuredCredentials(input.annotations);
+      const redactedAnnotations: Record<string, unknown> =
+        typeof redacted === "object" && redacted !== null ? { ...redacted } : {};
       const encoded = yield* encodeDesktopBackendChildLogRecord({
         message: SharedObservability.redactSensitiveCredentials(input.message),
         level: input.level,

@@ -420,7 +420,7 @@ const JSON_SECRET_FIELDS_PLAIN = new RegExp(
   "gi",
 );
 const JSON_SECRET_FIELDS_ESCAPED = new RegExp(
-  `(\\\\"(?:${JSON_SECRET_FIELD_NAMES})\\\\"\\s*:\\s*\\\\")(?!<redacted>|\\[REDACTED\\])(?:[^"\\\\]|\\\\\\\\|\\\\[^"])+(\\\\")`,
+  `(\\\\"(?:${JSON_SECRET_FIELD_NAMES})\\\\"\\s*:\\s*\\\\")(?!<redacted>|\\[REDACTED\\])(?:[^"\\\\]|\\\\[^"])+(\\\\")`,
   "gi",
 );
 const KNOWN_SECRET_TOKEN_PREFIXES =
