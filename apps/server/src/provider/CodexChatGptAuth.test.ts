@@ -22,8 +22,7 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
-import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
-import { makeCodexChatGptAuth } from "./CodexChatGptAuth.ts";
+import { listenLoopbackFetchSafe, makeCodexChatGptAuth } from "./CodexChatGptAuth.ts";
 
 const assertSameCallback = (actual: string | null, expected: string | null) => {
   const left = new URL(actual!);
@@ -37,7 +36,6 @@ const instanceId = ProviderInstanceId.make("managed-codex-test");
 const makeHarnessFor = Effect.fnUntraced(function* (
   instanceId: ProviderInstanceId,
   bytes: Map<string, Uint8Array> = new Map(),
-  failAnalytics = false,
 ) {
   const environmentId = environmentIds.get(bytes) ?? EnvironmentId.make(NodeCrypto.randomUUID());
   environmentIds.set(bytes, environmentId);
@@ -81,112 +79,64 @@ const makeHarnessFor = Effect.fnUntraced(function* (
   const callbackResponses: { body: string; headers: Headers }[] = [];
   let returnUrl = "http://localhost:7001/welcome";
   const server = yield* Effect.acquireRelease(
-    Effect.promise(
-      () =>
-        new Promise<NodeHttp.Server>((resolve) => {
-          const server = NodeHttp.createServer(async (request, response) => {
-            response.setHeader("content-type", "application/json");
-            if (request.url === "/discovery") {
+    Effect.promise(() =>
+      listenLoopbackFetchSafe(() =>
+        NodeHttp.createServer(async (request, response) => {
+          response.setHeader("content-type", "application/json");
+          if (request.url === "/discovery") {
+            response.end(
+              JSON.stringify({
+                issuer: origin,
+                authorization_endpoint: `${origin}/authorize`,
+                token_endpoint: `${origin}/token`,
+                jwks_uri: `${origin}/jwks`,
+                revocation_endpoint: `${origin}/revoke`,
+              }),
+            );
+            return;
+          }
+          if (request.url === "/jwks") {
+            response.end(
+              JSON.stringify({ keys: [{ ...jwk, kid: "test", alg: "RS256", use: "sig" }] }),
+            );
+            return;
+          }
+          if (request.url === "/revoke") {
+            let text = "";
+            for await (const chunk of request) text += chunk.toString();
+            revocations.push(new URLSearchParams(text));
+            response.statusCode = revocationStatus;
+            response.end();
+            return;
+          }
+          if (request.url === "/token") {
+            let text = "";
+            for await (const chunk of request) text += chunk.toString();
+            assert.strictEqual(
+              request.headers["content-type"],
+              "application/x-www-form-urlencoded",
+            );
+            assert.isUndefined(request.headers.authorization);
+            const body = new URLSearchParams(text);
+            assert.isFalse(body.has("client_secret"));
+            assert.strictEqual(body.get("resource"), `${origin}/v1`);
+            exchanges.push(body);
+            if (body.get("grant_type") === "refresh_token") {
+              refreshes++;
+              if (transient) {
+                response.statusCode = 503;
+                response.end(JSON.stringify({ error: "temporarily_unavailable" }));
+                return;
+              }
+              if (revoked || refreshError) {
+                response.statusCode = 400;
+                response.end(JSON.stringify({ error: refreshError ?? "invalid_grant" }));
+                return;
+              }
               response.end(
                 JSON.stringify({
-                  issuer: origin,
-                  authorization_endpoint: `${origin}/authorize`,
-                  token_endpoint: `${origin}/token`,
-                  jwks_uri: `${origin}/jwks`,
-                  revocation_endpoint: `${origin}/revoke`,
-                }),
-              );
-              return;
-            }
-            if (request.url === "/jwks") {
-              response.end(
-                JSON.stringify({ keys: [{ ...jwk, kid: "test", alg: "RS256", use: "sig" }] }),
-              );
-              return;
-            }
-            if (request.url === "/revoke") {
-              let text = "";
-              for await (const chunk of request) text += chunk.toString();
-              revocations.push(new URLSearchParams(text));
-              response.statusCode = revocationStatus;
-              response.end();
-              return;
-            }
-            if (request.url === "/token") {
-              let text = "";
-              for await (const chunk of request) text += chunk.toString();
-              assert.strictEqual(
-                request.headers["content-type"],
-                "application/x-www-form-urlencoded",
-              );
-              assert.isUndefined(request.headers.authorization);
-              const body = new URLSearchParams(text);
-              assert.isFalse(body.has("client_secret"));
-              assert.strictEqual(body.get("resource"), `${origin}/v1`);
-              exchanges.push(body);
-              if (body.get("grant_type") === "refresh_token") {
-                refreshes++;
-                if (transient) {
-                  response.statusCode = 503;
-                  response.end(JSON.stringify({ error: "temporarily_unavailable" }));
-                  return;
-                }
-                if (revoked || refreshError) {
-                  response.statusCode = 400;
-                  response.end(JSON.stringify({ error: refreshError ?? "invalid_grant" }));
-                  return;
-                }
-                response.end(
-                  JSON.stringify({
-                    access_token: `access-${refreshes}`,
-                    refresh_token: `refresh-${refreshes}`,
-                    token_type: "Bearer",
-                    expires_in: 3600,
-                    scope: grantScope,
-                  }),
-                );
-                return;
-              }
-              if (codeError) {
-                response.statusCode = 400;
-                response.end(JSON.stringify({ error: codeError }));
-                return;
-              }
-              if (!authorize) {
-                response.statusCode = 400;
-                response.end("{}");
-                return;
-              }
-              assertSameCallback(
-                body.get("redirect_uri"),
-                authorize.searchParams.get("redirect_uri"),
-              );
-              assert.strictEqual(
-                NodeCrypto.createHash("sha256")
-                  .update(body.get("code_verifier")!)
-                  .digest("base64url"),
-                authorize.searchParams.get("code_challenge"),
-              );
-              const token = await new SignJWT({
-                nonce: invalidNonce ? "incorrect" : authorize.searchParams.get("nonce"),
-                email,
-              })
-                .setProtectedHeader({ alg: "RS256", kid: "test" })
-                .setIssuer(identityFailure === "issuer" ? "https://untrusted-issuer.test" : origin)
-                .setAudience(
-                  identityFailure === "audience"
-                    ? "oaiapp_untrusted_audience"
-                    : body.get("client_id")!,
-                )
-                .setSubject(subject)
-                .setIssuedAt()
-                .setExpirationTime("1h")
-                .sign(identityFailure === "signature" ? untrustedKeys.privateKey : keys.privateKey);
-              response.end(
-                JSON.stringify({
-                  access_token: "initial-access",
-                  refresh_token: "initial-refresh",
-                  id_token: token,
+                  access_token: `access-${refreshes}`,
+                  refresh_token: `refresh-${refreshes}`,
                   token_type: "Bearer",
                   expires_in: 3600,
                   scope: grantScope,
@@ -194,11 +144,57 @@ const makeHarnessFor = Effect.fnUntraced(function* (
               );
               return;
             }
-            response.statusCode = 404;
-            response.end("{}");
-          });
-          server.listen(0, "127.0.0.1", () => resolve(server));
+            if (codeError) {
+              response.statusCode = 400;
+              response.end(JSON.stringify({ error: codeError }));
+              return;
+            }
+            if (!authorize) {
+              response.statusCode = 400;
+              response.end("{}");
+              return;
+            }
+            assertSameCallback(
+              body.get("redirect_uri"),
+              authorize.searchParams.get("redirect_uri"),
+            );
+            assert.strictEqual(
+              NodeCrypto.createHash("sha256")
+                .update(body.get("code_verifier")!)
+                .digest("base64url"),
+              authorize.searchParams.get("code_challenge"),
+            );
+            const token = await new SignJWT({
+              nonce: invalidNonce ? "incorrect" : authorize.searchParams.get("nonce"),
+              email,
+            })
+              .setProtectedHeader({ alg: "RS256", kid: "test" })
+              .setIssuer(identityFailure === "issuer" ? "https://untrusted-issuer.test" : origin)
+              .setAudience(
+                identityFailure === "audience"
+                  ? "oaiapp_untrusted_audience"
+                  : body.get("client_id")!,
+              )
+              .setSubject(subject)
+              .setIssuedAt()
+              .setExpirationTime("1h")
+              .sign(identityFailure === "signature" ? untrustedKeys.privateKey : keys.privateKey);
+            response.end(
+              JSON.stringify({
+                access_token: "initial-access",
+                refresh_token: "initial-refresh",
+                id_token: token,
+                token_type: "Bearer",
+                expires_in: 3600,
+                scope: grantScope,
+              }),
+            );
+            return;
+          }
+          response.statusCode = 404;
+          response.end("{}");
         }),
+      ),
     ),
     (server) =>
       Effect.promise(
@@ -212,26 +208,11 @@ const makeHarnessFor = Effect.fnUntraced(function* (
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("mock address");
   origin = `http://127.0.0.1:${address.port}`;
-  const analyticsEvents: {
-    event: string;
-    properties: Readonly<Record<string, unknown>> | undefined;
-  }[] = [];
-  const analytics = AnalyticsService.AnalyticsService.of({
-    record: (event, properties) =>
-      failAnalytics
-        ? Effect.die("analytics unavailable")
-        : Effect.sync(() => {
-            analyticsEvents.push({ event, properties });
-          }),
-    flush: Effect.void,
-    recordOwners: () => Effect.void,
-  });
   const auth = yield* makeCodexChatGptAuth({
     instanceId,
     discoveryUrl: `${origin}/discovery`,
     resource: `${origin}/v1`,
   }).pipe(
-    Effect.provideService(AnalyticsService.AnalyticsService, analytics),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, environment),
   );
@@ -283,7 +264,6 @@ const makeHarnessFor = Effect.fnUntraced(function* (
   });
   return {
     auth,
-    analyticsEvents,
     secrets,
     environmentId,
     bytes,
@@ -298,7 +278,7 @@ const makeHarnessFor = Effect.fnUntraced(function* (
         },
         "owner",
         { discoveryUrl: `${origin}/discovery`, resource: `${origin}/v1` },
-      ).pipe(Stream.provideService(AnalyticsService.AnalyticsService, analytics)),
+      ),
     finishCallback: (state: { authorizationUrl: string | null }) =>
       Effect.promise(() => fetch(prepareCallback(state))),
     destination: Effect.gen(function* () {
@@ -320,7 +300,6 @@ const makeHarnessFor = Effect.fnUntraced(function* (
         discoveryUrl: `${origin}/discovery`,
         resource: `${origin}/v1`,
       }).pipe(
-        Effect.provideService(AnalyticsService.AnalyticsService, analytics),
         Effect.provideService(ServerSecretStore.ServerSecretStore, destinationStore),
         Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, environment),
       );
@@ -1481,24 +1460,6 @@ it.effect("primary completes OAuth and destination imports and owns the refresh 
       );
       assert.isTrue(stopped);
       assert.strictEqual(imported.phase, "succeeded");
-      assert.deepStrictEqual(
-        h.analyticsEvents.map(({ event }) => event),
-        [
-          "chatgpt.auth.started",
-          "chatgpt.auth.completed",
-          "chatgpt.transfer.started",
-          "chatgpt.transfer.completed",
-        ],
-      );
-      assert.isTrue(
-        h.analyticsEvents.every(({ properties }) => properties?.flow === "primary_handoff"),
-      );
-      assert.strictEqual(h.analyticsEvents[1]?.properties?.outcome, "succeeded");
-      assert.strictEqual(h.analyticsEvents[3]?.properties?.outcome, "succeeded");
-      assert.notProperty(h.analyticsEvents[1]?.properties ?? {}, "connectedAccountCount");
-      assert.strictEqual(h.analyticsEvents[1]?.properties?.intent, "different_account");
-      assert.strictEqual(h.analyticsEvents[3]?.properties?.connectedAccountCount, 1);
-      assert.strictEqual(h.analyticsEvents[3]?.properties?.savedConnectionCount, 1);
       const saved = Option.getOrThrow(yield* destination.auth.read);
       assert.strictEqual(saved.clientId, result.profile.registration.clientId);
       assert.strictEqual(saved.refreshToken, "initial-refresh");
@@ -1620,17 +1581,6 @@ it.effect(
     ),
 );
 
-it.effect("telemetry failures do not fail a verified ChatGPT sign-in", () =>
-  provision(
-    Effect.gen(function* () {
-      const h = yield* makeHarnessFor(instanceId, new Map(), true);
-      yield* h.signIn;
-      const state = yield* h.phase("succeeded");
-      assert.strictEqual(state.phase, "succeeded");
-      assert.isTrue(Option.isSome(yield* h.auth.read));
-    }),
-  ),
-);
 it.effect("a running session renews its bound profile but refuses a replacement sign-in", () =>
   provision(
     Effect.gen(function* () {

@@ -87,13 +87,7 @@ function tool(
 }
 
 // Codex registers "zain-direct" for T3 tools kept out of Code Mode.
-const T3_MCP_SERVER_ALIASES = new Set([
-  "zain",
-  "t3_code",
-  "zain",
-  "zain-direct",
-  "t3_code_direct",
-]);
+const T3_MCP_SERVER_ALIASES = new Set(["zain", "t3_code", "zain", "zain-direct", "t3_code_direct"]);
 
 const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   link_pull_request: tool(
@@ -311,7 +305,10 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     ["List", "Listing", "Listed", "pending questions"],
     "question-list",
   ),
-  zain_pending_request_read: tool(["Read", "Reading", "Read", "pending questions"], "question-read"),
+  zain_pending_request_read: tool(
+    ["Read", "Reading", "Read", "pending questions"],
+    "question-read",
+  ),
   zain_pending_request_respond: tool(
     ["Answer", "Answering", "Answered", "pending questions"],
     "question-respond",
@@ -320,7 +317,10 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     ["Read", "Reading", "Read", "thread configuration"],
     "thread-configuration",
   ),
-  zain_thread_configure: tool(["Use", "Using", "Used", "thread model settings"], "thread-configure"),
+  zain_thread_configure: tool(
+    ["Use", "Using", "Used", "thread model settings"],
+    "thread-configure",
+  ),
   zain_thread_transfer: tool(["Use", "Using", "Used", "thread transfers"], "thread-fork"),
   zain_thread_fork: tool(["Fork", "Forking", "Requested a fork of", "this thread"], "thread-fork"),
   zain_thread_merge_back: tool(
@@ -329,8 +329,14 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   ),
   zain_thread_search: tool(["Search", "Searching", "Searched", "thread content"], "thread-search"),
   zain_thread_transfers: tool(["Read", "Reading", "Read", "thread transfers"], "thread-transfers"),
-  zain_thread_organize: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
-  zain_thread_update: tool(["Update", "Updating", "Updated", "T3 thread metadata"], "thread-update"),
+  zain_thread_organize: tool(
+    ["Organize", "Organizing", "Organized", "a thread"],
+    "thread-organize",
+  ),
+  zain_thread_update: tool(
+    ["Update", "Updating", "Updated", "T3 thread metadata"],
+    "thread-update",
+  ),
   t3_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
   t3_preview_list: tool(["List", "Listing", "Listed", "preview tabs"], "browser", "browser"),
   t3_preview_close: tool(["Close", "Closing", "Closed", "a preview tab"], "browser", "browser"),
@@ -354,7 +360,10 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     ["Update", "Updating", "Updated", "environment preferences"],
     "environment-update",
   ),
-  zain_thread_launch: tool(["Launch", "Launching", "Launched", "a project thread"], "thread-create"),
+  zain_thread_launch: tool(
+    ["Launch", "Launching", "Launched", "a project thread"],
+    "thread-create",
+  ),
   t3_project_list: tool(["List", "Listing", "Listed", "projects"], "project-list"),
   t3_project_read: tool(["Read", "Reading", "Read", "a project"], "project-read"),
   t3_project_create: tool(["Register", "Registering", "Registered", "a project"], "project-create"),
@@ -410,9 +419,7 @@ function parseT3McpToolName(value: string): string | null {
   }
 
   const namespaceMatch =
-    /^(?<server>t3[-_]code[-_]direct|zain|t3_code|zain)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(
-      label,
-    );
+    /^(?<server>t3[-_]code[-_]direct|zain|t3_code|zain)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(label);
   if (namespaceMatch?.groups) {
     return namespaceMatch.groups.tool ?? null;
   }
@@ -445,9 +452,11 @@ const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefin
   zain_queue: (action) => `zain_queue_${action}`,
   zain_pending_request: (action) => `zain_pending_request_${action}`,
   zain_thread_transfer: (action) =>
-    ({ fork: "zain_thread_fork", merge_back: "zain_thread_merge_back", status: "zain_thread_transfers" })[
-      action
-    ],
+    ({
+      fork: "zain_thread_fork",
+      merge_back: "zain_thread_merge_back",
+      status: "zain_thread_transfers",
+    })[action],
 };
 
 /** Pass the call's input so an action tool resolves to the labels and summary of its action. */

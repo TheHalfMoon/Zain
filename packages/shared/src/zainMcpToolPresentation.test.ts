@@ -46,9 +46,9 @@ describe("resolveT3McpToolDefinition", () => {
     expect(
       resolveT3McpToolDefinition("mcp__zain__preview_act", { action: "type" })?.labels,
     ).toEqual(resolveT3McpToolDefinition("preview_type")?.labels);
-    expect(resolveT3McpToolDefinition("zain_thread_transfer", { action: "fork" })?.displayName).toBe(
-      resolveT3McpToolDefinition("zain_thread_fork")?.displayName,
-    );
+    expect(
+      resolveT3McpToolDefinition("zain_thread_transfer", { action: "fork" })?.displayName,
+    ).toBe(resolveT3McpToolDefinition("zain_thread_fork")?.displayName);
     expect(resolveT3McpToolDefinition("preview_act", { action: "unknown" })?.labels[2]).toBe(
       "Used",
     );

@@ -285,7 +285,7 @@ const make = Effect.gen(function* () {
   });
 
   const sweepExpired = Effect.gen(function* () {
-    if (store.directory === undefined) return;
+    if (store.directory === undefined || !(yield* fileSystem.exists(store.directory))) return;
     const now = yield* Clock.currentTimeMillis;
     const names = (yield* fileSystem.readDirectory(store.directory)).flatMap((file) => {
       const match = STORE_NAME_PATTERN.exec(file);

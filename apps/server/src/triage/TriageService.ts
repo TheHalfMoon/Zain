@@ -4,6 +4,7 @@ import {
   type ServerPrepareTriageInput,
   type ServerPrepareTriageResult,
 } from "@thehalfmoon/contracts";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,7 +17,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { buildTriageAppPrompt, type TriageSourceClone } from "./triagePrompt.ts";
 import { triageSourceCacheDir, writeTriageSession } from "./triageSession.ts";
 
-const ZAIN_REPOSITORY_URL = "https://github.com/pingdotgg/zain";
+const ZAIN_REPOSITORY_URL = "https://github.com/TheHalfMoon/Zain";
 
 // No tty: a credential prompt would hang until the timeout, so git must fail
 // instead. An empty GIT_ASKPASS also skips core.askPass and SSH_ASKPASS helpers.
@@ -187,15 +188,21 @@ const make = Effect.gen(function* () {
 
   const prepare: TriageService["Service"]["prepare"] = Effect.fn("TriageService.prepare")(
     function* (input) {
-      const sourceClone = yield* startSourceClone().pipe(
-        Effect.catch((error) =>
-          Effect.succeed<TriageSourceClone>({
-            _tag: "failed",
-            serverVersion,
-            reason: error.message,
-          }),
-        ),
+      const enableSourceClone = yield* Config.Boolean("ZAIN_ENABLE_TRIAGE_SOURCE_CLONE").pipe(
+        Config.withDefault(false),
+        Effect.orElseSucceed(() => false),
       );
+      const sourceClone = enableSourceClone
+        ? yield* startSourceClone().pipe(
+            Effect.catch((error) =>
+              Effect.succeed<TriageSourceClone>({
+                _tag: "failed",
+                serverVersion,
+                reason: error.message,
+              }),
+            ),
+          )
+        : undefined;
       const session = yield* writeTriageSession({
         baseDir: config.baseDir,
         paths: config,

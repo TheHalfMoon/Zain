@@ -474,7 +474,7 @@ export type ZainConnectTroubleshootingSection =
 
 /** Clients, the CLI, and server logs link here as "More info". */
 export function zainConnectTroubleshootingUrl(section: ZainConnectTroubleshootingSection): string {
-  return `https://github.com/pingdotgg/zain/blob/main/docs/user/zain-connect-troubleshooting.md#${section}`;
+  return `https://github.com/TheHalfMoon/Zain/blob/main/docs/user/zain-connect-troubleshooting.md#${section}`;
 }
 
 const REACHABILITY_SECTION = {

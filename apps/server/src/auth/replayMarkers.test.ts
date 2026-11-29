@@ -6,6 +6,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -38,18 +39,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("replayMarkers", 
   it.effect("prunes only replay markers older than the max age", () =>
     Effect.gen(function* () {
       const secretStore = yield* ServerSecretStore.ServerSecretStore;
-      const { secretsDir } = yield* ServerConfig.ServerConfig;
+      const { stateDir, secretsDir } = yield* ServerConfig.ServerConfig;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
+      const markersDir = path.join(stateDir, "replay-markers");
       const now = DateTime.makeUnsafe("2026-01-01T00:00:00Z");
-      const setAge = (fileName: string, age: Duration.Duration) => {
+      const setAge = (dir: string, fileName: string, age: Duration.Duration) => {
         const mtime = DateTime.toDateUtc(DateTime.subtractDuration(now, age));
-        return fileSystem.utimes(path.join(secretsDir, fileName), mtime, mtime);
+        return fileSystem.utimes(path.join(dir, fileName), mtime, mtime);
       };
-      const writeAged = (name: string, age: Duration.Duration) =>
+      const writeAgedMarker = (name: string, age: Duration.Duration) =>
         secretStore
           .create(name, Uint8Array.from([1]))
-          .pipe(Effect.andThen(setAge(`${name}.bin`, age)));
+          .pipe(Effect.andThen(setAge(markersDir, `${name}.marker`, age)));
 
       const justExpired = Duration.sum(REPLAY_MARKER_MAX_AGE, Duration.seconds(1));
       const expiredMarkers = [
@@ -59,25 +61,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("replayMarkers", 
         "cloud-health-jti-old",
         "cloud-health-nonce-old",
       ];
-      for (const name of expiredMarkers) yield* writeAged(name, justExpired);
-      yield* writeAged("dpop-proof-at-max-age", REPLAY_MARKER_MAX_AGE);
-      for (const name of REAL_SECRET_NAMES) yield* writeAged(name, Duration.days(30));
-      const pendingSetFile = "dpop-proof-pending.bin.0000.tmp";
-      yield* fileSystem.writeFile(path.join(secretsDir, pendingSetFile), Uint8Array.from([1]));
-      yield* setAge(pendingSetFile, Duration.days(30));
+      for (const name of expiredMarkers) yield* writeAgedMarker(name, justExpired);
+      yield* writeAgedMarker("dpop-proof-at-max-age", REPLAY_MARKER_MAX_AGE);
+      for (const name of REAL_SECRET_NAMES) {
+        yield* secretStore.create(name, Uint8Array.from([1]));
+      }
+      const pendingSetFile = "dpop-proof-pending.marker.0000.tmp";
+      yield* fileSystem.writeFile(path.join(markersDir, pendingSetFile), Uint8Array.from([1]));
+      yield* setAge(markersDir, pendingSetFile, Duration.days(30));
       yield* TestClock.setTime(DateTime.toEpochMillis(now));
 
       yield* pruneExpiredReplayMarkers();
 
-      const remaining = yield* fileSystem.readDirectory(secretsDir);
+      assert.isFalse(yield* fileSystem.exists(secretsDir));
+      const remaining = yield* fileSystem.readDirectory(markersDir);
       assert.deepStrictEqual(
         remaining.toSorted(),
-        [
-          ...REAL_SECRET_NAMES.map((name) => `${name}.bin`),
-          "dpop-proof-at-max-age.bin",
-          pendingSetFile,
-        ].toSorted(),
+        ["dpop-proof-at-max-age.marker", pendingSetFile].toSorted(),
       );
+      for (const name of REAL_SECRET_NAMES) {
+        assert.isTrue(Option.isSome(yield* secretStore.get(name)));
+      }
     }).pipe(
       Effect.provide(
         ServerSecretStore.layer.pipe(

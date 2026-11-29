@@ -4,18 +4,19 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name>Zain</name>
-  <summary>Desktop GUI for coding agents</summary>
+  <summary>Desktop GUI for coding agents (working name; internal build)</summary>
   <developer id="io.github.thehalfmoon">
-    <name>The Half Moon</name>
+    <name>Halfmoon</name>
   </developer>
   <description>
     <p>
-      Zain is an open-source desktop app for coding agents. Work with your
+      Zain is Halfmoon's multi-agent desktop engineering environment. Work with your
       existing agent subscriptions, review code changes, and run commands in
       your projects.
     </p>
     <p>
-      Connect from desktop, web, or mobile to continue working remotely.
+      Working-name notice (N-01 / GOV-11 / GOV-14): "Zain" is an internal working name
+      only; no public distribution is permitted until N-05 trademark clearance.
     </p>
   </description>
   <launchable type="desktop-id">zain.desktop</launchable>
@@ -26,7 +27,7 @@
   <categories>
     <category>Development</category>
   </categories>
-  <url type="homepage">https://zain.local</url>
-  <url type="bugtracker">https://github.com/pingdotgg/zain/issues</url>
-  <url type="vcs-browser">https://github.com/pingdotgg/zain</url>
+  <url type="homepage">https://github.com/TheHalfMoon/Zain</url>
+  <url type="bugtracker">https://github.com/TheHalfMoon/Zain/issues</url>
+  <url type="vcs-browser">https://github.com/TheHalfMoon/Zain</url>
 </component>

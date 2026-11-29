@@ -404,11 +404,25 @@ function spanToTraceRecord(span: SerializableSpan): EffectTraceRecord {
   };
 }
 
-// WebSocket tickets and their DPoP proofs ride in URL queries and stay valid after the request.
-const URL_CREDENTIAL_PARAMS = /(^|[?&"\s])(wsTicket|dpop)=[^&#"\\\s]*/g;
+// WebSocket tickets, DPoP proofs, API keys, and auth headers must never hit disk or OTLP logs.
+const URL_CREDENTIAL_PARAMS =
+  /(^|[?&"\s])(wsTicket|dpop|api_key|apiKey|access_token|accessToken|refresh_token|refreshToken|client_secret|clientSecret|token)=[^&#"\\\s]*/g;
+const ENV_SECRET_ASSIGNMENTS =
+  /\b(ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|OPENROUTER_API_KEY|CURSOR_API_KEY|XAI_API_KEY|GROQ_API_KEY|MISTRAL_API_KEY|DEEPSEEK_API_KEY|GH_TOKEN|GITHUB_TOKEN|GITLAB_TOKEN|ZAIN_AUTH_TOKEN|ZAIN_DESKTOP_BOOTSTRAP_TOKEN|x-api-key)\s*([:=])\s*(["']?)(?!<redacted>)[^\s"',;\\]+\3/gi;
+const AUTH_HEADER_CREDENTIALS = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g;
+const JSON_SECRET_FIELDS =
+  /((?:\\)*"(?:apiKey|accessToken|refreshToken|idToken|clientSecret|managementKey|bearerToken|botToken|secretKey|privateKey|wsTicket|dpop)(?:\\)*"\s*:\s*(?:\\)*")(?!<redacted>|\[REDACTED\])[^"\\]+((?:\\)*")/g;
+const KNOWN_SECRET_TOKEN_PREFIXES =
+  /\b(sk-ant-[A-Za-z0-9_-]{10,}|sk-proj-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,})\b/g;
 
-const redactUrlCredentials = (text: string) =>
-  text.replace(URL_CREDENTIAL_PARAMS, "$1$2=<redacted>");
+export function redactSensitiveCredentials(text: string): string {
+  return text
+    .replace(URL_CREDENTIAL_PARAMS, "$1$2=<redacted>")
+    .replace(ENV_SECRET_ASSIGNMENTS, "$1$2$3<redacted>$3")
+    .replace(AUTH_HEADER_CREDENTIALS, "$1 <redacted>")
+    .replace(JSON_SECRET_FIELDS, "$1<redacted>$2")
+    .replace(KNOWN_SECRET_TOKEN_PREFIXES, "<redacted>");
+}
 
 export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: TraceSinkOptions) {
   const sink = yield* makeAsyncRotatingFileSink({
@@ -527,7 +541,7 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
     filePath: options.filePath,
     push(record) {
       try {
-        const text = `${redactUrlCredentials(JSON.stringify(record))}\n`;
+        const text = `${redactSensitiveCredentials(JSON.stringify(record))}\n`;
         const bytes = Buffer.byteLength(text);
         if (bytes > options.maxBytes) return;
         if (bufferBytes + bytes > maxBufferBytes) {
@@ -554,7 +568,7 @@ export function redactCauseCredentials(cause: Cause.Cause<unknown>): Cause.Cause
     return cause;
   }
   const pretty = Cause.pretty(cause);
-  const redacted = redactUrlCredentials(pretty);
+  const redacted = redactSensitiveCredentials(pretty);
   return redacted === pretty ? cause : Cause.die(new Error(redacted));
 }
 
@@ -622,21 +636,22 @@ class LocalFileSpan implements Tracer.Span {
     }
   }
 
-  attribute(key: string, value: unknown): void {
-    const recorded =
-      (key === "url.full" || key === "url.query") && typeof value === "string"
-        ? redactUrlCredentials(value)
-        : value;
-    this.attributes.set(key, recorded);
-    this.delegate.attribute(key, recorded);
+  attribute(_key: string, value: unknown): void {
+    const recorded = typeof value === "string" ? redactSensitiveCredentials(value) : value;
+    this.attributes.set(_key, recorded);
+    this.delegate.attribute(_key, recorded);
   }
 
   event(name: string, startTime: bigint, attributes?: Record<string, unknown>): void {
-    const cause = attributes?.["effect.cause"];
     const nextAttributes =
-      typeof cause === "string"
-        ? { ...attributes, "effect.cause": redactUrlCredentials(cause) }
-        : (attributes ?? {});
+      attributes === undefined
+        ? {}
+        : Object.fromEntries(
+            Object.entries(attributes).map(([entryKey, entryValue]) => [
+              entryKey,
+              typeof entryValue === "string" ? redactSensitiveCredentials(entryValue) : entryValue,
+            ]),
+          );
     this.events.push([name, startTime, nextAttributes]);
     this.delegate.event(name, startTime, nextAttributes);
   }

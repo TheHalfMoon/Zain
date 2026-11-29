@@ -3,6 +3,7 @@ import * as NodePath from "node:path";
 import * as NodeV8 from "node:v8";
 
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
+import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -26,6 +27,10 @@ const writeHeapSnapshot = Effect.fn("server.heapSnapshot", { root: true })(
 
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
+    const allowHeapSnapshot = yield* Config.Boolean("ZAIN_ALLOW_UNREDACTED_HEAP_SNAPSHOT").pipe(
+      Config.withDefault(false),
+    );
+    if (!allowHeapSnapshot) return;
     if ((yield* HostProcess.Platform) === "win32") return;
     const { logsDir } = yield* ServerConfig.ServerConfig;
     const runFork = Effect.runForkWith(yield* Effect.context<FileSystem.FileSystem>());

@@ -38,12 +38,12 @@ describe("resolveProjectSettings", () => {
     const resolved = resolveProjectSettings(
       {
         ...DEFAULT_SERVER_SETTINGS,
-        defaultRuntimeMode: "full-access",
+        defaultRuntimeMode: "auto",
         projectSettingsOverrides: { [projectId]: { defaultRuntimeMode: undefined } as never },
       },
       projectId,
     );
-    expect(resolved.settings.defaultRuntimeMode).toBe("full-access");
+    expect(resolved.settings.defaultRuntimeMode).toBe("auto");
     expect(resolved.sources.defaultRuntimeMode).toBe("environment");
     expect(
       hasProjectSettingsOverrides({

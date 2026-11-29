@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProviderDriverKind } from "@thehalfmoon/contracts";
 import * as ModelCatalog from "@thehalfmoon/provider-core/server/ModelCatalog";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -253,15 +254,30 @@ const layerHttpClient = (handler: () => Response) =>
     HttpClient.make((request) => Effect.succeed(HttpClientResponse.fromWeb(request, handler()))),
   );
 
+const TEST_MANIFEST_URL = "https://manifest.thehalfmoon.test/model-manifest.json";
+
 const layerService = (input: {
   readonly prefix: string;
   readonly response: () => Response;
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  readonly manifestUrl?: string | null;
 }) =>
   ServerConfig.layerTest(process.cwd(), { prefix: input.prefix }).pipe(
     Layer.provideMerge(NodeServices.layer),
-    Layer.provideMerge(ServerSettings.layerTest(input.settings ?? {})),
+    Layer.provideMerge(
+      ServerSettings.layerTest({ enableProviderUpdateChecks: true, ...input.settings }),
+    ),
     Layer.provideMerge(layerHttpClient(input.response)),
+    Layer.provideMerge(
+      ConfigProvider.layer(
+        ConfigProvider.fromEnv({
+          env:
+            input.manifestUrl === null
+              ? {}
+              : { ZAIN_MODEL_MANIFEST_URL: input.manifestUrl ?? TEST_MANIFEST_URL },
+        }),
+      ),
+    ),
   );
 
 describe("ModelManifest service", () => {
@@ -394,6 +410,69 @@ describe("ModelManifest service", () => {
           settings: { enableProviderUpdateChecks: false },
         }),
       ),
+    ),
+  );
+
+  it.live("does not fetch by default when ZAIN_MODEL_MANIFEST_URL is unset", () =>
+    Effect.gen(function* () {
+      let fetchCount = 0;
+      const service = yield* ModelManifest.make.pipe(
+        Effect.provide(
+          layerHttpClient(() => {
+            fetchCount += 1;
+            return Response.json(REMOTE_MANIFEST);
+          }),
+        ),
+      );
+      assert.deepStrictEqual(yield* service.refresh, ModelManifest.BUNDLED_MODEL_MANIFEST);
+      assert.deepStrictEqual(yield* service.forceRefresh, ModelManifest.BUNDLED_MODEL_MANIFEST);
+      assert.strictEqual(fetchCount, 0);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        layerService({
+          prefix: "model-manifest-default-offline-test",
+          response: () => Response.json(REMOTE_MANIFEST),
+          settings: { enableProviderUpdateChecks: true },
+          manifestUrl: null,
+        }),
+      ),
+    ),
+  );
+
+  it.live("refuses donor manifest URLs with zero HTTP requests", () =>
+    Effect.forEach(
+      [
+        "https://raw.githubusercontent.com/pingdotgg/zain/main/apps/server/src/provider/model-manifest.json",
+        "https://zain.local/model-manifest.json",
+        "https://t3.gg/model-manifest.json",
+      ],
+      (blockedUrl) =>
+        Effect.gen(function* () {
+          let fetchCount = 0;
+          const service = yield* ModelManifest.make.pipe(
+            Effect.provide(
+              layerHttpClient(() => {
+                fetchCount += 1;
+                return Response.json(REMOTE_MANIFEST);
+              }),
+            ),
+          );
+          assert.deepStrictEqual(yield* service.refresh, ModelManifest.BUNDLED_MODEL_MANIFEST);
+          assert.deepStrictEqual(yield* service.forceRefresh, ModelManifest.BUNDLED_MODEL_MANIFEST);
+          assert.strictEqual(fetchCount, 0);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            layerService({
+              prefix: "model-manifest-donor-blocked-test",
+              response: () => Response.json(REMOTE_MANIFEST),
+              settings: { enableProviderUpdateChecks: true },
+              manifestUrl: blockedUrl,
+            }),
+          ),
+        ),
+      { discard: true },
     ),
   );
 });

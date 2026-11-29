@@ -17,7 +17,10 @@ import {
   type SignalExport,
 } from "@thehalfmoon/shared/observability";
 import * as OtelEnvironment from "@thehalfmoon/shared/otelEnvironment";
-import { type ReleaseChannel, releaseResourceAttributes } from "@thehalfmoon/shared/releaseResource";
+import {
+  type ReleaseChannel,
+  releaseResourceAttributes,
+} from "@thehalfmoon/shared/releaseResource";
 import packageJson from "../package.json" with { type: "json" };
 
 // Official release workflows set this telemetry channel; other builds report dev.
@@ -106,6 +109,7 @@ export class ServerConfig extends Context.Service<
     readonly logWebSocketEvents: boolean;
     readonly tailscaleServeEnabled: boolean;
     readonly tailscaleServePort: number;
+    readonly secretStorageBackend?: "keyring" | "memory" | undefined;
   }
 >()("zain/config/ServerConfig") {
   static readonly layerTest = (
@@ -260,6 +264,7 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
     devAllowedOrigins: [],
     noBrowser: false,
     startupPresentation: "browser",
+    secretStorageBackend: "memory",
   });
 });
 

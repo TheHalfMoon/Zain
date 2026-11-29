@@ -42,6 +42,7 @@ import {
 } from "./lib/cli-external-packages.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 import { selectDesktopRuntimeExternalDependencies } from "./lib/desktop-external-packages.ts";
+import { runEgressSecurityGate } from "./lib/egressSecurityGate.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
@@ -342,6 +343,17 @@ export class BuildCommandFailedError extends Schema.TaggedError<BuildCommandFail
     ].filter((section): section is string => section !== undefined);
     const outputSuffix = outputSections.length > 0 ? `\n\n${outputSections.join("\n\n")}` : "";
     return `Command exited with non-zero exit code (${this.exitCode})${outputSuffix}`;
+  }
+}
+
+export class EgressSecurityGateError extends Schema.TaggedError<EgressSecurityGateError>()(
+  "EgressSecurityGateError",
+  {
+    violations: Schema.Array(Schema.String),
+  },
+) {
+  override get message(): string {
+    return `Egress security gate failed:\n${this.violations.join("\n")}`;
   }
 }
 
@@ -2869,6 +2881,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
     appId: DESKTOP_APP_ID,
     productName: resolveDesktopProductName(version),
+    copyright:
+      "Copyright (c) 2026 Halfmoon. Working name 'Zain' — no public distribution until N-05 clearance.",
     artifactName: "Zain-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     files: [
@@ -3830,6 +3844,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
   yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
   yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
+  const egressGate = yield* Effect.promise(() =>
+    runEgressSecurityGate({ repoRoot, scanBuiltBundles: true }),
+  );
+  if (egressGate.violations.length > 0) {
+    return yield* new EgressSecurityGateError({ violations: [...egressGate.violations] });
+  }
 
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
   if (options.platform !== "win") {

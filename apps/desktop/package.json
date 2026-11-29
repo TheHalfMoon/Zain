@@ -2,6 +2,8 @@
   "name": "@thehalfmoon/desktop",
   "version": "0.1.6",
   "private": true,
+  "description": "Zain (working name — internal development build; no public distribution until N-05 trademark clearance)",
+  "author": "Halfmoon",
   "type": "module",
   "main": "dist-electron/boot.cjs",
   "scripts": {

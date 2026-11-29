@@ -53,7 +53,7 @@ describe("t3 theme", () => {
     Effect.gen(function* () {
       const baseDir = makeBaseDir();
       writeSettings(baseDir, {
-        enableProviderUpdateChecks: false,
+        enableProviderUpdateChecks: true,
         somethingFromANewerBuild: { nested: true },
       });
 
@@ -61,7 +61,7 @@ describe("t3 theme", () => {
 
       const settings = readSettings(baseDir);
       assert.equal(settings.defaultTheme, "ocean");
-      assert.equal(settings.enableProviderUpdateChecks, false);
+      assert.equal(settings.enableProviderUpdateChecks, true);
       assert.deepEqual(settings.somethingFromANewerBuild, { nested: true });
     }),
   );
@@ -69,14 +69,14 @@ describe("t3 theme", () => {
   it.effect("clears the default back to leaving fresh clients alone", () =>
     Effect.gen(function* () {
       const baseDir = makeBaseDir();
-      writeSettings(baseDir, { enableProviderUpdateChecks: false });
+      writeSettings(baseDir, { enableProviderUpdateChecks: true });
 
       yield* runCli(["theme", "set", "ocean", "--base-dir", baseDir]);
       yield* runCli(["theme", "clear", "--base-dir", baseDir]);
 
       const settings = readSettings(baseDir);
       assert.equal(Object.hasOwn(settings, "defaultTheme"), false);
-      assert.equal(settings.enableProviderUpdateChecks, false);
+      assert.equal(settings.enableProviderUpdateChecks, true);
     }),
   );
 
@@ -159,7 +159,7 @@ describe("t3 theme", () => {
   it.effect.skipIf(windowsHost)("refuses to write when the settings file cannot be read", () =>
     Effect.gen(function* () {
       const baseDir = makeBaseDir();
-      writeSettings(baseDir, { enableProviderUpdateChecks: false });
+      writeSettings(baseDir, { enableProviderUpdateChecks: true });
       NodeFS.chmodSync(settingsPathFor(baseDir), 0o000);
 
       const failure = yield* runCli(["theme", "set", "ocean", "--base-dir", baseDir]).pipe(
@@ -168,7 +168,7 @@ describe("t3 theme", () => {
 
       NodeFS.chmodSync(settingsPathFor(baseDir), 0o644);
       assert.include(String(failure), "Could not read");
-      assert.equal(readSettings(baseDir).enableProviderUpdateChecks, false);
+      assert.equal(readSettings(baseDir).enableProviderUpdateChecks, true);
       assert.equal(Object.hasOwn(readSettings(baseDir), "defaultTheme"), false);
     }),
   );

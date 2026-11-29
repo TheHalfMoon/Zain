@@ -119,7 +119,57 @@ type DesktopLogFileWriterError =
   | DesktopLogFileWriterConfigurationError
   | PlatformError.PlatformError;
 
-const sanitizeLogValue = (value: string): string => value.replace(/\s+/g, " ").trim();
+const sanitizeLogValue = (value: string): string =>
+  SharedObservability.redactSensitiveCredentials(value).replace(/\s+/g, " ").trim();
+
+const redactAnnotationValue = (value: unknown, depth = 0): unknown => {
+  if (typeof value === "string") {
+    return SharedObservability.redactSensitiveCredentials(value);
+  }
+  if (typeof value !== "object" || value === null || depth >= 4) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactAnnotationValue(item, depth + 1));
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [k, redactAnnotationValue(v, depth + 1)]),
+  );
+};
+
+const redactDesktopLogger = <Output>(logger: Logger.Logger<unknown, Output>) =>
+  Logger.make<unknown, Output>((options) => {
+    const rawAnnotations = options.fiber.getRef(References.CurrentLogAnnotations);
+    let annotationsChanged = false;
+    const nextAnnotations: Record<string, unknown> = {};
+    for (const key of Object.keys(rawAnnotations)) {
+      const currentVal = rawAnnotations[key];
+      const nextVal = redactAnnotationValue(currentVal);
+      if (nextVal !== currentVal) annotationsChanged = true;
+      nextAnnotations[key] = nextVal;
+    }
+    const prevContext = options.fiber.context;
+    if (annotationsChanged) {
+      options.fiber.setContext(
+        Context.add(prevContext, References.CurrentLogAnnotations, nextAnnotations),
+      );
+    }
+    try {
+      return logger.log({
+        ...options,
+        message: redactAnnotationValue(options.message),
+        cause: SharedObservability.redactCauseCredentials(options.cause),
+      });
+    } finally {
+      if (annotationsChanged) {
+        options.fiber.setContext(prevContext);
+      }
+    }
+  });
 
 const DesktopBackendChildLogRecord = Schema.Struct({
   message: Schema.String,
@@ -410,11 +460,15 @@ const writeBackendChildLogRecord = Effect.fn("desktop.observability.writeBackend
   ): Effect.fn.Return<void> {
     return yield* Effect.gen(function* () {
       const timestamp = DateTime.formatIso(yield* DateTime.now);
+      const redactedAnnotations: Record<string, unknown> = {};
+      for (const [key, val] of Object.entries(input.annotations)) {
+        redactedAnnotations[key] = redactAnnotationValue(val);
+      }
       const encoded = yield* encodeDesktopBackendChildLogRecord({
-        message: input.message,
+        message: SharedObservability.redactSensitiveCredentials(input.message),
         level: input.level,
         timestamp,
-        annotations: input.annotations,
+        annotations: redactedAnnotations,
         spans: {},
         fiberId: DESKTOP_BACKEND_CHILD_LOG_FIBER_ID,
       });
@@ -625,15 +679,15 @@ const layerTelemetry = Layer.unwrap(
     // Logger.layer replaces the logger set. tracerLogger would duplicate OTLP in-span messages.
     const layerLogger = Logger.layer(
       endpoints.logs === undefined
-        ? [Logger.consolePretty(), Logger.tracerLogger]
+        ? [redactDesktopLogger(Logger.consolePretty()), Logger.tracerLogger]
         : [
-            Logger.consolePretty(),
+            redactDesktopLogger(Logger.consolePretty()),
             OtlpLogger.make({
               url: endpoints.logs.url,
               exportInterval: `${endpoints.logs.export.exportIntervalMs} millis`,
               headers: endpoints.logs.export.headers,
               resource,
-            }),
+            }).pipe(Effect.map(redactDesktopLogger)),
           ],
       { mergeWithExisting: false },
     ).pipe(

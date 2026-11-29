@@ -1,18 +1,20 @@
-# WePLD
+# Zain
 
-WePLD is being reconstituted from a clean foundation.
+**Zain** is Halfmoon's multi-agent engineering workbench (`apps/desktop`, `apps/server`, `apps/web`, and `crates/core` Trusted Core).
 
-This repository is the canonical home of the new WePLD foundation. Architecture, source acquisition, build method, governance invariants, and implementation slices enter through reviewable pull requests.
+## Working-Name & Distribution Policy (N-01 / GOV-11 / GOV-14)
 
-Review or merge of a pull request does **not** by itself grant founder acceptance, S1 authorization, source admission, dependency admission, effect authority, or completion.
+**"Zain" is an internal working name only.**
+No public distribution, public installer releases, or public package/crate registry publishing under the name **Zain** is permitted until `N-05` formal trademark clearance completes (`docs/zain-master-plan/work/N01_NAME_SCREENING_MEMO_2026-11-29.md`).
 
-Start with:
+- All workspace npm packages are marked `"private": true` (`apps/server` retains internal package name `zain` with `"private": true`; shared packages use `@thehalfmoon/*`).
+- All Rust crates in `crates/` set `publish = false`.
+- Desktop development metadata uses placeholder ID `io.github.thehalfmoon.zain` until `N-02` / `N-05`.
+- Zain is strictly separate from `TheHalfMoon/Zain-LLM` (`ZAINLLM_*` / `zain-llm` identifiers are forbidden by `ID-02`).
 
-1. `AGENTS.md`
-2. `docs/canonical/CURRENT_STATE.md`
+## Key References
 
-```text
-IMPLEMENTATION = NOT_STARTED
-SOURCE_ADMISSION = NONE
-DEPENDENCY_ADMISSION = NONE
-```
+1. [AGENTS.md](AGENTS.md)
+2. [docs/zain-master-plan/README.md](docs/zain-master-plan/README.md)
+3. [docs/zain-master-plan/work/N01_NAME_SCREENING_MEMO_2026-11-29.md](docs/zain-master-plan/work/N01_NAME_SCREENING_MEMO_2026-11-29.md)
+4. [docs/zain-master-plan/work/N03_PACKAGE_CRATE_DECISION_2026-11-29.md](docs/zain-master-plan/work/N03_PACKAGE_CRATE_DECISION_2026-11-29.md)

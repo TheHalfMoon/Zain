@@ -374,4 +374,49 @@ describe("DesktopObservability", () => {
       Effect.provide(Layer.mergeAll(NodeServices.layer, layerCollector(requests), layerEmptyEnv)),
     );
   });
+
+  it.effect(
+    "redacts API keys, env secrets, and bearer tokens from backend child failure logs",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "zain-desktop-backend-redact-test-",
+        });
+        const layerEnvironment = layerEnvironmentFor(baseDir, false);
+        const logPath = yield* Effect.gen(function* () {
+          const environment = yield* DesktopEnvironment.DesktopEnvironment;
+          return environment.path.join(environment.logDir, "server-child.log");
+        }).pipe(Effect.provide(layerEnvironment));
+
+        const secretAnthropic = "sk-ant-api03-DESKTOPCANARY001";
+        const secretBearer = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.desktopcanary";
+        const secretEnv = "ANTHROPIC_API_KEY=desktop-raw-env-canary";
+
+        yield* Effect.gen(function* () {
+          const factory = yield* DesktopObservability.DesktopBackendOutputLogFactory;
+          const outputLog = yield* factory.forInstance("primary");
+          yield* outputLog.beginSession({ details: `pid=1 ${secretAnthropic}` });
+          yield* outputLog.writeOutputChunk(
+            "stderr",
+            new TextEncoder().encode(`auth failed ${secretBearer} ${secretEnv}\n`),
+          );
+          yield* outputLog.persistFailure({ details: `exit=1 token=${secretAnthropic}` });
+        }).pipe(
+          Effect.annotateLogs({ runId: "test-redact" }),
+          Effect.provide(DesktopObservability.layer.pipe(Layer.provideMerge(layerEnvironment))),
+        );
+
+        const logContent = yield* fileSystem.readFileString(logPath);
+        assert.notInclude(logContent, secretAnthropic);
+        assert.notInclude(logContent, "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.desktopcanary");
+        assert.notInclude(logContent, "desktop-raw-env-canary");
+        assert.include(logContent, "<redacted>");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(NodeServices.layer, NodeHttpClient.layerUndici, layerEmptyEnv),
+        ),
+      ),
+  );
 });

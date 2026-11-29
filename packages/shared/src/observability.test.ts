@@ -26,6 +26,8 @@ import {
   type EffectTraceRecord,
   type TraceRecord,
   OtlpHeadersFromString,
+  redactCauseCredentials,
+  redactSensitiveCredentials,
   truncateTraceAttributes,
   processServiceInstanceId,
 } from "./observability.ts";
@@ -480,7 +482,9 @@ describe("observability", () => {
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
-          const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "zain-local-tracer-" });
+          const tempDir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "zain-local-tracer-",
+          });
           const tracePath = path.join(tempDir, "shared.trace.ndjson");
 
           yield* Effect.scoped(
@@ -538,7 +542,9 @@ describe("observability", () => {
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
-          const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "zain-local-tracer-" });
+          const tempDir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "zain-local-tracer-",
+          });
           const tracePath = path.join(tempDir, "shared.trace.ndjson");
 
           yield* Effect.scoped(
@@ -643,5 +649,42 @@ describe("OtlpHeadersFromString", () => {
     { name: "rejects a malformed percent-encoding", input: "authorization=%E0" },
   ])("$name", ({ input }) => {
     expect(() => decode(input)).toThrow();
+  });
+});
+
+describe("redactSensitiveCredentials", () => {
+  it("redacts API keys, bearer headers, env assignments, and JSON secret fields", () => {
+    const raw = [
+      "https://127.0.0.1:3773/ws?wsTicket=ticket-1&dpop=proof-2&api_key=abc123&token=tok99",
+      "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.canarytoken",
+      "ANTHROPIC_API_KEY=sk-ant-api03-CANARY1234567890",
+      "OPENAI_API_KEY=sk-proj-CANARY1234567890",
+      "GH_TOKEN=ghp_CANARY12345678901234567890",
+      "AIzaSyCANARY12345678901234567890",
+      JSON.stringify({ apiKey: "secret-json-key", refreshToken: "secret-refresh" }),
+    ].join(" | ");
+
+    const scrubbed = redactSensitiveCredentials(raw);
+    for (const secret of [
+      "ticket-1",
+      "proof-2",
+      "abc123",
+      "tok99",
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.canarytoken",
+      "sk-ant-api03-CANARY1234567890",
+      "sk-proj-CANARY1234567890",
+      "ghp_CANARY12345678901234567890",
+      "AIzaSyCANARY12345678901234567890",
+      "secret-json-key",
+      "secret-refresh",
+    ]) {
+      expect(scrubbed).not.toContain(secret);
+    }
+
+    const cause = redactCauseCredentials(
+      Cause.fail(new Error("failed with sk-ant-api03-CANARY1234567890")),
+    );
+    expect(Cause.pretty(cause)).not.toContain("sk-ant-api03-CANARY1234567890");
+    expect(Cause.pretty(cause)).toContain("<redacted>");
   });
 });

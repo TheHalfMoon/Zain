@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Credential leases coordinate Node server processes.
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { lock } from "proper-lockfile";
 import { ProviderSetupError, type ProviderInstanceId } from "@thehalfmoon/contracts";
@@ -25,15 +26,17 @@ export const withChatGptSessionLock = <A, E, R>(
       const services = yield* Effect.context<never>();
       yield* Effect.acquireRelease(
         Effect.tryPromise({
-          try: () =>
-            lock(NodePath.join(directory, `${key}.bin`), {
+          try: async () => {
+            await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+            return await lock(NodePath.join(directory, `${key}.bin`), {
               realpath: false,
               stale: 120_000,
               update: 10_000,
               retries: { retries: 80, factor: 1, minTimeout: 500, maxTimeout: 500 },
               onCompromised: () =>
                 Effect.runSyncWith(services)(Deferred.fail(compromised, failure())),
-            }),
+            });
+          },
           catch: failure,
         }),
         (release) => Effect.promise(() => release()).pipe(Effect.ignore),

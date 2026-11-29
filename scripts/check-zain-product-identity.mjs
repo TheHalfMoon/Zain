@@ -19,6 +19,9 @@ const FORBIDDEN = [
   { id: "wepld-core", re: /\bwepld-core\b/ },
   { id: "wepld-contracts", re: /\bwepld-contracts\b/ },
   { id: "bin/wepld", re: /\bwepld\.rs\b|\bbin\/wepld\b/ },
+  // Zain-LLM separation (ID-02 / GOV-12)
+  { id: "ZAINLLM_", re: /\bZAINLLM_/ },
+  { id: "zain-llm", re: /\bzain[-_]llm\b/i },
   // Wire / MCP / env coexistence (allowlisted only via REVIEWED_WIRE_ALLOWLIST)
   { id: "T3_CODE_", re: /\bT3_CODE_/ },
   { id: "t3_code", re: /\bt3_code(?:_|\b)/ },
@@ -170,6 +173,8 @@ const ALLOW_PATH_PREFIXES = [
   ".coderabbit.yaml",
   "scripts/check-zain-product-identity.mjs",
   "scripts/check-zain-product-identity.test.mjs",
+  "scripts/lib/zainLlmCollisionGate.ts",
+  "scripts/lib/zainLlmCollisionGate.test.ts",
   "docs/zain-master-plan/work/",
   "pnpm-lock.yaml",
 ];
@@ -267,7 +272,55 @@ function walk(dir) {
   }
 }
 
+function checkWorkspaceManifestLocks() {
+  const pkgPaths = [NodePath.join(ROOT, "package.json")];
+  for (const dirName of ["apps", "packages"]) {
+    const parent = NodePath.join(ROOT, dirName);
+    if (!NodeFS.existsSync(parent)) continue;
+    for (const ent of NodeFS.readdirSync(parent, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      const manifest = NodePath.join(parent, ent.name, "package.json");
+      if (NodeFS.existsSync(manifest)) pkgPaths.push(manifest);
+    }
+  }
+  for (const manifest of pkgPaths) {
+    const rel = NodePath.relative(ROOT, manifest).replaceAll("\\", "/");
+    try {
+      const parsed = JSON.parse(NodeFS.readFileSync(manifest, "utf8"));
+      if (parsed?.private !== true) {
+        hits.push({
+          file: rel,
+          rule: "ID-02-private",
+          line: 1,
+          excerpt: 'package.json must declare "private": true prior to N-05 clearance',
+        });
+      }
+    } catch {
+      hits.push({ file: rel, rule: "ID-02-manifest", line: 1, excerpt: "invalid JSON" });
+    }
+  }
+  const cratesDir = NodePath.join(ROOT, "crates");
+  if (NodeFS.existsSync(cratesDir)) {
+    for (const ent of NodeFS.readdirSync(cratesDir, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      const cargoToml = NodePath.join(cratesDir, ent.name, "Cargo.toml");
+      if (!NodeFS.existsSync(cargoToml)) continue;
+      const rel = NodePath.relative(ROOT, cargoToml).replaceAll("\\", "/");
+      const text = NodeFS.readFileSync(cargoToml, "utf8");
+      if (!/^\s*publish\s*=\s*false\b/m.test(text)) {
+        hits.push({
+          file: rel,
+          rule: "ID-02-crate-publish",
+          line: 1,
+          excerpt: "Cargo.toml must declare publish = false prior to N-05 clearance",
+        });
+      }
+    }
+  }
+}
+
 walk(ROOT);
+checkWorkspaceManifestLocks();
 
 if (hits.length > 0) {
   console.error(`zain-product-identity: FAIL (${hits.length} hits)`);

@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { GitCommandError } from "@thehalfmoon/contracts";
 import { assert, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -37,10 +38,18 @@ it("falls back to main when the server's version has no tag", () => {
   assert.isUndefined(pickSourceRef("", "0.1.1"));
 });
 
-const TestLayer = GitVcsDriver.layer.pipe(
+const OfflineTestLayer = GitVcsDriver.layer.pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "zain-triage-service-" })),
   Layer.provideMerge(VcsProcess.layer),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+const TestLayer = OfflineTestLayer.pipe(
+  Layer.provideMerge(
+    ConfigProvider.layer(
+      ConfigProvider.fromEnv({ env: { ZAIN_ENABLE_TRIAGE_SOURCE_CLONE: "true" } }),
+    ),
+  ),
 );
 
 const RELEASE_COMMIT = "7027b1f";
@@ -160,4 +169,16 @@ it.effect("does not trust a folder without its own .git, even inside a repo at t
     assert.notInclude(commands, "rev-parse");
     assert.include(yield* readContext, "is not a complete checkout");
   }).pipe(Effect.provide(TestLayer)),
+);
+
+it.effect(
+  "does not invoke git network clones by default when ZAIN_ENABLE_TRIAGE_SOURCE_CLONE is unset",
+  () =>
+    Effect.gen(function* () {
+      const { triage, commands } = yield* makeTriage();
+      const { prompt } = yield* triage.prepare({ client: {} });
+
+      assert.include(prompt, "triage-playbook.md");
+      assert.deepEqual(commands, []);
+    }).pipe(Effect.provide(OfflineTestLayer)),
 );
