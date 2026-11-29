@@ -203,19 +203,33 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStor
         const secretStore = yield* ServerSecretStore.ServerSecretStore;
         const secretName = `zain-sec12-live-keyring-${globalThis.crypto.randomUUID()}`;
         const initialBytes = new TextEncoder().encode("zain-live-keyring-secret-v1");
-        const updatedBytes = new TextEncoder().encode("zain-live-keyring-secret-v2");
+        const multiKbOAuthBytes = new TextEncoder().encode(
+          JSON.stringify({
+            clientId: "oaiapp_sec12_test",
+            accessToken: "eyJhbGciOiJSUzI1NiJ9." + "a".repeat(1600),
+            refreshToken: "rt_" + "r".repeat(1400),
+            idToken: "id_" + "i".repeat(1400),
+          }),
+        );
+        const shrunkBytes = new TextEncoder().encode("zain-live-keyring-secret-shrunk");
 
         yield* Effect.gen(function* () {
           yield* secretStore.create(secretName, initialBytes);
-          const duplicate = yield* Effect.flip(secretStore.create(secretName, updatedBytes));
+          const duplicate = yield* Effect.flip(secretStore.create(secretName, shrunkBytes));
           assert.isTrue(ServerSecretStore.isSecretAlreadyExistsError(duplicate));
 
           const loaded = Option.getOrThrow(yield* secretStore.get(secretName));
           assert.deepEqual(Array.from(loaded), Array.from(initialBytes));
 
-          yield* secretStore.set(secretName, updatedBytes);
+          // Verify >4 KB OAuth-sized payloads succeed past Windows CredWriteW 2560-byte limit.
+          yield* secretStore.set(secretName, multiKbOAuthBytes);
+          const loadedLarge = Option.getOrThrow(yield* secretStore.get(secretName));
+          assert.deepEqual(Array.from(loadedLarge), Array.from(multiKbOAuthBytes));
+
+          // Overwriting a chunked payload with a small secret cleans up chunks cleanly.
+          yield* secretStore.set(secretName, shrunkBytes);
           const overwritten = Option.getOrThrow(yield* secretStore.get(secretName));
-          assert.deepEqual(Array.from(overwritten), Array.from(updatedBytes));
+          assert.deepEqual(Array.from(overwritten), Array.from(shrunkBytes));
 
           yield* secretStore.remove(secretName);
           assert.isTrue(Option.isNone(yield* secretStore.get(secretName)));
@@ -223,5 +237,101 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStor
         }).pipe(Effect.ensuring(secretStore.remove(secretName).pipe(Effect.ignore)));
       }).pipe(Effect.provide(Layer.provide(ServerSecretStore.layer, keyringConfigLayer)));
     }).pipe(Effect.provide(layerServerConfig())),
+  );
+
+  it.effect(
+    "does not misclassify D-Bus/keychain backend failures containing 'not found' or corrupt payload errors",
+    () =>
+      Effect.gen(function* () {
+        const secretStore = yield* ServerSecretStore.ServerSecretStore;
+        const corruptErr = yield* Effect.flip(secretStore.get("entry-not-found-account"));
+        assert.instanceOf(corruptErr, ServerSecretStore.SecretStoreReadError);
+      }).pipe(
+        Effect.provide(
+          ServerSecretStore.layer.pipe(
+            Layer.provide(layerServerConfig()),
+            Layer.provide(
+              Layer.succeed(
+                ServerSecretStore.SecretKeyringBackend,
+                ServerSecretStore.SecretKeyringBackend.of({
+                  get: (_service, account) =>
+                    Effect.fail(
+                      new ServerSecretStore.SecretKeyringBackendError({
+                        cause: new ServerSecretStore.CorruptKeyringPayloadError({
+                          resource: account,
+                          detail: "corrupt base64url",
+                        }),
+                      }),
+                    ),
+                  set: () => Effect.void,
+                  remove: () => Effect.void,
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "propagates real OS keyring errors whose message happens to contain 'not found' without treating them as empty",
+    () =>
+      Effect.gen(function* () {
+        assert.isFalse(
+          ServerSecretStore.isMissingKeyringEntryError(
+            new ServerSecretStore.SecretKeyringBackendError({
+              cause: new Error("Platform failure: D-Bus interface not found"),
+            }),
+          ),
+        );
+        assert.isFalse(
+          ServerSecretStore.isMissingKeyringEntryError(
+            new ServerSecretStore.SecretKeyringBackendError({
+              cause: new ServerSecretStore.CorruptKeyringPayloadError({
+                resource: "entry-not-found-account",
+                detail: "corrupt",
+              }),
+            }),
+          ),
+        );
+        assert.isTrue(
+          ServerSecretStore.isMissingKeyringEntryError(
+            new ServerSecretStore.SecretKeyringBackendError({
+              cause: new Error("No matching entry found in secure storage"),
+            }),
+          ),
+        );
+        assert.isTrue(
+          ServerSecretStore.isMissingKeyringEntryError(
+            new ServerSecretStore.SecretKeyringBackendError({
+              cause: new Error("Element not found"),
+            }),
+          ),
+        );
+        const secretStore = yield* ServerSecretStore.ServerSecretStore;
+        const err = yield* Effect.flip(secretStore.get("any-secret"));
+        assert.instanceOf(err, ServerSecretStore.SecretStoreReadError);
+      }).pipe(
+        Effect.provide(
+          ServerSecretStore.layer.pipe(
+            Layer.provide(layerServerConfig()),
+            Layer.provide(
+              Layer.succeed(
+                ServerSecretStore.SecretKeyringBackend,
+                ServerSecretStore.SecretKeyringBackend.of({
+                  get: () =>
+                    Effect.fail(
+                      new ServerSecretStore.SecretKeyringBackendError({
+                        cause: new Error("Platform failure: D-Bus interface not found"),
+                      }),
+                    ),
+                  set: () => Effect.void,
+                  remove: () => Effect.void,
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
   );
 });

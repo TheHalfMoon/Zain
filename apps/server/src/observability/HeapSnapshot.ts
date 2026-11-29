@@ -29,6 +29,7 @@ export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const allowHeapSnapshot = yield* Config.Boolean("ZAIN_ALLOW_UNREDACTED_HEAP_SNAPSHOT").pipe(
       Config.withDefault(false),
+      Effect.orElseSucceed(() => false),
     );
     if (!allowHeapSnapshot) return;
     if ((yield* HostProcess.Platform) === "win32") return;

@@ -155,12 +155,23 @@ describe("F-22 / SEC12-01: secrets at rest, log/trace redaction & heap snapshot 
         yield* fs.makeDirectory(config.logsDir, { recursive: true });
         const tracePath = NodePath.join(config.logsDir, "sec12.trace.ndjson");
         const exportedAttributes: Array<string> = [];
+        const exportedEvents: Array<string> = [];
         const collectingDelegate = Tracer.make({
           span: (options) =>
             new (class extends Tracer.NativeSpan {
               override attribute(key: string, value: unknown): void {
                 super.attribute(key, value);
-                if (typeof value === "string") exportedAttributes.push(`${key}=${value}`);
+                exportedAttributes.push(
+                  `${key}=${typeof value === "string" ? value : value instanceof Error ? value.message : JSON.stringify(value)}`,
+                );
+              }
+              override event(
+                name: string,
+                startTime: bigint,
+                attributes?: Record<string, unknown>,
+              ): void {
+                super.event(name, startTime, attributes);
+                exportedEvents.push(`${name}:${JSON.stringify(attributes ?? {})}`);
               }
             })(options),
         });
@@ -173,7 +184,7 @@ describe("F-22 / SEC12-01: secrets at rest, log/trace redaction & heap snapshot 
           delegate: collectingDelegate,
         });
 
-        // Capture structured logger records after redactingCredentials wrapper.
+        // Capture structured logger records after redactingCredentials wrapper, plus redacted tracerLogger.
         const capturedLogs: Array<string> = [];
         const capturingLogger = ServerLogger.redactingCredentials(
           Logger.make((options) => {
@@ -186,11 +197,16 @@ describe("F-22 / SEC12-01: secrets at rest, log/trace redaction & heap snapshot 
             );
           }),
         );
+        const wrappedTracerLogger = ServerLogger.redactingCredentials(Logger.tracerLogger);
 
         yield* Effect.gen(function* () {
           yield* Effect.annotateCurrentSpan({
             "http.url": `https://127.0.0.1:3773/ws?wsTicket=${CANARY_SECRETS[4]}&api_key=${CANARY_SECRETS[5]}`,
             payload: JSON.stringify({ apiKey: CANARY_SECRETS[6] }),
+            nestedPayload: {
+              apiKey: CANARY_SECRETS[6],
+              err: new Error(`Nested span err ${CANARY_SECRETS[0]}`),
+            },
           });
           yield* Effect.logError(
             `Auth error Bearer ${CANARY_SECRETS[4]} ANTHROPIC_API_KEY=${CANARY_SECRETS[5]} ${CANARY_SECRETS[0]} ${CANARY_SECRETS[1]}`,
@@ -208,7 +224,7 @@ describe("F-22 / SEC12-01: secrets at rest, log/trace redaction & heap snapshot 
           Effect.provide(
             Layer.mergeAll(
               Layer.succeed(Tracer.Tracer, tracer),
-              Logger.layer([capturingLogger], { mergeWithExisting: false }),
+              Logger.layer([capturingLogger, wrappedTracerLogger], { mergeWithExisting: false }),
             ),
           ),
         );
@@ -225,7 +241,7 @@ describe("F-22 / SEC12-01: secrets at rest, log/trace redaction & heap snapshot 
         const listenersAfter = process.listenerCount("SIGUSR2");
         assert.strictEqual(listenersAfter, listenersBefore);
 
-        for (const attr of exportedAttributes) {
+        for (const attr of [...exportedAttributes, ...exportedEvents]) {
           for (const canary of CANARY_SECRETS) {
             assert.notInclude(attr, canary);
           }

@@ -17,7 +17,7 @@
 # instead of fetching the release again.
 set -eu
 
-repo="pingdotgg/zain"
+repo="TheHalfMoon/Zain"
 base_url="${ZAIN_RELEASE_BASE_URL:-https://github.com/${repo}/releases/download}"
 t3_home="${ZAIN_HOME:-$HOME/.zain-ide}"
 case "$t3_home" in

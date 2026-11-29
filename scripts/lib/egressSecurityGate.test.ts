@@ -111,6 +111,10 @@ describe("F-05 / EGR-01 / EGR-02: PostHog & donor-egress static security gate", 
         NodePath.join(tempRoot, "apps/server/src/provider/ModelManifest.ts"),
         'export const URL = "https://raw.githubusercontent.com/pingdotgg/zain/main/apps/server/src/provider/model-manifest.json";\n',
       );
+      await writeText(
+        NodePath.join(tempRoot, "apps/desktop/gnome-extension/metadata.json"),
+        '{"url":"https://github.com/PingDotGG/Zain"}\n',
+      );
 
       const mutated = await runEgressSecurityGate({
         repoRoot: tempRoot,
@@ -127,6 +131,14 @@ describe("F-05 / EGR-01 / EGR-02: PostHog & donor-egress static security gate", 
             v.includes("donor-github-egress"),
         ),
         `Expected donor-github-egress hit, got: ${JSON.stringify(mutated.violations)}`,
+      );
+      assert.isTrue(
+        mutated.violations.some(
+          (v) =>
+            v.includes("apps/desktop/gnome-extension/metadata.json") &&
+            v.includes("donor-github-egress"),
+        ),
+        `Expected mixed-case metadata.json donor-github-egress hit, got: ${JSON.stringify(mutated.violations)}`,
       );
     });
   });

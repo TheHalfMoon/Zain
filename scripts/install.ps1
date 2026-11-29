@@ -16,7 +16,7 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$repo = "pingdotgg/zain"
+$repo = "TheHalfMoon/Zain"
 $baseUrl = if ($env:ZAIN_RELEASE_BASE_URL) { $env:ZAIN_RELEASE_BASE_URL.TrimEnd("/") } else { "https://github.com/$repo/releases/download" }
 $zainHome = if ($env:ZAIN_HOME) { $env:ZAIN_HOME } else { Join-Path $HOME ".t3" }
 $binDir = if ($env:ZAIN_INSTALL_BIN_DIR) { $env:ZAIN_INSTALL_BIN_DIR } else { Join-Path $HOME ".local\bin" }

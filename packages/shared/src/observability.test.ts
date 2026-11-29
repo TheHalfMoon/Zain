@@ -28,6 +28,7 @@ import {
   OtlpHeadersFromString,
   redactCauseCredentials,
   redactSensitiveCredentials,
+  redactStructuredCredentials,
   truncateTraceAttributes,
   processServiceInstanceId,
 } from "./observability.ts";
@@ -686,5 +687,121 @@ describe("redactSensitiveCredentials", () => {
     );
     expect(Cause.pretty(cause)).not.toContain("sk-ant-api03-CANARY1234567890");
     expect(Cause.pretty(cause)).toContain("<redacted>");
+
+    // Lowercase auth header scheme, escaped PEM privateKey in JSON, nested escaped JSON, and x-api-key.
+    const edgeCases = [
+      "authorization: bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.lowercasetoken",
+      "basic dXNlcjpzZWNyZXRwYXNzd29yZA==",
+      JSON.stringify({
+        privateKey:
+          "-----BEGIN PRIVATE KEY-----\\nMIIE_CANARY_PEM_SECRET\\n-----END PRIVATE KEY-----",
+        "x-api-key": "raw-x-api-key-canary",
+      }),
+      JSON.stringify({
+        wrapped: JSON.stringify({
+          privateKey: "-----BEGIN PRIVATE KEY-----\\nNESTED_CANARY_PEM\\n-----END PRIVATE KEY-----",
+        }),
+        safeField: "visible-value",
+      }),
+    ].join(" | ");
+    const scrubbedEdges = redactSensitiveCredentials(edgeCases);
+    for (const secret of [
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.lowercasetoken",
+      "dXNlcjpzZWNyZXRwYXNzd29yZA==",
+      "MIIE_CANARY_PEM_SECRET",
+      "raw-x-api-key-canary",
+      "NESTED_CANARY_PEM",
+    ]) {
+      expect(scrubbedEdges).not.toContain(secret);
+    }
+    expect(scrubbedEdges).toContain("visible-value");
   });
+
+  it("recursively scrubs Error, nested objects, circular refs, and LocalFileSpan events", () => {
+    const circular: Record<string, unknown> = { secret: "sk-ant-api03-CIRCULAR0001" };
+    circular.self = circular;
+    const scrubbed = redactStructuredCredentials({
+      err: new Error("Bearer eyJhbGciOiJIUzI1NiJ9.nestederrortoken", {
+        cause: new Error("sk-proj-NESTEDCAUSE0001"),
+      }),
+      circular,
+    });
+    assert.isTrue(typeof scrubbed === "object" && scrubbed !== null);
+    if (typeof scrubbed !== "object" || scrubbed === null || !("err" in scrubbed)) {
+      assert.fail("Expected object result with err");
+    }
+    assert.instanceOf(scrubbed.err, Error);
+    if (!(scrubbed.err instanceof Error)) assert.fail("Expected Error instance");
+    expect(scrubbed.err.message).not.toContain("nestederrortoken");
+    assert.instanceOf(scrubbed.err.cause, Error);
+    if (scrubbed.err.cause instanceof Error) {
+      expect(scrubbed.err.cause.message).not.toContain("sk-proj-NESTEDCAUSE0001");
+    }
+    if (!("circular" in scrubbed) || typeof scrubbed.circular !== "object" || !scrubbed.circular) {
+      assert.fail("Expected circular object");
+    }
+    expect("secret" in scrubbed.circular ? scrubbed.circular.secret : undefined).toBe("<redacted>");
+  });
+
+  it.effect("scrubs LocalFileSpan events, names, and nested attributes forwarded to delegate", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "zain-obs-span-redact-" });
+      const delegateEvents: Array<{ name: string; attrs: Record<string, unknown> }> = [];
+      const delegateAttrs: Array<unknown> = [];
+      const delegate = Tracer.make({
+        span: (options) =>
+          new (class extends Tracer.NativeSpan {
+            override attribute(_key: string, value: unknown): void {
+              delegateAttrs.push(value);
+            }
+            override event(
+              name: string,
+              _startTime: bigint,
+              attributes?: Record<string, unknown>,
+            ): void {
+              delegateEvents.push({ name, attrs: attributes ?? {} });
+            }
+          })(options),
+      });
+      const tracer = yield* makeLocalFileTracer({
+        filePath: path.join(tempDir, "traces.ndjson"),
+        maxBytes: 1024 * 1024,
+        maxFiles: 2,
+        batchWindowMs: 50,
+        delegate,
+      });
+      yield* Effect.gen(function* () {
+        yield* Effect.annotateCurrentSpan({
+          nested: { apiKey: "nested-attr-secret", err: new Error("sk-ant-api03-ATTRERROR001") },
+        });
+        yield* Effect.logError("Event Bearer eyJhbGciOiJIUzI1NiJ9.spaneventsecret").pipe(
+          Effect.annotateLogs({ detail: "ANTHROPIC_API_KEY=span-event-attr-secret" }),
+        );
+      }).pipe(
+        Effect.withSpan("test.span.redact"),
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(Tracer.Tracer, tracer),
+            Logger.layer([Logger.tracerLogger], { mergeWithExisting: false }),
+          ),
+        ),
+      );
+      const serialized = JSON.stringify({ delegateAttrs, delegateEvents });
+      expect(serialized).not.toContain("nested-attr-secret");
+      expect(serialized).not.toContain("sk-ant-api03-ATTRERROR001");
+      expect(serialized).not.toContain("spaneventsecret");
+      expect(serialized).not.toContain("span-event-attr-secret");
+      const firstAttr = delegateAttrs[0];
+      expect(
+        typeof firstAttr === "object" &&
+          firstAttr !== null &&
+          "err" in firstAttr &&
+          firstAttr.err instanceof Error
+          ? firstAttr.err.message
+          : undefined,
+      ).not.toContain("sk-ant-api03-ATTRERROR001");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

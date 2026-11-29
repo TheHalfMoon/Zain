@@ -19,14 +19,20 @@ const FORBIDDEN_EGRESS_RULES: ReadonlyArray<ForbiddenEgressRule> = [
   {
     id: "donor-github-egress",
     pattern:
-      /raw\.githubusercontent\.com\/pingdotgg\/zain|github\.com\/pingdotgg\/zain|["'`]pingdotgg\/zain["'`]/,
+      /raw\.githubusercontent\.com\/pingdotgg\/zain|github\.com\/pingdotgg\/zain|["'`]pingdotgg\/zain["'`]/i,
   },
 ];
 
 const FAST_EGRESS_PREFILTER_RE =
-  /posthog\.com|posthog-node|posthog-js|phc_|ZAIN_POSTHOG_KEY|AnalyticsService|ProviderUsageAnalytics|DelegatedTaskAnalytics|pingdotgg\/zain/;
+  /posthog\.com|posthog-node|posthog-js|phc_|ZAIN_POSTHOG_KEY|AnalyticsService|ProviderUsageAnalytics|DelegatedTaskAnalytics|pingdotgg\/zain/i;
 
 const SOURCE_SCAN_PREFIXES = ["apps/server/src", "apps/desktop/src", "apps/web/src"] as const;
+const ADDITIONAL_SHIPPED_FILES = [
+  "apps/desktop/gnome-extension/metadata.json",
+  "scripts/npm-launcher/zain.mjs",
+  "scripts/install.sh",
+  "scripts/install.ps1",
+] as const;
 const SOURCE_SKIP_DIRS = new Set([
   "node_modules",
   ".git",
@@ -102,6 +108,10 @@ async function listNonTestSourceFiles(repoRoot: string): Promise<ReadonlyArray<s
       if (TESTKIT_FIXTURE_RE.test(rel)) continue;
       results.push(fullPath);
     }
+  }
+  for (const rel of ADDITIONAL_SHIPPED_FILES) {
+    const abs = NodePath.join(repoRoot, rel);
+    if (await pathExists(abs)) results.push(abs);
   }
   return results.sort();
 }

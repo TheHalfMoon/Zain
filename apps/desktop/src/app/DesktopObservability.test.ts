@@ -419,4 +419,76 @@ describe("DesktopObservability", () => {
         ),
       ),
   );
+
+  it.effect(
+    "redacts Error instances, circular annotations, and span events exported via OTLP and desktop.trace.ndjson",
+    () => {
+      const requests: Array<ExportedRequest> = [];
+      return Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "zain-desktop-otlp-redact-test-",
+        });
+        const layerEnvironment = layerEnvironmentFor(baseDir);
+        const tracePath = yield* Effect.gen(function* () {
+          const environment = yield* DesktopEnvironment.DesktopEnvironment;
+          return environment.path.join(environment.logDir, "desktop.trace.ndjson");
+        }).pipe(Effect.provide(layerEnvironment));
+
+        yield* writeObservabilitySettings(layerEnvironment, {
+          otlpLogsUrl: "https://settings.example.com/v1/logs",
+          otlpTracesUrl: "https://settings.example.com/v1/traces",
+        });
+
+        const circular: Record<string, unknown> = { secret: "sk-ant-api03-DESKCIRCULAR004" };
+        circular.self = circular;
+        const errMessageCanary = "sk-ant-api03-DESKERR001";
+        const errCauseCanary = "sk-proj-DESKCAUSE002";
+        const errAnnotCanary = "eyJhbGciOiJIUzI1NiJ9.deskannot003";
+        const nestedSpanSecret = "desk-nested-json-secret";
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.annotateCurrentSpan({
+              nested: { apiKey: nestedSpanSecret },
+            });
+            yield* Effect.logError(
+              new Error(`boom ${errMessageCanary}`, {
+                cause: new Error(`inner ${errCauseCanary}`),
+              }),
+            ).pipe(
+              Effect.annotateLogs({
+                err: new Error(`Bearer ${errAnnotCanary}`),
+                safeCircular: circular,
+              }),
+            );
+          }).pipe(
+            Effect.withSpan("desktop.redact.test"),
+            Effect.provide(DesktopObservability.layer.pipe(Layer.provideMerge(layerEnvironment))),
+          ),
+        );
+
+        const traceContent = yield* fileSystem.readFileString(tracePath);
+        const combined = [
+          traceContent,
+          ...requests.map((request) => `${request.url}\n${request.body}`),
+        ].join("\n");
+
+        assert.isAbove(requests.length, 0);
+        for (const canary of [
+          errMessageCanary,
+          errCauseCanary,
+          errAnnotCanary,
+          nestedSpanSecret,
+          "sk-ant-api03-DESKCIRCULAR004",
+        ]) {
+          assert.notInclude(combined, canary);
+        }
+        assert.include(combined, "<redacted>");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(NodeServices.layer, layerCollector(requests), layerEmptyEnv)),
+      );
+    },
+  );
 });

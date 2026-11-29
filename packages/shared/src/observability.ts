@@ -3,8 +3,11 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
 import * as ExitRuntime from "effect/Exit";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Redactable from "effect/Redactable";
+import * as References from "effect/References";
 import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
 import * as Schema from "effect/Schema";
@@ -409,9 +412,17 @@ const URL_CREDENTIAL_PARAMS =
   /(^|[?&"\s])(wsTicket|dpop|api_key|apiKey|access_token|accessToken|refresh_token|refreshToken|client_secret|clientSecret|token)=[^&#"\\\s]*/g;
 const ENV_SECRET_ASSIGNMENTS =
   /\b(ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|OPENROUTER_API_KEY|CURSOR_API_KEY|XAI_API_KEY|GROQ_API_KEY|MISTRAL_API_KEY|DEEPSEEK_API_KEY|GH_TOKEN|GITHUB_TOKEN|GITLAB_TOKEN|ZAIN_AUTH_TOKEN|ZAIN_DESKTOP_BOOTSTRAP_TOKEN|x-api-key)\s*([:=])\s*(["']?)(?!<redacted>)[^\s"',;\\]+\3/gi;
-const AUTH_HEADER_CREDENTIALS = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g;
-const JSON_SECRET_FIELDS =
-  /((?:\\)*"(?:apiKey|accessToken|refreshToken|idToken|clientSecret|managementKey|bearerToken|botToken|secretKey|privateKey|wsTicket|dpop)(?:\\)*"\s*:\s*(?:\\)*")(?!<redacted>|\[REDACTED\])[^"\\]+((?:\\)*")/g;
+const AUTH_HEADER_CREDENTIALS = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const JSON_SECRET_FIELD_NAMES =
+  "apiKey|api_key|accessToken|access_token|refreshToken|refresh_token|idToken|id_token|clientSecret|client_secret|managementKey|bearerToken|botToken|secretKey|privateKey|wsTicket|dpop|x-api-key";
+const JSON_SECRET_FIELDS_PLAIN = new RegExp(
+  `(?<!\\\\)("(?:${JSON_SECRET_FIELD_NAMES})"\\s*:\\s*")(?!<redacted>|\\[REDACTED\\])(?:[^"\\\\]|\\\\.)+(")`,
+  "gi",
+);
+const JSON_SECRET_FIELDS_ESCAPED = new RegExp(
+  `(\\\\"(?:${JSON_SECRET_FIELD_NAMES})\\\\"\\s*:\\s*\\\\")(?!<redacted>|\\[REDACTED\\])(?:[^"\\\\]|\\\\\\\\|\\\\[^"])+(\\\\")`,
+  "gi",
+);
 const KNOWN_SECRET_TOKEN_PREFIXES =
   /\b(sk-ant-[A-Za-z0-9_-]{10,}|sk-proj-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,})\b/g;
 
@@ -420,9 +431,143 @@ export function redactSensitiveCredentials(text: string): string {
     .replace(URL_CREDENTIAL_PARAMS, "$1$2=<redacted>")
     .replace(ENV_SECRET_ASSIGNMENTS, "$1$2$3<redacted>$3")
     .replace(AUTH_HEADER_CREDENTIALS, "$1 <redacted>")
-    .replace(JSON_SECRET_FIELDS, "$1<redacted>$2")
+    .replace(JSON_SECRET_FIELDS_PLAIN, "$1<redacted>$2")
+    .replace(JSON_SECRET_FIELDS_ESCAPED, "$1<redacted>$2")
     .replace(KNOWN_SECRET_TOKEN_PREFIXES, "<redacted>");
 }
+
+const SENSITIVE_KEY_NAME_RE =
+  /^(?:api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|management[-_]?key|bearer[-_]?token|bot[-_]?token|secret[-_]?key|private[-_]?key|wsTicket|dpop|x-api-key|authorization)$/i;
+
+function redactNamedEntry(
+  key: string,
+  value: unknown,
+  seen = new WeakMap<object, unknown>(),
+  depth = 0,
+): unknown {
+  if (typeof value === "string" && SENSITIVE_KEY_NAME_RE.test(key)) {
+    return value === "<redacted>" || value === "[REDACTED]" ? value : "<redacted>";
+  }
+  return redactStructuredCredentials(value, seen, depth);
+}
+
+export function redactStructuredCredentials(
+  value: unknown,
+  seen = new WeakMap<object, unknown>(),
+  depth = 0,
+): unknown {
+  if (typeof value === "string") {
+    return redactSensitiveCredentials(value);
+  }
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  if (Redactable.isRedactable(value)) {
+    return value;
+  }
+  if (Cause.isCause(value)) {
+    return redactCauseCredentials(value);
+  }
+  if (seen.has(value)) {
+    return seen.get(value);
+  }
+  if (depth >= 6) {
+    return "[Truncated]";
+  }
+  if (value instanceof Error) {
+    const scrubbedMessage = redactSensitiveCredentials(value.message);
+    const scrubbedStack =
+      value.stack === undefined ? undefined : redactSensitiveCredentials(value.stack);
+    const clone = new Error(scrubbedMessage);
+    clone.name = value.name;
+    seen.set(value, clone);
+    const scrubbedCause =
+      value.cause === undefined
+        ? undefined
+        : redactStructuredCredentials(value.cause, seen, depth + 1);
+    if (
+      scrubbedMessage === value.message &&
+      scrubbedStack === value.stack &&
+      scrubbedCause === value.cause
+    ) {
+      return value;
+    }
+    if (scrubbedCause !== undefined) {
+      clone.cause = scrubbedCause;
+    }
+    if (scrubbedStack !== undefined) {
+      clone.stack = scrubbedStack;
+    }
+    return clone;
+  }
+  if (Array.isArray(value)) {
+    const clone: Array<unknown> = [];
+    seen.set(value, clone);
+    let changed = false;
+    for (const item of value) {
+      const mapped = redactStructuredCredentials(item, seen, depth + 1);
+      if (mapped !== item) changed = true;
+      clone.push(mapped);
+    }
+    return changed ? clone : value;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return value;
+  }
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const clone: Record<PropertyKey, unknown> = Object.create(prototype);
+  seen.set(value, clone);
+  let changed = false;
+  for (const [entryKey, descriptor] of Object.entries(descriptors)) {
+    if ("value" in descriptor) {
+      const next = redactNamedEntry(entryKey, descriptor.value, seen, depth + 1);
+      if (next !== descriptor.value) {
+        changed = true;
+      }
+      Object.defineProperty(clone, entryKey, { ...descriptor, value: next });
+    } else {
+      Object.defineProperty(clone, entryKey, descriptor);
+    }
+  }
+  for (const sym of Object.getOwnPropertySymbols(value)) {
+    const symDescriptor = Object.getOwnPropertyDescriptor(value, sym);
+    if (symDescriptor !== undefined) {
+      Object.defineProperty(clone, sym, symDescriptor);
+    }
+  }
+  return changed ? clone : value;
+}
+
+export const redactingCredentialLogger = <Output>(logger: Logger.Logger<unknown, Output>) =>
+  Logger.make<unknown, Output>((options) => {
+    const rawAnnotations = options.fiber.getRef(References.CurrentLogAnnotations);
+    let annotationsChanged = false;
+    const nextAnnotations: Record<string, unknown> = {};
+    for (const key of Object.keys(rawAnnotations)) {
+      const currentVal = rawAnnotations[key];
+      const nextVal = redactNamedEntry(key, currentVal);
+      if (nextVal !== currentVal) annotationsChanged = true;
+      nextAnnotations[key] = nextVal;
+    }
+    const prevContext = options.fiber.context;
+    if (annotationsChanged) {
+      options.fiber.setContext(
+        Context.add(prevContext, References.CurrentLogAnnotations, nextAnnotations),
+      );
+    }
+    try {
+      return logger.log({
+        ...options,
+        message: redactStructuredCredentials(options.message),
+        cause: redactCauseCredentials(options.cause),
+      });
+    } finally {
+      if (annotationsChanged) {
+        options.fiber.setContext(prevContext);
+      }
+    }
+  });
 
 export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: TraceSinkOptions) {
   const sink = yield* makeAsyncRotatingFileSink({
@@ -637,23 +782,24 @@ class LocalFileSpan implements Tracer.Span {
   }
 
   attribute(_key: string, value: unknown): void {
-    const recorded = typeof value === "string" ? redactSensitiveCredentials(value) : value;
+    const recorded = redactNamedEntry(_key, value);
     this.attributes.set(_key, recorded);
     this.delegate.attribute(_key, recorded);
   }
 
   event(name: string, startTime: bigint, attributes?: Record<string, unknown>): void {
+    const scrubbedName = redactSensitiveCredentials(name);
     const nextAttributes =
       attributes === undefined
         ? {}
         : Object.fromEntries(
             Object.entries(attributes).map(([entryKey, entryValue]) => [
               entryKey,
-              typeof entryValue === "string" ? redactSensitiveCredentials(entryValue) : entryValue,
+              redactNamedEntry(entryKey, entryValue),
             ]),
           );
-    this.events.push([name, startTime, nextAttributes]);
-    this.delegate.event(name, startTime, nextAttributes);
+    this.events.push([scrubbedName, startTime, nextAttributes]);
+    this.delegate.event(scrubbedName, startTime, nextAttributes);
   }
 
   addLinks(links: ReadonlyArray<Tracer.SpanLink>): void {

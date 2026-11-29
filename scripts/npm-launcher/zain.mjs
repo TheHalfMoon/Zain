@@ -64,7 +64,7 @@ async function download(url, file) {
 async function install(dir, key) {
   const archive = `zain-${version}-${key}.${process.platform === "win32" ? "zip" : "tar.gz"}`;
   const base = (
-    process.env.ZAIN_RELEASE_BASE_URL || "https://github.com/pingdotgg/zain/releases/download"
+    process.env.ZAIN_RELEASE_BASE_URL || "https://github.com/TheHalfMoon/Zain/releases/download"
   ).replace(/\/+$/, "");
   const sums = await (await get(`${base}/v${version}/SHA256SUMS`)).text();
   const expected = /^([0-9a-f]{64})\s+\*?(.+)$/im;
@@ -165,7 +165,7 @@ async function main() {
   if (!SUPPORTED.includes(key)) {
     throw new Error(
       `no Zain CLI build is available for ${key} (supported: ${SUPPORTED.join(", ")}).\n` +
-        "The desktop app is at https://github.com/pingdotgg/zain/releases",
+        "The desktop app is at https://github.com/TheHalfMoon/Zain/releases",
     );
   }
   const dir = path.join(zainHome(), "runtime", "versions", version);

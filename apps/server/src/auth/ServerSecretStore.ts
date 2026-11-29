@@ -160,9 +160,22 @@ export class SecretKeyringBackendError extends Schema.TaggedError<SecretKeyringB
   { cause: Schema.Defect() },
 ) {}
 
+export class CorruptKeyringPayloadError extends Schema.TaggedError<CorruptKeyringPayloadError>()(
+  "CorruptKeyringPayloadError",
+  {
+    resource: Schema.String,
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Corrupt keyring payload encoding for ${this.resource}: ${this.detail}.`;
+  }
+}
+
 export type SecretKeyringFailure = SecretKeyringBackendError | PlatformError.PlatformError;
 
 const isSecretKeyringBackendError = Schema.is(SecretKeyringBackendError);
+const isCorruptKeyringPayloadError = Schema.is(CorruptKeyringPayloadError);
 
 const unwrapBackendFailure = (error: SecretKeyringFailure): unknown =>
   isSecretKeyringBackendError(error) ? error.cause : error;
@@ -187,16 +200,62 @@ export class SecretKeyringBackend extends Context.Service<
 >()("zain/auth/ServerSecretStore/SecretKeyringBackend") {}
 
 const BASE64URL_RE = /^[A-Za-z0-9_-]*$/;
+// Windows Credential Manager enforces CRED_MAX_CREDENTIAL_BLOB_SIZE = 2560 UTF-16LE bytes (1280 chars).
+// Encoding 768 raw bytes as base64url produces <= 1024 ASCII chars (2048 UTF-16LE bytes), staying well under limit.
+const KEYRING_CHUNK_RAW_BYTES = 768;
+const KEYRING_CHUNK_MANIFEST_PREFIX = "zain-keyring-chunks-v1:";
 
-const isMissingKeyringEntryError = (error: SecretKeyringBackendError): boolean => {
+export const isMissingKeyringEntryError = (error: SecretKeyringBackendError): boolean => {
+  if (isCorruptKeyringPayloadError(error.cause)) {
+    return false;
+  }
   const raw = error.cause;
   const message = raw instanceof Error ? raw.message : String(raw);
-  return /no matching entry|not found|element not found|noentry/i.test(message);
+  return /\bno matching entry\b|\belement not found\b|\bnoentry\b|\berrsecitemnotfound\b|\bitem not found\b/i.test(
+    message,
+  );
 };
+
+const chunkAccountName = (account: string, index: number): string => `${account}#chunk:${index}`;
+
+function parseChunkManifest(account: string, encoded: string): number | null {
+  if (!encoded.startsWith(KEYRING_CHUNK_MANIFEST_PREFIX)) {
+    return null;
+  }
+  const countText = encoded.slice(KEYRING_CHUNK_MANIFEST_PREFIX.length);
+  if (!/^[1-9][0-9]*$/.test(countText)) {
+    throw new CorruptKeyringPayloadError({
+      resource: account,
+      detail: "invalid chunk manifest header",
+    });
+  }
+  return Number.parseInt(countText, 10);
+}
+
+function decodeBase64UrlChunk(resource: string, encoded: string): Uint8Array {
+  if (!BASE64URL_RE.test(encoded)) {
+    throw new CorruptKeyringPayloadError({
+      resource,
+      detail: "invalid base64url characters",
+    });
+  }
+  return Uint8Array.from(Buffer.from(encoded, "base64url"));
+}
 
 export function makeOsKeyringBackend(): SecretKeyringBackend["Service"] {
   const require = NodeModule.createRequire(import.meta.url);
   const { AsyncEntry } = require("@napi-rs/keyring") as typeof import("@napi-rs/keyring");
+
+  const deleteOptionalEntry = async (service: string, account: string): Promise<void> => {
+    try {
+      await new AsyncEntry(service, account).deleteCredential();
+    } catch (cause) {
+      const wrapped = new SecretKeyringBackendError({ cause });
+      if (!isMissingKeyringEntryError(wrapped)) {
+        throw cause;
+      }
+    }
+  };
 
   return {
     get: (service, account) =>
@@ -207,10 +266,32 @@ export function makeOsKeyringBackend(): SecretKeyringBackend["Service"] {
           if (encoded === undefined || encoded === null) {
             return Option.none<Uint8Array>();
           }
-          if (!BASE64URL_RE.test(encoded)) {
-            throw new Error(`Corrupt keyring payload encoding for ${account}.`);
+          const chunkCount = parseChunkManifest(account, encoded);
+          if (chunkCount === null) {
+            return Option.some(decodeBase64UrlChunk(account, encoded));
           }
-          return Option.some(Uint8Array.from(Buffer.from(encoded, "base64url")));
+          const parts: Uint8Array[] = [];
+          let totalBytes = 0;
+          for (let index = 0; index < chunkCount; index++) {
+            const chunkName = chunkAccountName(account, index);
+            const chunkEncoded = await new AsyncEntry(service, chunkName).getPassword();
+            if (chunkEncoded === undefined || chunkEncoded === null) {
+              throw new CorruptKeyringPayloadError({
+                resource: account,
+                detail: `missing chunk ${index + 1}/${chunkCount}`,
+              });
+            }
+            const chunkBytes = decodeBase64UrlChunk(chunkName, chunkEncoded);
+            parts.push(chunkBytes);
+            totalBytes += chunkBytes.byteLength;
+          }
+          const merged = new Uint8Array(totalBytes);
+          let offset = 0;
+          for (const part of parts) {
+            merged.set(part, offset);
+            offset += part.byteLength;
+          }
+          return Option.some(merged);
         },
         catch: (cause) => new SecretKeyringBackendError({ cause }),
       }).pipe(Effect.catchIf(isMissingKeyringEntryError, () => Effect.succeedNone)),
@@ -218,7 +299,43 @@ export function makeOsKeyringBackend(): SecretKeyringBackend["Service"] {
       Effect.tryPromise({
         try: async () => {
           const entry = new AsyncEntry(service, account);
-          await entry.setPassword(Buffer.from(value).toString("base64url"));
+          const existingManifest = await entry.getPassword().catch((cause) => {
+            const wrapped = new SecretKeyringBackendError({ cause });
+            if (isMissingKeyringEntryError(wrapped)) return null;
+            throw cause;
+          });
+          let previousChunkCount = 0;
+          if (typeof existingManifest === "string") {
+            try {
+              previousChunkCount = parseChunkManifest(account, existingManifest) ?? 0;
+            } catch {
+              previousChunkCount = 0;
+            }
+          }
+
+          if (value.byteLength <= KEYRING_CHUNK_RAW_BYTES) {
+            await entry.setPassword(Buffer.from(value).toString("base64url"));
+            for (let index = 0; index < previousChunkCount; index++) {
+              await deleteOptionalEntry(service, chunkAccountName(account, index));
+            }
+            return;
+          }
+
+          const newChunkCount = Math.ceil(value.byteLength / KEYRING_CHUNK_RAW_BYTES);
+          // Write data chunks before updating the manifest pointer so readers never observe torn manifests.
+          for (let index = 0; index < newChunkCount; index++) {
+            const slice = value.subarray(
+              index * KEYRING_CHUNK_RAW_BYTES,
+              (index + 1) * KEYRING_CHUNK_RAW_BYTES,
+            );
+            await new AsyncEntry(service, chunkAccountName(account, index)).setPassword(
+              Buffer.from(slice).toString("base64url"),
+            );
+          }
+          await entry.setPassword(`${KEYRING_CHUNK_MANIFEST_PREFIX}${newChunkCount}`);
+          for (let index = newChunkCount; index < previousChunkCount; index++) {
+            await deleteOptionalEntry(service, chunkAccountName(account, index));
+          }
         },
         catch: (cause) => new SecretKeyringBackendError({ cause }),
       }),
@@ -226,6 +343,22 @@ export function makeOsKeyringBackend(): SecretKeyringBackend["Service"] {
       Effect.tryPromise({
         try: async () => {
           const entry = new AsyncEntry(service, account);
+          const existingManifest = await entry.getPassword().catch((cause) => {
+            const wrapped = new SecretKeyringBackendError({ cause });
+            if (isMissingKeyringEntryError(wrapped)) return null;
+            throw cause;
+          });
+          if (typeof existingManifest === "string") {
+            let chunkCount = 0;
+            try {
+              chunkCount = parseChunkManifest(account, existingManifest) ?? 0;
+            } catch {
+              chunkCount = 0;
+            }
+            for (let index = 0; index < chunkCount; index++) {
+              await deleteOptionalEntry(service, chunkAccountName(account, index));
+            }
+          }
           await entry.deleteCredential();
         },
         catch: (cause) => new SecretKeyringBackendError({ cause }),
@@ -443,7 +576,7 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const setKeyring: ServerSecretStore["Service"]["set"] = (name, value) =>
+  const setKeyringUnlocked: ServerSecretStore["Service"]["set"] = (name, value) =>
     backend.set(serviceName, name, Uint8Array.from(value)).pipe(
       Effect.mapError(
         (cause) =>
@@ -453,6 +586,9 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
+
+  const setKeyring: ServerSecretStore["Service"]["set"] = (name, value) =>
+    semaphoreForKey(serviceName, name).withPermits(1)(setKeyringUnlocked(name, value));
 
   const createKeyring: ServerSecretStore["Service"]["create"] = (name, value) =>
     semaphoreForKey(serviceName, name).withPermits(1)(
@@ -478,18 +614,20 @@ export const make = Effect.gen(function* () {
             }),
           });
         }
-        yield* setKeyring(name, value);
+        yield* setKeyringUnlocked(name, value);
       }),
     );
 
   const removeKeyring: ServerSecretStore["Service"]["remove"] = (name) =>
-    backend.remove(serviceName, name).pipe(
-      Effect.mapError(
-        (cause) =>
-          new SecretStoreRemoveError({
-            resource: `secret ${name}`,
-            cause: unwrapBackendFailure(cause),
-          }),
+    semaphoreForKey(serviceName, name).withPermits(1)(
+      backend.remove(serviceName, name).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SecretStoreRemoveError({
+              resource: `secret ${name}`,
+              cause: unwrapBackendFailure(cause),
+            }),
+        ),
       ),
     );
 

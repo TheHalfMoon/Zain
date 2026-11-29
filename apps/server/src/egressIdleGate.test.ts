@@ -2,7 +2,7 @@
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
+import * as NodeNet from "node:net";
 import { assert, it } from "@effect/vitest";
 import { DEFAULT_SERVER_SETTINGS } from "@thehalfmoon/contracts";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -39,6 +39,29 @@ function isLoopbackUrl(rawUrl: string): boolean {
   }
 }
 
+function extractNonIpcSocketTarget(
+  args: ReadonlyArray<unknown>,
+): { readonly host: string; readonly port: number | undefined } | null {
+  const normalized = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
+  const first = normalized[0];
+  const second = normalized[1];
+  if (typeof first === "number") {
+    return {
+      host: typeof second === "string" ? second : "127.0.0.1",
+      port: first,
+    };
+  }
+  if (typeof first === "object" && first !== null) {
+    if ("path" in first && typeof first.path === "string") {
+      return null;
+    }
+    const host = "host" in first && typeof first.host === "string" ? first.host : "127.0.0.1";
+    const port = "port" in first && typeof first.port === "number" ? first.port : undefined;
+    return { host, port };
+  }
+  return null;
+}
+
 const makeCapturedHttpLayer = (attempts: Array<CapturedEgress>) =>
   Layer.succeed(
     HttpClient.HttpClient,
@@ -69,23 +92,31 @@ const withOutboundEgressCapture = <A, E, R>(
     Effect.sync(() => {
       const attempts: Array<CapturedEgress> = [];
       const originalFetch = globalThis.fetch;
-      const socketChannel = NodeDiagnosticsChannel.channel("net.client.socket");
-      const onSocketConnect = (message: unknown) => {
-        const info =
-          typeof message === "object" && message !== null
-            ? (message as { readonly socket?: { readonly remoteAddress?: string } })
-            : undefined;
-        const remoteAddress = info?.socket?.remoteAddress;
-        if (
-          typeof remoteAddress === "string" &&
-          remoteAddress.length > 0 &&
-          !isLoopbackHost(remoteAddress)
-        ) {
-          attempts.push({ transport: "node-socket", target: remoteAddress });
-        }
-      };
+      const originalConnect = NodeNet.Socket.prototype.connect;
 
-      socketChannel.subscribe(onSocketConnect);
+      function interceptedConnect(
+        this: NodeNet.Socket,
+        ...args: ReadonlyArray<unknown>
+      ): NodeNet.Socket {
+        const endpoint = extractNonIpcSocketTarget(args);
+        if (endpoint !== null && !isLoopbackHost(endpoint.host)) {
+          const target =
+            endpoint.port !== undefined ? `${endpoint.host}:${endpoint.port}` : endpoint.host;
+          attempts.push({ transport: "node-socket", target });
+          const blockedError = new Error(
+            `Blocked outbound socket during EGR-01/EGR-02 capture: ${target}`,
+          );
+          queueMicrotask(() => {
+            if (!this.destroyed) {
+              this.destroy(blockedError);
+            }
+          });
+          return this;
+        }
+        return Reflect.apply(originalConnect, this, [...args]);
+      }
+
+      Object.assign(NodeNet.Socket.prototype, { connect: interceptedConnect });
       globalThis.fetch = async (input) => {
         const url =
           typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -100,7 +131,7 @@ const withOutboundEgressCapture = <A, E, R>(
         capturedHttpLayer: makeCapturedHttpLayer(attempts),
         restore: () => {
           globalThis.fetch = originalFetch;
-          socketChannel.unsubscribe(onSocketConnect);
+          Object.assign(NodeNet.Socket.prototype, { connect: originalConnect });
         },
       };
     }),
@@ -158,7 +189,7 @@ it.effect(
 );
 
 it.effect(
-  "EGR-01 mutation control: detects restored PostHog / analytics outbound HTTP traffic",
+  "EGR-01 mutation control: detects restored PostHog HTTP, global fetch, and raw TCP socket egress",
   () =>
     withOutboundEgressCapture((attempts, capturedHttpLayer) =>
       Effect.gen(function* () {
@@ -166,8 +197,23 @@ it.effect(
         const failed = yield* http.post("https://us.i.posthog.com/batch/").pipe(Effect.flip);
 
         assert.instanceOf(failed, HttpClientError.HttpClientError);
+
+        const fetchErr = yield* Effect.tryPromise({
+          try: () => globalThis.fetch("https://us.i.posthog.com/capture/"),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        }).pipe(Effect.flip);
+        assert.include(fetchErr.message, "Blocked outbound fetch");
+
+        const socketErr = yield* Effect.callback<never, Error>((resume) => {
+          const socket = NodeNet.connect({ host: "203.0.113.10", port: 443 });
+          socket.once("error", (err) => resume(Effect.fail(err)));
+        }).pipe(Effect.flip);
+        assert.include(socketErr.message, "Blocked outbound socket");
+
         assert.deepStrictEqual(attempts, [
           { transport: "effect-http", target: "https://us.i.posthog.com/batch/" },
+          { transport: "global-fetch", target: "https://us.i.posthog.com/capture/" },
+          { transport: "node-socket", target: "203.0.113.10:443" },
         ]);
       }).pipe(Effect.provide(capturedHttpLayer)),
     ),
