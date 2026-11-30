@@ -14,8 +14,6 @@ import * as Stream from "effect/Stream";
 import { vi } from "vite-plus/test";
 
 vi.mock("electron", () => ({}));
-vi.mock("@clerk/electron", () => ({ createClerkBridge: vi.fn() }));
-vi.mock("@clerk/electron/storage", () => ({ storage: vi.fn() }));
 vi.mock("../ipc/DesktopIpcHandlers.ts", () => ({
   installDesktopIpcHandlers: () => Effect.void,
 }));
@@ -124,8 +122,11 @@ it.effect(
             relaunch: () => Effect.void,
           }),
           Effect.provideService(DesktopClerk.DesktopClerk, {
+            frontendApiHostname: Option.none(),
             configure: Effect.void,
-          } as DesktopClerk.DesktopClerk["Service"]),
+            handleDeepLink: () => Effect.succeed(false),
+            clearSession: Effect.void,
+          }),
           Effect.provideService(ElectronSafeStorage.ElectronSafeStorage, {
             selectedStorageBackend: Effect.succeedNone,
           } as unknown as ElectronSafeStorage.ElectronSafeStorage["Service"]),

@@ -84,5 +84,9 @@ export const openCoreRuntime = async (options: OpenCoreRuntimeOptions): Promise<
   };
 };
 
-export const defaultCoreDataRoot = (homeDir: string): string =>
-  NodePath.join(homeDir, ".zain", "core-data");
+export const defaultCoreDataRoot = (homeDir: string, env?: NodeJS.ProcessEnv): string => {
+  const zainHome = env?.ZAIN_HOME?.trim();
+  return zainHome
+    ? NodePath.join(zainHome, "core-data")
+    : NodePath.join(homeDir, ".zain-ide", "core-data");
+};

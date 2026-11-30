@@ -1,9 +1,8 @@
-import { useAuth } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
 import { managedCapabilityDenial } from "@thehalfmoon/contracts";
 
+import { getDisabledCloudAuth, getDisabledCloudAuthPrompt } from "~/cloud/localAuth";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
-import { useZainConnectAuthPrompt } from "../clerk/useZainConnectAuthPrompt";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { ScopedSwitch } from "./ScopedSwitch";
@@ -74,8 +73,8 @@ function BoringSidebarMultilineRow() {
 
 /** Signed out of Zain Connect, the row offers to sign in instead of its switch. */
 function GuestLinksRowWithSignIn() {
-  const { isSignedIn } = useAuth();
-  const { openAuthPrompt } = useZainConnectAuthPrompt();
+  const { isSignedIn } = getDisabledCloudAuth();
+  const { openAuthPrompt } = getDisabledCloudAuthPrompt();
   // `isSignedIn` is undefined until Clerk loads.
   if (isSignedIn !== false) return <GuestLinksRow />;
   return (

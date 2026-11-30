@@ -1,5 +1,4 @@
-/* Clerk injects its component styles into the clerk layer (clerkAppearance.cssLayerName). */
-@layer theme, base, clerk, components, utilities;
+@layer theme, base, components, utilities;
 @import "tailwindcss";
 /* Z-17 Jade tokens (--zain-*); Increment 2 maps them onto semantic theme roles. */
 @import "./zain-design-language.css";

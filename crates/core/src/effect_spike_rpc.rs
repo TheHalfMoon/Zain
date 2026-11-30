@@ -85,13 +85,28 @@ fn handle_command(
             }))
         }
         "propose_codex_exec_approval" => {
+            let approved = match command.get("approved") {
+                None => true,
+                Some(value) => value.as_bool().ok_or_else(|| {
+                    RpcError::BadJson("field `approved` must be a boolean".to_string())
+                })?,
+            };
+            let decision = if approved {
+                DecisionKind::Allow
+            } else {
+                DecisionKind::Deny
+            };
             let result = core
-                .propose_codex_exec_approval(ProposeRequest {
-                    logical_operation_id: json_get_str(command, "logical_operation_id")?.to_string(),
-                    exact_target: json_get_str(command, "exact_target")?.to_string(),
-                    input_digest: json_get_str(command, "input_digest")?.to_string(),
-                    principal: json_get_str(command, "principal")?.to_string(),
-                })
+                .propose_codex_exec_decision(
+                    ProposeRequest {
+                        logical_operation_id: json_get_str(command, "logical_operation_id")?
+                            .to_string(),
+                        exact_target: json_get_str(command, "exact_target")?.to_string(),
+                        input_digest: json_get_str(command, "input_digest")?.to_string(),
+                        principal: json_get_str(command, "principal")?.to_string(),
+                    },
+                    decision,
+                )
                 .map_err(RpcError::Spike)?;
             Ok(serde_json::json!({
                 "ok": true,

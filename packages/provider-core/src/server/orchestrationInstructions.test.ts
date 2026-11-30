@@ -82,4 +82,31 @@ describe("T3 device instructions", () => {
     );
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "## Zain devices");
   });
+
+  it("wraps ACP and orchestration prompts with matching XML tags", () => {
+    const acpPrompt = t3AcpPromptWithInstructions({
+      prompt: "Say ok.",
+      state: { interactionMode: "default", hasT3Mcp: false, hasDeviceTools: false },
+    });
+    assert.isTrue(acpPrompt.startsWith("<t3_code_instructions>\n"));
+    assert.include(
+      acpPrompt,
+      "\n</t3_code_instructions>\n\n<user_request>\nSay ok.\n</user_request>",
+    );
+    assert.notInclude(acpPrompt, "</zain_code_instructions>");
+
+    const orchPrompt = t3OrchestrationPrompt({
+      prompt: "Say ok.",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      orchestrationDelivered: false,
+      deviceInstructionsDelivered: false,
+    });
+    assert.isTrue(orchPrompt.startsWith("<t3_code_orchestration_instructions>"));
+    assert.include(
+      orchPrompt,
+      "</t3_code_orchestration_instructions>\n\n<user_request>\nSay ok.\n</user_request>",
+    );
+    assert.notInclude(orchPrompt, "</zain_code_orchestration_instructions>");
+  });
 });

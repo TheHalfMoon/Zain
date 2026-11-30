@@ -8,7 +8,6 @@
   "exclude": [
     "integration/**",
     "scripts/**/*.test.ts",
-    "scripts/record-cursor-agent-sdk-replay-fixture.ts",
     "src/**/*.integration.test.ts",
     "src/**/*.test.ts",
     "src/**/*.testkit.ts"

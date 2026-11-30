@@ -229,3 +229,54 @@ fn acp_and_codex_classes_coexist_in_one_receipt_log() {
     assert!(receipts.contains(zain_core::EFFECT_CLASS_ACP_FS_WRITE));
     assert!(receipts.contains(EFFECT_CLASS_CODEX_APPROVAL_EXEC));
 }
+
+#[test]
+fn codex_exec_denial_persists_deny_receipt_and_blocks_dispatch() {
+    let root = temp_root("deny");
+    let mut core = EffectSpikeCore::open(&root).expect("open");
+
+    let command = "rm -rf /important";
+    let digest = EffectSpikeCore::digest_bytes(command.as_bytes());
+    let proposed = core
+        .propose_codex_exec_decision(
+            ProposeRequest {
+                logical_operation_id: "op-codex-deny-1".into(),
+                exact_target: command.into(),
+                input_digest: digest.clone(),
+                principal: "codex_adapter".into(),
+            },
+            DecisionKind::Deny,
+        )
+        .expect("propose deny");
+    assert_eq!(proposed.decision, DecisionKind::Deny);
+    assert_eq!(proposed.grant_id, None);
+    assert_eq!(proposed.replay_class, ReplayClass::Never);
+
+    let dispatch_err = core
+        .dispatch(DispatchRequest {
+            grant_id: format!("deny-{}", proposed.receipt_seq),
+            execution_identity: "should-not-dispatch".into(),
+        })
+        .expect_err("denied grant cannot dispatch");
+    assert!(matches!(dispatch_err, SpikeError::GrantNotAllow { .. }));
+
+    drop(core);
+    let mut reopened = EffectSpikeCore::open(&root).expect("reopen with deny receipt");
+    let idempotent = reopened
+        .propose_codex_exec_decision(
+            ProposeRequest {
+                logical_operation_id: "op-codex-deny-1".into(),
+                exact_target: command.into(),
+                input_digest: digest,
+                principal: "codex_adapter".into(),
+            },
+            DecisionKind::Deny,
+        )
+        .expect("idempotent deny replay");
+    assert_eq!(idempotent.decision, DecisionKind::Deny);
+    assert_eq!(idempotent.grant_id, None);
+
+    let receipts = fs::read_to_string(reopened.receipts_path()).expect("receipts");
+    assert!(receipts.contains("\"decision\":\"DENY\""));
+    assert!(!receipts.contains("\"decision\":\"ALLOW\""));
+}

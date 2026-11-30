@@ -38,6 +38,7 @@ describe("shouldBundleCliDependency", () => {
       "@ff-labs/fff-node",
       "@napi-rs/keyring",
       "node-addon-api",
+      "undici",
       "@anthropic-ai/claude-agent-sdk",
     ]) {
       assert.strictEqual(shouldBundleCliDependency(id), false, id);

@@ -26,7 +26,7 @@ export const recordAcpFsWriteThroughCore = Effect.fn("recordAcpFsWriteThroughCor
   const env = yield* HostProcess.Environment;
   const platform = yield* HostProcess.Platform;
   const home = yield* HostProcess.HomeDirectory;
-  const dataRoot = env.ZAIN_CORE_DATA_ROOT?.trim() || defaultCoreDataRoot(home);
+  const dataRoot = env.ZAIN_CORE_DATA_ROOT?.trim() || defaultCoreDataRoot(home, env);
   const receiptsRoot =
     input.receiptsRoot ?? env.ZAIN_CORE_EFFECT_ROOT?.trim() ?? defaultReceiptsRoot(dataRoot);
 

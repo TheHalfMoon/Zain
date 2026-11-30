@@ -3,11 +3,21 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
-import { openCoreRuntime } from "./openCoreRuntime.ts";
+import { defaultCoreDataRoot, openCoreRuntime } from "./openCoreRuntime.ts";
 
 const debugCorePath = "D:\\zain-build\\cargo-target\\debug\\zain-core.exe";
 
 describe("coreBridge/openCoreRuntime", () => {
+  it("defaults core-data root under ~/.zain-ide and honors ZAIN_HOME", () => {
+    const home = NodePath.join("C:", "Users", "example");
+    expect(defaultCoreDataRoot(home)).toBe(NodePath.join(home, ".zain-ide", "core-data"));
+    expect(defaultCoreDataRoot(home, {})).toBe(NodePath.join(home, ".zain-ide", "core-data"));
+    const zainHome = NodePath.join("D:", "isolated-zain-home");
+    expect(defaultCoreDataRoot(home, { ZAIN_HOME: zainHome })).toBe(
+      NodePath.join(zainHome, "core-data"),
+    );
+  });
+
   it("starts framed session and nested effect-spike client when Core is present", async () => {
     if (!NodeFS.existsSync(debugCorePath)) {
       return;

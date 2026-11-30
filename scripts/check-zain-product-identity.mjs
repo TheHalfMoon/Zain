@@ -60,18 +60,6 @@ const REVIEWED_WIRE_ALLOWLIST = [
       "Embeds allowlisted T3_CODE_* orchestration instructions and `t3_code_*` context section keys into the Pi MCP extension source for provider wire parity.",
   },
   {
-    path: "packages/provider-grok/src/server/acpSupport.ts",
-    rules: ["T3_CODE_"],
-    reason:
-      "Legacy T3_CODE_* OAuth referrer symbol name; value is already Zain — rename deferred with wire tranche.",
-  },
-  {
-    path: "packages/provider-muse/src/server/sdk.ts",
-    rules: ["t3_code"],
-    reason:
-      "MCP clientInfo.name must remain `t3_code` for Muse/ACP provider handshake interoperability with donor-registered clients.",
-  },
-  {
     path: "packages/shared/src/zainMcpToolPresentation.ts",
     rules: ["t3_code"],
     reason:
@@ -128,16 +116,6 @@ const REVIEWED_WIRE_ALLOWLIST = [
   },
   {
     path: "apps/server/scripts/record-kiro-acp-replay-fixture.ts",
-    rules: ["t3_code"],
-    reason: "Replay-fixture recorder normalizes allowlisted `<t3_code_instructions>` wire bodies.",
-  },
-  {
-    path: "apps/server/scripts/record-grok-acp-replay-fixture.ts",
-    rules: ["t3_code"],
-    reason: "Replay-fixture recorder normalizes allowlisted `<t3_code_instructions>` wire bodies.",
-  },
-  {
-    path: "apps/server/scripts/record-fx-acp-replay-fixture.ts",
     rules: ["t3_code"],
     reason: "Replay-fixture recorder normalizes allowlisted `<t3_code_instructions>` wire bodies.",
   },

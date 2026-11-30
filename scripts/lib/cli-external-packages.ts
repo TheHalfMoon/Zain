@@ -12,6 +12,8 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "node-addon-api",
   "bufferutil",
   "utf-8-validate",
+  // Loaded via createRequire in outboundHttp.ts on Node 26+ to pin fetch to HTTP/1.1.
+  "undici",
 ] as const;
 
 // Optional user-supplied SDKs kept unbundled at build time and excluded from staged server assets.

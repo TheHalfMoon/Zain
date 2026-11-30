@@ -11,7 +11,7 @@ export type RecordCodexApprovalThroughCoreInput = {
   readonly command: ReadonlyArray<string> | string;
   readonly approved: boolean;
   readonly principal?: string;
-  /** Optional override; defaults to `<home>/.zain/core-effect-spike`. */
+  /** Optional override; defaults to `<ZAIN_HOME|.zain-ide>/core-data/zain-core-effect-spike`. */
   readonly receiptsRoot?: string;
 };
 
@@ -24,7 +24,7 @@ export const recordCodexApprovalThroughCore = Effect.fn("recordCodexApprovalThro
     const env = yield* HostProcess.Environment;
     const platform = yield* HostProcess.Platform;
     const home = yield* HostProcess.HomeDirectory;
-    const dataRoot = env.ZAIN_CORE_DATA_ROOT?.trim() || defaultCoreDataRoot(home);
+    const dataRoot = env.ZAIN_CORE_DATA_ROOT?.trim() || defaultCoreDataRoot(home, env);
     const receiptsRoot =
       input.receiptsRoot ?? env.ZAIN_CORE_EFFECT_ROOT?.trim() ?? defaultReceiptsRoot(dataRoot);
     const exactTarget = typeof input.command === "string" ? input.command : input.command.join(" ");
@@ -56,7 +56,12 @@ export const recordCodexApprovalThroughCore = Effect.fn("recordCodexApprovalThro
         cause instanceof CoreBridgeError
           ? cause
           : new CoreBridgeError("spawn_failed", "failed to open Core mediation client", cause),
-    });
+    }).pipe(
+      Effect.catchIf(
+        (error) => !(error instanceof CoreBridgeError && env.ZAIN_REQUIRE_CORE_MEDIATION === "1"),
+        () => Effect.succeed(null),
+      ),
+    );
 
     if (client === null) {
       return {

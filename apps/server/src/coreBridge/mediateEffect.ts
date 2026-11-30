@@ -98,6 +98,7 @@ export const mediateCodexExecApproval = async (
     exactTarget: input.exactTarget,
     inputDigest,
     principal: input.principal,
+    approved: input.approved,
   });
   const decision = String(proposed.decision);
   if (!input.approved || decision !== "ALLOW" || typeof proposed.grant_id !== "string") {

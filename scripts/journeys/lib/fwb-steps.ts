@@ -214,6 +214,7 @@ export async function runTerminalStep(page: Page, workspaceRoot: string) {
 }
 
 export async function runDiffStep(page: Page, workspaceRoot: string, dirtyRel: string) {
+  await dismissStarPromptIfPresent(page);
   const dirtyName = NodePath.basename(dirtyRel);
   const status = NodeChildProcess.execFileSync("git", ["status", "--porcelain", "--", dirtyName], {
     cwd: workspaceRoot,
@@ -352,10 +353,23 @@ async function selectReplayMultiFileWrites(page: Page): Promise<boolean> {
   });
 }
 
+/** Dismiss the top-right star prompt toast if it appears over Diff/panel controls. */
+async function dismissStarPromptIfPresent(page: Page) {
+  const promptTitle = page.getByText("Enjoying Zain?").first();
+  if (!(await promptTitle.isVisible().catch(() => false))) return;
+  const dismiss = page.getByRole("button", { name: /^Dismiss$/i }).first();
+  if (await dismiss.isVisible().catch(() => false)) {
+    await dismiss.click().catch(() => {});
+    await NodeTimersPromises.setTimeout(250);
+  }
+}
+
 export async function dismissReplayPermissionIfPresent(page: Page) {
-  // Showcase / Multi-file edit tool_call asks Yes / Allow once; approve so disk writes proceed.
+  await dismissStarPromptIfPresent(page);
+  // Showcase / Multi-file edit tool_call asks Approve / Yes / Allow once; approve so disk writes proceed.
   const yes = page
-    .getByRole("button", { name: /^Yes$/i })
+    .getByRole("button", { name: /^Approve$/i })
+    .or(page.getByRole("button", { name: /^Yes$/i }))
     .or(page.getByRole("button", { name: /allow once|allow/i }))
     .first();
   if (await yes.isVisible().catch(() => false)) {
@@ -1016,6 +1030,7 @@ export async function runReplayMultiFileWritesStep(page: Page, workspaceRoot: st
 
 /** Select Diff panel scope "Latest turn" so CheckpointDiffFileActions can bind. */
 export async function selectDiffLatestTurn(page: Page) {
+  await dismissStarPromptIfPresent(page);
   const rightToggle = page.getByRole("button", { name: "Toggle right panel" });
   if (await rightToggle.isVisible().catch(() => false)) {
     if ((await rightToggle.getAttribute("aria-pressed")) !== "true") {

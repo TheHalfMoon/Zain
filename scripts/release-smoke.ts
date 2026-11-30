@@ -16,13 +16,6 @@ const workspaceFiles = [
   "apps/server/package.json",
   "apps/desktop/package.json",
   "apps/web/package.json",
-  "apps/mobile/package.json",
-  "apps/mobile/modules/zain-highlights/package.json",
-  "apps/mobile/modules/zain-source-text/package.json",
-  "apps/mobile/modules/zain-review-diff/package.json",
-  "apps/mobile/modules/zain-terminal/package.json",
-  "apps/marketing/package.json",
-  "infra/relay/package.json",
   "oxlint-plugin-zain/package.json",
   "packages/client-runtime/package.json",
   "packages/contracts/package.json",
@@ -34,11 +27,7 @@ const workspaceFiles = [
   "packages/provider-pi/package.json",
   "packages/provider-acp/package.json",
   "packages/provider-acp-registry/package.json",
-  "packages/provider-cursor/package.json",
-  "packages/provider-fx/package.json",
-  "packages/provider-grok/package.json",
   "packages/provider-kiro/package.json",
-  "packages/provider-muse/package.json",
   "packages/provider-opencode/package.json",
   "packages/secret-provider-core/package.json",
   "packages/secret-provider-definitions/package.json",
@@ -63,13 +52,6 @@ function copyWorkspaceManifestFixture(targetRoot: string): void {
     const destinationPath = NodePath.resolve(targetRoot, relativePath);
     NodeFS.mkdirSync(NodePath.dirname(destinationPath), { recursive: true });
     NodeFS.cpSync(sourcePath, destinationPath);
-  }
-
-  const mobileDependencies = NodePath.resolve(repoRoot, "apps/mobile/deps");
-  if (NodeFS.existsSync(mobileDependencies)) {
-    NodeFS.cpSync(mobileDependencies, NodePath.resolve(targetRoot, "apps/mobile/deps"), {
-      recursive: true,
-    });
   }
 
   const patchesDirectory = NodePath.resolve(repoRoot, "patches");

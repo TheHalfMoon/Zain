@@ -306,6 +306,7 @@ impl EffectSpikeCore {
         self.propose_effect(
             EFFECT_CLASS_ACP_FS_WRITE,
             ReplayClass::Reconcilable,
+            DecisionKind::Allow,
             request,
         )
     }
@@ -319,9 +320,19 @@ impl EffectSpikeCore {
         &mut self,
         request: ProposeRequest,
     ) -> Result<ProposeResult, SpikeError> {
+        self.propose_codex_exec_decision(request, DecisionKind::Allow)
+    }
+
+    /// Core-mediated Codex exec approval decision (`ALLOW` or `DENY`) with fsynced receipt.
+    pub fn propose_codex_exec_decision(
+        &mut self,
+        request: ProposeRequest,
+        decision: DecisionKind,
+    ) -> Result<ProposeResult, SpikeError> {
         self.propose_effect(
             EFFECT_CLASS_CODEX_APPROVAL_EXEC,
             ReplayClass::Never,
+            decision,
             request,
         )
     }
@@ -330,6 +341,7 @@ impl EffectSpikeCore {
         &mut self,
         effect_class: &str,
         replay_class: ReplayClass,
+        decision: DecisionKind,
         request: ProposeRequest,
     ) -> Result<ProposeResult, SpikeError> {
         require_nonempty("logical_operation_id", &request.logical_operation_id)?;
@@ -342,6 +354,7 @@ impl EffectSpikeCore {
             .get(&request.logical_operation_id)
         {
             if existing.effect_class != effect_class
+                || existing.decision != decision
                 || existing.input_digest != request.input_digest
                 || existing.exact_target != request.exact_target
             {
@@ -352,14 +365,18 @@ impl EffectSpikeCore {
             return Ok(ProposeResult {
                 logical_operation_id: existing.logical_operation_id.clone(),
                 decision: existing.decision,
-                grant_id: Some(existing.grant_id.clone()),
+                grant_id: (existing.decision == DecisionKind::Allow)
+                    .then(|| existing.grant_id.clone()),
                 replay_class: existing.replay_class,
                 receipt_seq: 0,
             });
         }
 
-        let grant_id = format!("grant-{}", self.next_seq);
         let seq = self.next_seq;
+        let grant_id = match decision {
+            DecisionKind::Allow => format!("grant-{seq}"),
+            DecisionKind::Deny => format!("deny-{seq}"),
+        };
         self.next_seq += 1;
 
         let record = GrantRecord {
@@ -369,7 +386,7 @@ impl EffectSpikeCore {
             exact_target: request.exact_target.clone(),
             input_digest: request.input_digest.clone(),
             principal: request.principal.clone(),
-            decision: DecisionKind::Allow,
+            decision,
             replay_class,
             dispatched: false,
         };
@@ -397,8 +414,8 @@ impl EffectSpikeCore {
 
         Ok(ProposeResult {
             logical_operation_id: request.logical_operation_id,
-            decision: DecisionKind::Allow,
-            grant_id: Some(grant_id),
+            decision,
+            grant_id: (decision == DecisionKind::Allow).then_some(grant_id),
             replay_class,
             receipt_seq: seq,
         })

@@ -64,7 +64,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { projectTurnItemForDetail } from "./WireProjection.ts";
-import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
+
 import * as ServerSettings from "../serverSettings.ts";
 
 export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
@@ -364,9 +364,7 @@ export interface ThreadManagementServiceShape {
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, Orchestrator.OrchestratorV2Error>;
-  readonly ensureLegacyTranscript: (
-    threadId: ThreadId,
-  ) => Effect.Effect<void, LegacyV1ThreadImporter.LegacyV1ThreadImportError>;
+  readonly ensureLegacyTranscript: (threadId: ThreadId) => Effect.Effect<void>;
   readonly dispatch: (
     command: OrchestrationV2ServerCommand,
   ) => Effect.Effect<
@@ -573,7 +571,7 @@ const make = Effect.gen(function* () {
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const layerScope = yield* Effect.scope;
   const agentScope = yield* AgentScope;
-  const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
+
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
 
@@ -613,18 +611,7 @@ const make = Effect.gen(function* () {
       Effect.map(Option.isSome),
     );
 
-  const ensureLegacyTranscript = Effect.fn(
-    "orchestrationV2.threadManagement.ensureLegacyTranscript",
-  )(function* (threadId: ThreadId) {
-    yield* legacyImporter.ensureTranscript(threadId).pipe(
-      Effect.tapError((cause) =>
-        Effect.logWarning("Unable to hydrate migrated v1 thread transcript", {
-          threadId,
-          cause,
-        }),
-      ),
-    );
-  });
+  const ensureLegacyTranscript = (_threadId: ThreadId): Effect.Effect<void> => Effect.void;
 
   const ensureProjectionTranscript = (threadId: ThreadId) =>
     ensureLegacyTranscript(threadId).pipe(
@@ -1556,18 +1543,6 @@ const make = Effect.gen(function* () {
   });
 });
 
-const layerLegacyV1ThreadImporterNoop = Layer.succeed(
-  LegacyV1ThreadImporter.LegacyV1ThreadImporter,
-  LegacyV1ThreadImporter.LegacyV1ThreadImporter.of({
-    pendingThreadCount: Effect.succeed(0),
-    reconcileShells: Effect.succeed({ importedThreadCount: 0, importedMessageCount: 0 }),
-    ensureTranscript: Effect.fn("LegacyV1ThreadImporter.ensureTranscript")(function () {
-      return Effect.succeed({ importedThreadCount: 0, importedMessageCount: 0 });
-    }),
-    importPendingTranscripts: Effect.succeed({ importedThreadCount: 0, importedMessageCount: 0 }),
-  }),
-);
-
 export const layer: Layer.Layer<
   ThreadManagementService,
   never,
@@ -1575,17 +1550,6 @@ export const layer: Layer.Layer<
   | ProviderSessionManager.ProviderSessionManagerV2
   | ServerSettings.ServerSettingsService
   | CommandReceiptStore.CommandReceiptStoreV2
-> = Layer.effect(ThreadManagementService, make).pipe(
-  Layer.provide(layerLegacyV1ThreadImporterNoop),
-  Layer.provide(ThreadCommandExecutor.layer),
-);
-
-export const layerWithLegacyImporter: Layer.Layer<
-  ThreadManagementService,
-  never,
-  | LegacyV1ThreadImporter.LegacyV1ThreadImporter
-  | Orchestrator.OrchestratorV2
-  | ProviderSessionManager.ProviderSessionManagerV2
-  | ServerSettings.ServerSettingsService
-  | CommandReceiptStore.CommandReceiptStoreV2
 > = Layer.effect(ThreadManagementService, make).pipe(Layer.provide(ThreadCommandExecutor.layer));
+
+export const layerWithLegacyImporter = layer;

@@ -6,11 +6,20 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { EffectSpikeClient } from "./EffectSpikeClient.ts";
 
+const builtReleaseCorePath =
+  "D:\\zain-build\\cargo-target\\x86_64-pc-windows-msvc\\release\\zain-core.exe";
+const builtDebugCorePath = "D:\\zain-build\\cargo-target\\debug\\zain-core.exe";
+const legacyBuiltCorePath =
+  "D:\\zain-build\\rust-target\\x86_64-pc-windows-msvc\\release\\zain-core.exe";
 const smokeCorePath = "D:\\zain-build\\smoke-install\\resources\\zain-core\\zain-core.exe";
-const builtCorePath = "D:\\zain-build\\rust-target\\x86_64-pc-windows-msvc\\release\\zain-core.exe";
 
 const resolveTestCore = (): string | null => {
-  for (const candidate of [builtCorePath, smokeCorePath]) {
+  for (const candidate of [
+    builtReleaseCorePath,
+    builtDebugCorePath,
+    legacyBuiltCorePath,
+    smokeCorePath,
+  ]) {
     if (NodeFS.existsSync(candidate)) {
       return candidate;
     }

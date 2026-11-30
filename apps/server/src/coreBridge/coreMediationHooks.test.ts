@@ -124,6 +124,45 @@ describe("coreBridge/coreMediationHooks", () => {
         expect(NodeFS.existsSync(receiptsFile)).toBe(true);
         const contents = NodeFS.readFileSync(receiptsFile, "utf8");
         expect(contents).toContain("codex-approval-live-receipt");
+        expect(contents).toContain('"decision":"ALLOW"');
+      } finally {
+        NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  it.live("afterCodexApprovalDecision records a genuine DENY receipt when approved is false", () =>
+    Effect.gen(function* () {
+      if (!NodeFS.existsSync(debugCorePath)) {
+        return;
+      }
+      const tmpRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zain-codex-deny-live-"));
+      try {
+        const dataRoot = NodePath.join(tmpRoot, "data-root");
+        const receiptsRoot = NodePath.join(tmpRoot, "receipts");
+        const exit = yield* Effect.exit(
+          withHostProcess(
+            afterCodexApprovalDecision({
+              logicalOperationId: "codex-approval-deny-live-receipt",
+              command: ["git", "reset", "--hard"],
+              approved: false,
+            }),
+            {
+              ZAIN_CORE_PATH: debugCorePath,
+              ZAIN_CORE_DATA_ROOT: dataRoot,
+              ZAIN_CORE_EFFECT_ROOT: receiptsRoot,
+              ZAIN_REQUIRE_CORE_MEDIATION: "1",
+            },
+            tmpRoot,
+          ),
+        );
+        expect(Exit.isSuccess(exit)).toBe(true);
+        const receiptsFile = NodePath.join(receiptsRoot, "effect_receipts.jsonl");
+        expect(NodeFS.existsSync(receiptsFile)).toBe(true);
+        const contents = NodeFS.readFileSync(receiptsFile, "utf8");
+        expect(contents).toContain("codex-approval-deny-live-receipt");
+        expect(contents).toContain('"decision":"DENY"');
+        expect(contents).not.toContain('"decision":"ALLOW"');
       } finally {
         NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
       }

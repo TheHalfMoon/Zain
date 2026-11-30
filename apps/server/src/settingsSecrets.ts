@@ -12,9 +12,7 @@ import {
   secretSettingsFields,
 } from "@thehalfmoon/contracts";
 import { acpRegistryClient } from "@thehalfmoon/provider-acp-registry/client";
-import { grokClient } from "@thehalfmoon/provider-grok/client";
 import { kiroClient } from "@thehalfmoon/provider-kiro/client";
-import { museClient } from "@thehalfmoon/provider-muse/client";
 import { openCodeClient } from "@thehalfmoon/provider-opencode/client";
 import { piClient } from "@thehalfmoon/provider-pi/client";
 import {
@@ -30,14 +28,7 @@ const providerSecretFields = new Map([
   ["codex", secretSettingsFields(CodexSettings)],
   ["claudeAgent", secretSettingsFields(ClaudeSettings)],
   ["antigravity", secretSettingsFields(AntigravitySettings)],
-  ...[
-    grokClient,
-    kiroClient,
-    museClient,
-    openCodeClient,
-    piClient,
-    acpRegistryClient,
-  ].map(
+  ...[kiroClient, openCodeClient, piClient, acpRegistryClient].map(
     (definition) =>
       [definition.driverKind, secretSettingsFields(definition.settingsSchema)] as const,
   ),

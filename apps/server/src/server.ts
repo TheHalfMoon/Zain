@@ -182,7 +182,6 @@ import * as ResourceMonitorBinary from "./resourceTelemetry/ResourceMonitorBinar
 import * as ProcessGroupMetrics from "./resourceTelemetry/ProcessGroupMetrics.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as AntigravityUsage from "./provider/Drivers/AntigravityUsage.ts";
-import { MuseUsageHome } from "@thehalfmoon/provider-muse/server";
 import * as UsageService from "./usage/UsageService.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
@@ -279,7 +278,7 @@ const layerBackground = BackgroundPolicy.layer.pipe(
 
 const layerUsage = UsageService.layer.pipe(
   Layer.provide(
-    Layer.mergeAll(AntigravityUsage.layer, MuseUsageHome.layer, CodexUsageHistory.layer).pipe(
+    Layer.mergeAll(AntigravityUsage.layer, CodexUsageHistory.layer).pipe(
       Layer.provide(ProviderHostLive.layer.pipe(Layer.provide(ServerSecretStore.layer))),
     ),
   ),

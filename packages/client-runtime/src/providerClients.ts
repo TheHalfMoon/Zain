@@ -8,10 +8,7 @@ import {
 import { acpRegistryClient } from "@thehalfmoon/provider-acp-registry/client";
 import { makeProviderClientRegistry } from "@thehalfmoon/provider-core/client";
 import { modelShortName } from "@thehalfmoon/provider-core/modelShortName";
-import { fxClient } from "@thehalfmoon/provider-fx/client";
-import { grokClient } from "@thehalfmoon/provider-grok/client";
 import { kiroClient } from "@thehalfmoon/provider-kiro/client";
-import { museClient } from "@thehalfmoon/provider-muse/client";
 import { openCodeClient } from "@thehalfmoon/provider-opencode/client";
 import { piClient } from "@thehalfmoon/provider-pi/client";
 
@@ -30,8 +27,6 @@ export const providerClients = makeProviderClientRegistry([
     acpRegistryAgentIds: ["claude-acp"],
     settingsSchema: ClaudeSettings,
   },
-  grokClient,
-  fxClient,
   openCodeClient,
   {
     driverKind: ProviderDriverKind.make("antigravity"),
@@ -41,7 +36,6 @@ export const providerClients = makeProviderClientRegistry([
     settingsSchema: AntigravitySettings,
   },
   kiroClient,
-  museClient,
   piClient,
   acpRegistryClient,
 ]);

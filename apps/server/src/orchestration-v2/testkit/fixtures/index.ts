@@ -36,7 +36,6 @@ import { claudeMcpToolPresentationInput } from "./claude_mcp_tool_presentation/i
 import { assertClaudeMcpToolPresentationOutput } from "./claude_mcp_tool_presentation/output.ts";
 import { claudeResultIsErrorInput } from "./claude_result_is_error/input.ts";
 import { assertClaudeResultIsErrorOutput } from "./claude_result_is_error/output.ts";
-import { grokAutoBlockedCommandInput } from "./grok_auto_blocked_command/input.ts";
 import { kiroCompactionInput } from "./kiro_compaction/input.ts";
 import { kiroForkFromTurnInput } from "./kiro_fork_from_turn/input.ts";
 import { assertKiroForkFromTurnOutput } from "./kiro_fork_from_turn/output.ts";
@@ -57,36 +56,11 @@ import {
 } from "./kiro_permission_modes/output.ts";
 import { kiroSubagentInterruptInput } from "./kiro_subagent_interrupt/input.ts";
 import { assertKiroSubagentInterruptOutput } from "./kiro_subagent_interrupt/output.ts";
-import { assertGrokAutoBlockedCommandOutput } from "./grok_auto_blocked_command/output.ts";
-import { grokBackgroundBashInput } from "./grok_background_bash/input.ts";
-import { assertGrokBackgroundBashOutput } from "./grok_background_bash/output.ts";
-import { grokBackgroundBashFastWakeInput } from "./grok_background_bash_fast_wake/input.ts";
-import { assertGrokBackgroundBashFastWakeOutput } from "./grok_background_bash_fast_wake/output.ts";
-import { grokBackgroundSubagentInput } from "./grok_background_subagent/input.ts";
-import { assertGrokBackgroundSubagentOutput } from "./grok_background_subagent/output.ts";
-import { grokMonitorInput } from "./grok_monitor/input.ts";
-import { assertGrokMonitorOutput } from "./grok_monitor/output.ts";
-import { grokPromptErrorInput } from "./grok_prompt_error/input.ts";
-import { assertGrokPromptErrorOutput } from "./grok_prompt_error/output.ts";
-import { grokSubagentLineageInput } from "./grok_subagent_lineage/input.ts";
-import { assertGrokSubagentLineageOutput } from "./grok_subagent_lineage/output.ts";
 import { assertClaudeMessageSteeringOutput } from "./message_steering/claude_output.ts";
 import { assertMessageSteeringOutput } from "./message_steering/codex_output.ts";
-import { assertCursorMessageSteeringOutput } from "./message_steering/cursor_output.ts";
-import { assertGrokMessageSteeringOutput } from "./message_steering/grok_output.ts";
 import { messageSteeringInput } from "./message_steering/input.ts";
 import { assertPiMessageSteeringOutput } from "./message_steering/pi_output.ts";
-import { MUSE_PERMISSION_DECLINED_FILE, musePermissionInput } from "./muse_permission/input.ts";
-import { assertMusePermissionOutput } from "./muse_permission/output.ts";
-import { museSubagentApprovalInput } from "./muse_subagent_approval/input.ts";
-import { assertMuseSubagentApprovalOutput } from "./muse_subagent_approval/output.ts";
-import { museSubagentInterruptInput } from "./muse_subagent_interrupt/input.ts";
-import { assertMuseSubagentInterruptOutput } from "./muse_subagent_interrupt/output.ts";
-import { museWorkflowInput } from "./muse_workflow/input.ts";
-import { assertMuseWorkflowOutput } from "./muse_workflow/output.ts";
-import { assertMuseSubagentV2Output } from "./subagent_v2/muse_output.ts";
-import { assertMuseMultiTurnOutput } from "./multi_turn/muse_output.ts";
-import { assertMuseTurnInterruptOutput } from "./turn_interrupt/muse_output.ts";
+import { assertRegistryMessageSteeringOutput } from "./message_steering/registry_output.ts";
 import { piCompactionInput } from "./pi_compaction/input.ts";
 import { assertPiCompactionOutput } from "./pi_compaction/output.ts";
 import { providerThreadResumeInput } from "./provider_thread_resume/input.ts";
@@ -139,15 +113,12 @@ import {
 import { assertOpenCodePlanQuestionsOutput } from "./plan_questions/opencode_output.ts";
 import { planQuestionsInput } from "./plan_questions/input.ts";
 import { assertProposedPlanOutput } from "./proposed_plan/codex_output.ts";
-import { assertProposedPlanCursorOutput } from "./proposed_plan/cursor_output.ts";
 import { proposedPlanInput } from "./proposed_plan/input.ts";
 import { assertQueuedCancelledWhileActiveOutput } from "./queued_cancelled_while_active/codex_output.ts";
 import { queuedCancelledWhileActiveInput } from "./queued_cancelled_while_active/input.ts";
 import { assertQueuedTurnOutput } from "./queued_turn/codex_output.ts";
 import { queuedTurnInput } from "./queued_turn/input.ts";
 import { assertSimpleClaudeOutput } from "./simple/claude_output.ts";
-import { assertSkillInvocationCursorOutput } from "./skill_invocation/cursor_output.ts";
-import { skillInvocationInput } from "./skill_invocation/input.ts";
 import { assertSimpleOutput } from "./simple/codex_output.ts";
 import { assertPiSimpleOutput } from "./simple/pi_output.ts";
 import { simpleInput } from "./simple/input.ts";
@@ -156,7 +127,6 @@ import { assertMalformedSessionUpdateOutput } from "./malformed_session_update/o
 import { assertSubagentOutput } from "./subagent/codex_output.ts";
 import { assertClaudeSubagentOutput } from "./subagent/claude_output.ts";
 import { subagentInput } from "./subagent/input.ts";
-import { assertCursorSubagentOutput } from "./subagent/cursor_output.ts";
 import { assertKiroSubagentOutput } from "./subagent/kiro_output.ts";
 import { assertSubagentContinueOutput } from "./subagent_continue/codex_output.ts";
 import { subagentContinueInput } from "./subagent_continue/input.ts";
@@ -181,21 +151,18 @@ import { assertPiThreadRollbackAfterStopOutput } from "./thread_rollback_after_s
 import { assertThreadRollbackToStoppedTurnOutput } from "./thread_rollback_to_stopped_turn/codex_output.ts";
 import { threadRollbackToStoppedTurnInput } from "./thread_rollback_to_stopped_turn/input.ts";
 import { assertTodoListOutput } from "./todo_list/codex_output.ts";
-import { assertTodoListCursorOutput } from "./todo_list/cursor_output.ts";
-import { assertTodoListGrokOutput } from "./todo_list/grok_output.ts";
+import { assertTodoListRegistryOutput } from "./todo_list/registry_output.ts";
 import { todoListInput } from "./todo_list/input.ts";
 import { assertToolCallDeniedWriteClaudeOutput } from "./tool_call_denied_write/claude_output.ts";
-import { assertToolCallDeniedWriteFxOutput } from "./tool_call_denied_write/fx_output.ts";
 import {
   DENIED_WRITE_POLICY,
   TOOL_CALL_DENIED_WRITE_TARGET,
   toolCallDeniedWriteInput,
 } from "./tool_call_denied_write/input.ts";
 import { assertToolCallReadOnlyClaudeOutput } from "./tool_call_read_only/claude_output.ts";
-import { assertToolCallReadOnlyCursorOutput } from "./tool_call_read_only/cursor_output.ts";
+import { assertToolCallReadOnlyRegistryOutput } from "./tool_call_read_only/registry_output.ts";
 import { toolCallReadOnlyInput } from "./tool_call_read_only/input.ts";
 import {
-  assertToolCallReadOnlyOnRequestGrokOutput,
   assertToolCallReadOnlyOnRequestKiroOutput,
   assertToolCallReadOnlyOnRequestOutput,
 } from "./tool_call_read_only_on_request/output.ts";
@@ -203,7 +170,6 @@ import {
   toolCallReadOnlyOnRequestInput,
   toolCallReadOnlyOnRequestKiroInput,
 } from "./tool_call_read_only_on_request/input.ts";
-import { assertToolCallReadOnlyOnRequestFxOutput } from "./tool_call_read_only_on_request/fx_output.ts";
 import {
   stopBackgroundWorkAfterFailedTurnInput,
   stopBackgroundWorkAfterReleaseInput,
@@ -220,13 +186,8 @@ import { assertCommandOutputStreamingOutput } from "./command_output_streaming/o
 import { commandOutputStreamingInput } from "./command_output_streaming/input.ts";
 import { assertTurnInterruptOutput } from "./turn_interrupt/codex_output.ts";
 import { turnInterruptInput } from "./turn_interrupt/input.ts";
-import { fxEarlyStopInput } from "./fx_early_stop/input.ts";
-import { assertFxEarlyStopOutput } from "./fx_early_stop/fx_output.ts";
-import { fxSubagentInput } from "./fx_subagent/input.ts";
-import { assertFxSubagentOutput } from "./fx_subagent/fx_output.ts";
 import { assertTurnInterruptMidToolClaudeOutput } from "./turn_interrupt_mid_tool/claude_output.ts";
 import { assertTurnInterruptMidToolCodexOutput } from "./turn_interrupt_mid_tool/codex_output.ts";
-import { assertTurnInterruptMidToolCursorOutput } from "./turn_interrupt_mid_tool/cursor_output.ts";
 import {
   turnInterruptMidToolInput,
   turnInterruptMidToolKiroInput,
@@ -242,11 +203,7 @@ import {
   ACP_REGISTRY_MODEL_SELECTION,
   CLAUDE_MODEL_SELECTION,
   CODEX_MODEL_SELECTION,
-  CURSOR_MODEL_SELECTION,
-  FX_MODEL_SELECTION,
-  GROK_MODEL_SELECTION,
   KIRO_MODEL_SELECTION,
-  MUSE_MODEL_SELECTION,
   OPENCODE_MODEL_SELECTION,
   OPENCODE2_MODEL_SELECTION,
   PI_MODEL_SELECTION,
@@ -522,21 +479,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
     ],
   },
   {
-    name: "grok_auto_blocked_command",
-    buildInput: grokAutoBlockedCommandInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL(
-          "./grok_auto_blocked_command/grok_transcript.ndjson",
-          import.meta.url,
-        ),
-        modelSelection: { ...GROK_MODEL_SELECTION, model: "grok-4.7-build-fast" },
-        assertOutput: assertGrokAutoBlockedCommandOutput,
-      },
-    ],
-  },
-  {
     name: "kiro_tool_call_read_only_on_request",
     buildInput: toolCallReadOnlyOnRequestKiroInput,
     providers: [
@@ -675,91 +617,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
     ],
   },
   {
-    name: "grok_background_bash",
-    buildInput: grokBackgroundBashInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL("./grok_background_bash/grok_transcript.ndjson", import.meta.url),
-        modelSelection: { ...GROK_MODEL_SELECTION, model: "grok-4.7-build-fast" },
-        runContinuationWorker: true,
-        assertOutput: assertGrokBackgroundBashOutput,
-      },
-    ],
-  },
-  {
-    name: "grok_background_bash_fast_wake",
-    buildInput: grokBackgroundBashFastWakeInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL(
-          "./grok_background_bash_fast_wake/grok_transcript.ndjson",
-          import.meta.url,
-        ),
-        modelSelection: { ...GROK_MODEL_SELECTION, model: "grok-4.7-build-fast" },
-        runContinuationWorker: true,
-        assertOutput: assertGrokBackgroundBashFastWakeOutput,
-      },
-    ],
-  },
-  {
-    name: "grok_background_subagent",
-    buildInput: grokBackgroundSubagentInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL(
-          "./grok_background_subagent/grok_transcript.ndjson",
-          import.meta.url,
-        ),
-        modelSelection: GROK_MODEL_SELECTION,
-        runContinuationWorker: true,
-        assertOutput: assertGrokBackgroundSubagentOutput,
-      },
-    ],
-  },
-  {
-    name: "grok_monitor",
-    buildInput: grokMonitorInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL("./grok_monitor/grok_transcript.ndjson", import.meta.url),
-        modelSelection: GROK_MODEL_SELECTION,
-        runContinuationWorker: true,
-        assertOutput: assertGrokMonitorOutput,
-      },
-    ],
-  },
-  {
-    name: "grok_prompt_error",
-    buildInput: grokPromptErrorInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL("./grok_prompt_error/grok_transcript.ndjson", import.meta.url),
-        modelSelection: GROK_MODEL_SELECTION,
-        assertOutput: assertGrokPromptErrorOutput,
-      },
-    ],
-  },
-  {
-    name: "grok_subagent_lineage",
-    buildInput: grokSubagentLineageInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL("./grok_subagent_lineage/grok_transcript.ndjson", import.meta.url),
-        modelSelection: {
-          ...GROK_MODEL_SELECTION,
-          model: "grok-composer-2.5-fast",
-        },
-        assertOutput: assertGrokSubagentLineageOutput,
-      },
-    ],
-  },
-  {
     name: "acp_elicitation",
     buildInput: planQuestionsInput,
     providers: [
@@ -805,24 +662,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         assertOutput: assertSimpleClaudeOutput,
       },
       {
-        driver: ProviderDriverKind.make("cursor"),
-        transcriptFile: new URL("./simple/cursor_transcript.ndjson", import.meta.url),
-        modelSelection: CURSOR_MODEL_SELECTION,
-        assertOutput: assertSimpleOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL("./simple/grok_transcript.ndjson", import.meta.url),
-        modelSelection: GROK_MODEL_SELECTION,
-        assertOutput: assertSimpleOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("fx"),
-        transcriptFile: new URL("./simple/fx_transcript.ndjson", import.meta.url),
-        modelSelection: FX_MODEL_SELECTION,
-        assertOutput: assertSimpleOutput,
-      },
-      {
         driver: ProviderDriverKind.make("kiro"),
         transcriptFile: new URL("./simple/kiro_transcript.ndjson", import.meta.url),
         modelSelection: KIRO_MODEL_SELECTION,
@@ -846,24 +685,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         modelSelection: PI_MODEL_SELECTION,
         assertOutput: assertPiSimpleOutput,
       },
-      {
-        driver: ProviderDriverKind.make("muse"),
-        transcriptFile: new URL("./simple/muse_transcript.ndjson", import.meta.url),
-        modelSelection: MUSE_MODEL_SELECTION,
-        assertOutput: assertSimpleOutput,
-      },
-    ],
-  },
-  {
-    name: "skill_invocation",
-    buildInput: skillInvocationInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("cursor"),
-        transcriptFile: new URL("./skill_invocation/cursor_transcript.ndjson", import.meta.url),
-        modelSelection: CURSOR_MODEL_SELECTION,
-        assertOutput: assertSkillInvocationCursorOutput,
-      },
     ],
   },
   {
@@ -881,14 +702,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         expectedAbsentWorkspacePaths: [TOOL_CALL_DENIED_WRITE_TARGET],
         assertOutput: assertToolCallDeniedWriteClaudeOutput,
       },
-      {
-        driver: ProviderDriverKind.make("fx"),
-        transcriptFile: new URL("./tool_call_denied_write/fx_transcript.ndjson", import.meta.url),
-        modelSelection: FX_MODEL_SELECTION,
-        runtimePolicyOverride: DENIED_WRITE_POLICY,
-        expectedAbsentWorkspacePaths: [TOOL_CALL_DENIED_WRITE_TARGET],
-        assertOutput: assertToolCallDeniedWriteFxOutput,
-      },
     ],
   },
   {
@@ -903,20 +716,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         assertOutput: assertToolCallReadOnlyClaudeOutput,
       },
       {
-        driver: ProviderDriverKind.make("cursor"),
-        transcriptFile: new URL("./tool_call_read_only/cursor_transcript.ndjson", import.meta.url),
-        modelSelection: CURSOR_MODEL_SELECTION,
-        runtimePolicyOverride: READ_ONLY_NEVER_POLICY,
-        assertOutput: assertToolCallReadOnlyCursorOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL("./tool_call_read_only/grok_transcript.ndjson", import.meta.url),
-        modelSelection: GROK_MODEL_SELECTION,
-        runtimePolicyOverride: READ_ONLY_NEVER_POLICY,
-        assertOutput: assertToolCallReadOnlyCursorOutput,
-      },
-      {
         driver: ProviderDriverKind.make("acpRegistry"),
         transcriptFile: new URL(
           "./tool_call_read_only/registry_transcript.ndjson",
@@ -924,7 +723,7 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         ),
         modelSelection: ACP_REGISTRY_MODEL_SELECTION,
         runtimePolicyOverride: READ_ONLY_NEVER_POLICY,
-        assertOutput: assertToolCallReadOnlyCursorOutput,
+        assertOutput: assertToolCallReadOnlyRegistryOutput,
       },
     ],
   },
@@ -952,26 +751,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         modelSelection: CLAUDE_MODEL_SELECTION,
         runtimePolicyOverride: READ_ONLY_ON_REQUEST_POLICY,
         assertOutput: assertToolCallReadOnlyOnRequestOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL(
-          "./tool_call_read_only_on_request/grok_transcript.ndjson",
-          import.meta.url,
-        ),
-        modelSelection: GROK_MODEL_SELECTION,
-        runtimePolicyOverride: READ_ONLY_ON_REQUEST_POLICY,
-        assertOutput: assertToolCallReadOnlyOnRequestGrokOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("fx"),
-        transcriptFile: new URL(
-          "./tool_call_read_only_on_request/fx_transcript.ndjson",
-          import.meta.url,
-        ),
-        modelSelection: FX_MODEL_SELECTION,
-        runtimePolicyOverride: READ_ONLY_ON_REQUEST_POLICY,
-        assertOutput: assertToolCallReadOnlyOnRequestFxOutput,
       },
       {
         driver: ProviderDriverKind.make("acpRegistry"),
@@ -1057,13 +836,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         assertOutput: assertClaudeSubagentOutput,
       },
       {
-        driver: ProviderDriverKind.make("cursor"),
-        transcriptFile: new URL("./subagent/cursor_transcript.ndjson", import.meta.url),
-        modelSelection: CURSOR_MODEL_SELECTION,
-        runtimePolicyOverride: READ_ONLY_NEVER_POLICY,
-        assertOutput: assertCursorSubagentOutput,
-      },
-      {
         driver: ProviderDriverKind.make("kiro"),
         transcriptFile: new URL("./subagent/kiro_transcript.ndjson", import.meta.url),
         modelSelection: KIRO_MODEL_SELECTION,
@@ -1093,12 +865,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         transcriptFile: new URL("./subagent_v2/codex_transcript.ndjson", import.meta.url),
         modelSelection: CODEX_MODEL_SELECTION,
         assertOutput: assertSubagentV2Output,
-      },
-      {
-        driver: ProviderDriverKind.make("muse"),
-        transcriptFile: new URL("./subagent_v2/muse_transcript.ndjson", import.meta.url),
-        modelSelection: MUSE_MODEL_SELECTION,
-        assertOutput: assertMuseSubagentV2Output,
       },
     ],
   },
@@ -1448,24 +1214,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         assertOutput: assertMultiTurnClaudeOutput,
       },
       {
-        driver: ProviderDriverKind.make("cursor"),
-        transcriptFile: new URL("./multi_turn/cursor_transcript.ndjson", import.meta.url),
-        modelSelection: CURSOR_MODEL_SELECTION,
-        assertOutput: assertMultiTurnOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL("./multi_turn/grok_transcript.ndjson", import.meta.url),
-        modelSelection: GROK_MODEL_SELECTION,
-        assertOutput: assertMultiTurnOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("fx"),
-        transcriptFile: new URL("./multi_turn/fx_transcript.ndjson", import.meta.url),
-        modelSelection: FX_MODEL_SELECTION,
-        assertOutput: assertMultiTurnOutput,
-      },
-      {
         driver: ProviderDriverKind.make("kiro"),
         transcriptFile: new URL("./multi_turn/kiro_transcript.ndjson", import.meta.url),
         modelSelection: KIRO_MODEL_SELECTION,
@@ -1482,65 +1230,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         transcriptFile: new URL("./multi_turn/pi_transcript.ndjson", import.meta.url),
         modelSelection: PI_MODEL_SELECTION,
         assertOutput: assertPiMultiTurnOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("muse"),
-        transcriptFile: new URL("./multi_turn/muse_transcript.ndjson", import.meta.url),
-        modelSelection: MUSE_MODEL_SELECTION,
-        assertOutput: assertMuseMultiTurnOutput,
-      },
-    ],
-  },
-  {
-    name: "muse_permission",
-    buildInput: musePermissionInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("muse"),
-        transcriptFile: new URL("./muse_permission/muse_transcript.ndjson", import.meta.url),
-        modelSelection: MUSE_MODEL_SELECTION,
-        expectedAbsentWorkspacePaths: [MUSE_PERMISSION_DECLINED_FILE],
-        assertOutput: assertMusePermissionOutput,
-      },
-    ],
-  },
-  {
-    name: "muse_subagent_approval",
-    buildInput: museSubagentApprovalInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("muse"),
-        transcriptFile: new URL("./muse_subagent_approval/muse_transcript.ndjson", import.meta.url),
-        modelSelection: MUSE_MODEL_SELECTION,
-        assertOutput: assertMuseSubagentApprovalOutput,
-      },
-    ],
-  },
-  {
-    name: "muse_subagent_interrupt",
-    buildInput: museSubagentInterruptInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("muse"),
-        transcriptFile: new URL(
-          "./muse_subagent_interrupt/muse_transcript.ndjson",
-          import.meta.url,
-        ),
-        modelSelection: MUSE_MODEL_SELECTION,
-        assertOutput: assertMuseSubagentInterruptOutput,
-      },
-    ],
-  },
-  {
-    name: "muse_workflow",
-    buildInput: museWorkflowInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("muse"),
-        transcriptFile: new URL("./muse_workflow/muse_transcript.ndjson", import.meta.url),
-        modelSelection: MUSE_MODEL_SELECTION,
-        runContinuationWorker: true,
-        assertOutput: assertMuseWorkflowOutput,
       },
     ],
   },
@@ -1617,24 +1306,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         assertOutput: assertQueuedTurnOutput,
       },
       {
-        driver: ProviderDriverKind.make("cursor"),
-        transcriptFile: new URL("./queued_turn/cursor_transcript.ndjson", import.meta.url),
-        modelSelection: CURSOR_MODEL_SELECTION,
-        assertOutput: assertQueuedTurnOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL("./queued_turn/grok_transcript.ndjson", import.meta.url),
-        modelSelection: GROK_MODEL_SELECTION,
-        assertOutput: assertQueuedTurnOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("fx"),
-        transcriptFile: new URL("./queued_turn/fx_transcript.ndjson", import.meta.url),
-        modelSelection: FX_MODEL_SELECTION,
-        assertOutput: assertQueuedTurnOutput,
-      },
-      {
         driver: ProviderDriverKind.make("kiro"),
         transcriptFile: new URL("./queued_turn/kiro_transcript.ndjson", import.meta.url),
         modelSelection: KIRO_MODEL_SELECTION,
@@ -1660,23 +1331,10 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         assertOutput: assertTodoListOutput,
       },
       {
-        driver: ProviderDriverKind.make("cursor"),
-        transcriptFile: new URL("./todo_list/cursor_transcript.ndjson", import.meta.url),
-        modelSelection: CURSOR_MODEL_SELECTION,
-        runtimePolicyOverride: READ_ONLY_NEVER_POLICY,
-        assertOutput: assertTodoListCursorOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL("./todo_list/grok_transcript.ndjson", import.meta.url),
-        modelSelection: GROK_MODEL_SELECTION,
-        assertOutput: assertTodoListGrokOutput,
-      },
-      {
         driver: ProviderDriverKind.make("acpRegistry"),
         transcriptFile: new URL("./todo_list/registry_transcript.ndjson", import.meta.url),
         modelSelection: ACP_REGISTRY_MODEL_SELECTION,
-        assertOutput: assertTodoListGrokOutput,
+        assertOutput: assertTodoListRegistryOutput,
       },
     ],
   },
@@ -1710,13 +1368,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         assertOutput: assertCodexPlanQuestionsOutput,
       },
       {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL("./plan_questions/grok_transcript.ndjson", import.meta.url),
-        modelSelection: GROK_MODEL_SELECTION,
-        runtimePolicyOverride: READ_ONLY_NEVER_POLICY,
-        assertOutput: assertPlanQuestionsOutput,
-      },
-      {
         driver: ProviderDriverKind.make("opencode"),
         transcriptFile: new URL("./plan_questions/opencode_transcript.ndjson", import.meta.url),
         modelSelection: OPENCODE_MODEL_SELECTION,
@@ -1735,13 +1386,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         modelSelection: CODEX_MODEL_SELECTION,
         runtimePolicyOverride: READ_ONLY_NEVER_POLICY,
         assertOutput: assertProposedPlanOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("cursor"),
-        transcriptFile: new URL("./proposed_plan/cursor_transcript.ndjson", import.meta.url),
-        modelSelection: CURSOR_MODEL_SELECTION,
-        runtimePolicyOverride: READ_ONLY_NEVER_POLICY,
-        assertOutput: assertProposedPlanCursorOutput,
       },
     ],
   },
@@ -1762,28 +1406,10 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         assertOutput: assertClaudeMessageSteeringOutput,
       },
       {
-        driver: ProviderDriverKind.make("cursor"),
-        transcriptFile: new URL("./message_steering/cursor_transcript.ndjson", import.meta.url),
-        modelSelection: CURSOR_MODEL_SELECTION,
-        assertOutput: assertCursorMessageSteeringOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL("./message_steering/grok_transcript.ndjson", import.meta.url),
-        modelSelection: GROK_MODEL_SELECTION,
-        assertOutput: assertGrokMessageSteeringOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("fx"),
-        transcriptFile: new URL("./message_steering/fx_transcript.ndjson", import.meta.url),
-        modelSelection: FX_MODEL_SELECTION,
-        assertOutput: assertGrokMessageSteeringOutput,
-      },
-      {
         driver: ProviderDriverKind.make("acpRegistry"),
         transcriptFile: new URL("./message_steering/registry_transcript.ndjson", import.meta.url),
         modelSelection: ACP_REGISTRY_MODEL_SELECTION,
-        assertOutput: assertGrokMessageSteeringOutput,
+        assertOutput: assertRegistryMessageSteeringOutput,
       },
       {
         driver: ProviderDriverKind.make("pi"),
@@ -1812,20 +1438,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         assertOutput: assertTurnInterruptClaudeOutput,
       },
       {
-        driver: ProviderDriverKind.make("grok"),
-        transcriptFile: new URL("./turn_interrupt/grok_transcript.ndjson", import.meta.url),
-        modelSelection: GROK_MODEL_SELECTION,
-        runtimePolicyOverride: WORKSPACE_NEVER_POLICY,
-        assertOutput: assertTurnInterruptOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("fx"),
-        transcriptFile: new URL("./turn_interrupt/fx_transcript.ndjson", import.meta.url),
-        modelSelection: FX_MODEL_SELECTION,
-        runtimePolicyOverride: WORKSPACE_NEVER_POLICY,
-        assertOutput: assertTurnInterruptOutput,
-      },
-      {
         driver: ProviderDriverKind.make("kiro"),
         transcriptFile: new URL("./turn_interrupt/kiro_transcript.ndjson", import.meta.url),
         modelSelection: KIRO_MODEL_SELECTION,
@@ -1845,37 +1457,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         modelSelection: OPENCODE_MODEL_SELECTION,
         runtimePolicyOverride: WORKSPACE_NEVER_POLICY,
         assertOutput: assertTurnInterruptOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("muse"),
-        transcriptFile: new URL("./turn_interrupt/muse_transcript.ndjson", import.meta.url),
-        modelSelection: MUSE_MODEL_SELECTION,
-        assertOutput: assertMuseTurnInterruptOutput,
-      },
-    ],
-  },
-  {
-    name: "fx_early_stop",
-    buildInput: fxEarlyStopInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("fx"),
-        transcriptFile: new URL("./fx_early_stop/fx_transcript.ndjson", import.meta.url),
-        modelSelection: FX_MODEL_SELECTION,
-        runtimePolicyOverride: WORKSPACE_NEVER_POLICY,
-        assertOutput: assertFxEarlyStopOutput,
-      },
-    ],
-  },
-  {
-    name: "fx_subagent",
-    buildInput: fxSubagentInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("fx"),
-        transcriptFile: new URL("./fx_subagent/fx_transcript.ndjson", import.meta.url),
-        modelSelection: FX_MODEL_SELECTION,
-        assertOutput: assertFxSubagentOutput,
       },
     ],
   },
@@ -1927,16 +1508,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         modelSelection: CLAUDE_MODEL_SELECTION,
         runtimePolicyOverride: WORKSPACE_NEVER_POLICY,
         assertOutput: assertTurnInterruptMidToolClaudeOutput,
-      },
-      {
-        driver: ProviderDriverKind.make("cursor"),
-        transcriptFile: new URL(
-          "./turn_interrupt_mid_tool/cursor_transcript.ndjson",
-          import.meta.url,
-        ),
-        modelSelection: CURSOR_MODEL_SELECTION,
-        runtimePolicyOverride: WORKSPACE_NEVER_POLICY,
-        assertOutput: assertTurnInterruptMidToolCursorOutput,
       },
       {
         driver: ProviderDriverKind.make("pi"),

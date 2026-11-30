@@ -1,9 +1,0 @@
-src/
-pkg/
-*.AppImage
-*.pkg.tar.zst
-.SRCINFO
-zain-bin-*.png
-zain-bin-*-LICENSE
-zain-nightly-bin-*.png
-zain-nightly-bin-*-LICENSE

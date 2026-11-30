@@ -3,11 +3,9 @@ import {
   type AcpRegistryDriverEnv,
 } from "@thehalfmoon/provider-acp-registry/server";
 import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
+import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
-import { FxDriver, type FxDriverEnv } from "@thehalfmoon/provider-fx/server";
-import { GrokDriver, type GrokDriverEnv } from "@thehalfmoon/provider-grok/server";
 import { OpenCodeDriver, type OpenCodeDriverEnv } from "@thehalfmoon/provider-opencode/server";
-import { MuseDriver, type MuseDriverEnv } from "@thehalfmoon/provider-muse/server";
 import { PiDriver, type PiDriverEnv } from "@thehalfmoon/provider-pi/server";
 import type {
   AnyProviderDriver,
@@ -15,47 +13,34 @@ import type {
 } from "@thehalfmoon/provider-core/server/driver";
 import { KiroDriver, type KiroDriverEnv } from "@thehalfmoon/provider-kiro/server";
 
-// Q-03 / Q-04: Claude Agent SDK and Cursor SDK are excluded from registration so they are not
-// pulled into the R0a packaged graph. User-provided Claude may return later via F-06 / F-20.
+// ClaudeAdapterV2 resolves @anthropic-ai/claude-agent-sdk dynamically at runtime (B-06/F-06).
 export type BuiltInDriversEnv =
   | AcpRegistryDriverEnv
   | AntigravityDriverEnv
+  | ClaudeDriverEnv
   | CodexDriverEnv
-  | FxDriverEnv
-  | GrokDriverEnv
   | KiroDriverEnv
   | OpenCodeDriverEnv
-  | PiDriverEnv
-  | MuseDriverEnv;
+  | PiDriverEnv;
 
 export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
   CodexDriver,
-  GrokDriver,
-  FxDriver,
+  ClaudeDriver,
   OpenCodeDriver,
   AntigravityDriver,
   KiroDriver,
   PiDriver,
-  MuseDriver,
   AcpRegistryDriver,
 ];
 
 export type BuiltInUsageReadersEnv =
   | ProviderUsageReaderEnv<typeof CodexDriver>
-  | ProviderUsageReaderEnv<typeof GrokDriver>
+  | ProviderUsageReaderEnv<typeof ClaudeDriver>
   | ProviderUsageReaderEnv<typeof OpenCodeDriver>
   | ProviderUsageReaderEnv<typeof AntigravityDriver>
-  | ProviderUsageReaderEnv<typeof PiDriver>
-  | ProviderUsageReaderEnv<typeof MuseDriver>;
+  | ProviderUsageReaderEnv<typeof PiDriver>;
 
 /** Order matters: aggregation keeps the first duplicate record. */
 export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
   AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>
-> = [
-  CodexDriver,
-  GrokDriver,
-  PiDriver,
-  OpenCodeDriver,
-  MuseDriver,
-  AntigravityDriver,
-];
+> = [CodexDriver, ClaudeDriver, PiDriver, OpenCodeDriver, AntigravityDriver];

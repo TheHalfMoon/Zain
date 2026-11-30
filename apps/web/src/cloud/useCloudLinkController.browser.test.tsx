@@ -45,9 +45,15 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
     ),
   })) as never,
 }));
-vi.mock(import("@clerk/react"), async (original) => ({
-  ...(await original()),
-  useAuth: (() => ({ getToken: testState.getToken, isSignedIn: true })) as never,
+vi.mock(import("./localAuth"), () => ({
+  getDisabledCloudAuth: () => ({
+    isLoaded: true,
+    isSignedIn: true,
+    userId: "account-1",
+    getToken: testState.getToken,
+  }),
+  getDisabledCloudAuthPrompt: () => ({ openAuthPrompt: () => undefined }),
+  getDisabledCloudAccountPage: () => ({ open: null, portals: null }),
 }));
 vi.mock(import("../components/ui/toast"), async (original) => {
   const actual = await original();

@@ -533,6 +533,10 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         ...backendChildEnvPatch(),
         ELECTRON_RUN_AS_NODE: "1",
         ZAIN_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
+        ZAIN_RESOURCES_PATH: environment.resourcesPath,
+        ZAIN_CORE_DATA_ROOT:
+          process.env.ZAIN_CORE_DATA_ROOT?.trim() ||
+          environment.path.join(environment.baseDir, "core-data"),
         ZAIN_CLI_PATH: Option.getOrUndefined(input.cliPath),
       },
       extendEnv: true,

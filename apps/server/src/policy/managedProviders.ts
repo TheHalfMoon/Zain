@@ -16,10 +16,7 @@ import {
   type ServerSettings,
 } from "@thehalfmoon/contracts";
 import { acpRegistryClient } from "@thehalfmoon/provider-acp-registry/client";
-import { fxClient } from "@thehalfmoon/provider-fx/client";
-import { grokClient } from "@thehalfmoon/provider-grok/client";
 import { kiroClient } from "@thehalfmoon/provider-kiro/client";
-import { museClient } from "@thehalfmoon/provider-muse/client";
 import { openCodeClient } from "@thehalfmoon/provider-opencode/client";
 import { piClient } from "@thehalfmoon/provider-pi/client";
 import type { ProviderClientDefinition } from "@thehalfmoon/provider-core/client";
@@ -42,10 +39,7 @@ const known = (
   ] as const;
 
 const PACKAGED_CLIENTS: ReadonlyArray<ProviderClientDefinition> = [
-  grokClient,
-  fxClient,
   kiroClient,
-  museClient,
   openCodeClient,
   piClient,
   acpRegistryClient,

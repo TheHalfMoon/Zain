@@ -9,7 +9,7 @@ export const DEFAULT_NSIS_INSTALLER = "D:\\zain-build\\artifacts\\Zain-0.1.6-x64
 export const DEFAULT_INSTALL_DIR = "D:\\zain-build\\smoke-install";
 export const DEFAULT_INSTALLED_EXE = NodePath.join(DEFAULT_INSTALL_DIR, "Zain.exe");
 export const DEFAULT_INSTALLER_SHA256 =
-  "4021CE1C2DAC68A1CF6689D2E10859DD57B60B8CCD5431871212A67C6FC1309E";
+  "28E3EAD79D61BB750A0FBD7D1854052E58898379F855D3109CFCF8D11FB7CFE2";
 
 export function silentNsisInstall(options?: {
   readonly installer?: string;

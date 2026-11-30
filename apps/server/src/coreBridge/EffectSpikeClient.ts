@@ -274,6 +274,7 @@ export class EffectSpikeClient {
     readonly exactTarget: string;
     readonly inputDigest: string;
     readonly principal: string;
+    readonly approved?: boolean;
   }): Promise<EffectSpikeResponse> {
     return await this.request({
       op: "propose_codex_exec_approval",
@@ -281,6 +282,7 @@ export class EffectSpikeClient {
       exact_target: input.exactTarget,
       input_digest: input.inputDigest,
       principal: input.principal,
+      ...(input.approved !== undefined ? { approved: input.approved } : {}),
     });
   }
 

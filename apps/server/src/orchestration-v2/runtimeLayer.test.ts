@@ -61,7 +61,6 @@ import type { ProviderInstance } from "@thehalfmoon/provider-core/server/driver"
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
-import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -302,19 +301,6 @@ const layerTest = Layer.mergeAll(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
   Layer.provide(SqlitePersistence.layerMemory),
-  Layer.provide(layerCheckpointStoreTest),
-  Layer.provide(layerServerConfig),
-  Layer.provide(ServerSettings.layerTest()),
-  Layer.provide(layerTestProviderInstanceRegistry),
-  Layer.provide(layerGitWorkflowTest),
-  Layer.provide(layerProjectServiceTest),
-  Layer.provide(layerPlatformTest),
-);
-
-const layerLegacyImportTest = Layer.merge(RuntimeLayer.layer, layerProjectionReplayTest).pipe(
-  Layer.provide(McpSessionRegistryTestkit.layer),
-  Layer.provide(McpProviderSessions.layer),
-  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
   Layer.provide(ServerSettings.layerTest()),
@@ -2220,206 +2206,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
   );
 });
 
-it.layer(layerLegacyImportTest)("OrchestrationV2 legacy import", (it) => {
-  it.effect("hydrates imported transcripts before commands and propagates hydration failures", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
-      const maintenance = yield* ProjectionReplay.ProjectionReplay;
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-      const metadataThreadId = ThreadId.make("runtime-layer-legacy-metadata-thread");
-      const failureThreadId = ThreadId.make("runtime-layer-legacy-failure-thread");
-      const projectId = ProjectId.make("runtime-layer-legacy-project");
-
-      yield* sql`
-        INSERT INTO projection_projects (
-          project_id,
-          title,
-          workspace_root,
-          default_model_selection_json,
-          scripts_json,
-          created_at,
-          updated_at,
-          deleted_at
-        ) VALUES (
-          ${projectId},
-          'Legacy project',
-          '/tmp/runtime-layer-legacy-project',
-          '{"instanceId":"codex","model":"gpt-5.4"}',
-          '[]',
-          '2026-01-01T00:00:00.000Z',
-          '2026-01-04T00:00:00.000Z',
-          NULL
-        )
-      `;
-      yield* sql`
-        INSERT INTO projection_threads (
-          thread_id,
-          project_id,
-          title,
-          model_selection_json,
-          runtime_mode,
-          interaction_mode,
-          branch,
-          worktree_path,
-          latest_turn_id,
-          created_at,
-          updated_at,
-          archived_at,
-          settled_override,
-          settled_at,
-          deleted_at
-        ) VALUES
-          (
-            ${metadataThreadId},
-            ${projectId},
-            'Legacy metadata title',
-            '{"instanceId":"codex","model":"gpt-5.4"}',
-            'full-access',
-            'default',
-            'main',
-            '/tmp/runtime-layer-legacy-project',
-            NULL,
-            '2026-01-01T00:00:00.000Z',
-            '2026-01-04T00:00:00.000Z',
-            NULL,
-            NULL,
-            NULL,
-            NULL
-          ),
-          (
-            ${failureThreadId},
-            ${projectId},
-            'Legacy failure title',
-            '{"instanceId":"codex","model":"gpt-5.4"}',
-            'full-access',
-            'default',
-            'main',
-            '/tmp/runtime-layer-legacy-project',
-            NULL,
-            '2026-01-01T00:00:00.000Z',
-            '2026-01-04T00:00:00.000Z',
-            NULL,
-            NULL,
-            NULL,
-            NULL
-          )
-      `;
-      yield* sql`
-        INSERT INTO projection_thread_messages (
-          message_id,
-          thread_id,
-          turn_id,
-          role,
-          text,
-          attachments_json,
-          is_streaming,
-          created_at,
-          updated_at
-        ) VALUES
-          (
-            'message:runtime-layer-legacy:1',
-            ${metadataThreadId},
-            NULL,
-            'user',
-            'First imported question',
-            '[]',
-            0,
-            '2026-01-01T01:00:00.000Z',
-            '2026-01-01T01:00:00.000Z'
-          ),
-          (
-            'message:runtime-layer-legacy:2',
-            ${metadataThreadId},
-            NULL,
-            'assistant',
-            'First imported answer',
-            '[]',
-            0,
-            '2026-01-02T01:00:00.000Z',
-            '2026-01-02T01:00:00.000Z'
-          ),
-          (
-            'message:runtime-layer-legacy:3',
-            ${metadataThreadId},
-            NULL,
-            'user',
-            'Latest imported question',
-            '[]',
-            0,
-            '2026-01-03T01:00:00.000Z',
-            '2026-01-03T01:00:00.000Z'
-          ),
-          (
-            'message:runtime-layer-legacy:failure',
-            ${failureThreadId},
-            NULL,
-            'user',
-            'Imported context must load before archive',
-            '[]',
-            0,
-            '2026-01-03T01:00:00.000Z',
-            '2026-01-03T01:00:00.000Z'
-          )
-      `;
-
-      yield* importer.reconcileShells;
-      assert.isTrue((yield* maintenance.verify).valid);
-
-      yield* threadManagement.dispatch({
-        type: "thread.metadata.update",
-        commandId: CommandId.make("runtime-layer-legacy-metadata-update"),
-        threadId: metadataThreadId,
-        title: "Updated after import",
-      });
-      const updatedProjection = yield* threadManagement.getThreadProjection(metadataThreadId);
-      assert.equal(updatedProjection.thread.title, "Updated after import");
-      assert.deepEqual(
-        updatedProjection.messages.map((message) => message.text),
-        ["First imported question", "First imported answer", "Latest imported question"],
-      );
-
-      yield* sql`
-        ALTER TABLE projection_thread_messages
-        RENAME TO projection_thread_messages_unavailable
-      `;
-      const { projectionFailure, hydrationFailure } = yield* Effect.all({
-        projectionFailure: threadManagement.getThreadProjection(failureThreadId).pipe(Effect.flip),
-        hydrationFailure: threadManagement
-          .dispatch({
-            type: "thread.archive",
-            commandId: CommandId.make("runtime-layer-legacy-failed-archive"),
-            threadId: failureThreadId,
-          })
-          .pipe(Effect.flip),
-      }).pipe(
-        Effect.ensuring(
-          sql`
-            ALTER TABLE projection_thread_messages_unavailable
-            RENAME TO projection_thread_messages
-          `.pipe(Effect.orDie),
-        ),
-      );
-      assert.instanceOf(projectionFailure, Orchestrator.OrchestratorProjectionError);
-      assert.instanceOf(projectionFailure.cause, LegacyV1ThreadImporter.LegacyV1ThreadImportError);
-      assert.instanceOf(hydrationFailure, Orchestrator.OrchestratorDispatchError);
-      assert.instanceOf(hydrationFailure.cause, LegacyV1ThreadImporter.LegacyV1ThreadImportError);
-
-      const projectionAfterFailure = yield* orchestrator.getThreadProjection(failureThreadId);
-      assert.isNull(projectionAfterFailure.thread.archivedAt);
-
-      yield* threadManagement.dispatch({
-        type: "thread.archive",
-        commandId: CommandId.make("runtime-layer-legacy-retried-archive"),
-        threadId: failureThreadId,
-      });
-      const projectionAfterRetry = yield* threadManagement.getThreadProjection(failureThreadId);
-      assert.isNotNull(projectionAfterRetry.thread.archivedAt);
-    }),
-  );
-});
-
 it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   it.effect("applies lifecycle commands idempotently and emits archive/removal shell deltas", () =>
     Effect.gen(function* () {
@@ -2797,9 +2583,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         },
         branchPullRequest: {
           projectId,
-          repository: "pingdotgg/zain",
+          repository: "thehalfmoon/zain",
           number: 1,
-          url: "https://github.com/pingdotgg/zain/pull/1",
+          url: "https://github.com/thehalfmoon/zain/pull/1",
         },
       });
       for (const [index, number] of [2, 2, 1, 3].entries()) {
@@ -2810,7 +2596,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           host: "GitHub.com",
           repository: "TheHalfMoon/Zain",
           number,
-          url: `https://github.com/pingdotgg/zain/pull/${number}`,
+          url: `https://github.com/thehalfmoon/zain/pull/${number}`,
           source: "manual",
         });
         assert.deepEqual(
@@ -2823,7 +2609,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         commandId: CommandId.make("branch-pr-unlink"),
         threadId,
         host: "github.com",
-        repository: "pingdotgg/zain",
+        repository: "thehalfmoon/zain",
         number: 1,
       });
       yield* orchestrator.dispatch({
@@ -2831,9 +2617,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         commandId: CommandId.make("branch-pr-link-after-unlink"),
         threadId,
         host: "github.com",
-        repository: "pingdotgg/zain",
+        repository: "thehalfmoon/zain",
         number: 4,
-        url: "https://github.com/pingdotgg/zain/pull/4",
+        url: "https://github.com/thehalfmoon/zain/pull/4",
         source: "manual",
       });
       assert.isTrue((yield* maintenance.rebuild).valid);
@@ -2847,9 +2633,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           commandId: CommandId.make(`gitcafe-pr-link-${index}`),
           threadId,
           host: "git.cafe",
-          repository: "pingdotgg/zain",
+          repository: "thehalfmoon/zain",
           number: 21353 + index,
-          url: `https://git.cafe/pingdotgg/zain/${route}/${21353 + index}`,
+          url: `https://git.cafe/thehalfmoon/zain/${route}/${21353 + index}`,
           source: "manual",
         });
       }
@@ -2858,7 +2644,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         (yield* orchestrator.getThreadShell(threadId))?.pullRequests
           ?.filter((link) => link.host === "git.cafe")
           .map((link) => link.url),
-        [21353, 21354].map((number) => `https://git.cafe/pingdotgg/zain/pulls/${number}`),
+        [21353, 21354].map((number) => `https://git.cafe/thehalfmoon/zain/pulls/${number}`),
       );
     }),
   );
@@ -2890,14 +2676,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           threadId,
           ...key,
           number,
-          url: `https://github.com/pingdotgg/zain/pull/${number}`,
+          url: `https://github.com/thehalfmoon/zain/pull/${number}`,
           source: number === 1 ? "manual" : "stack",
         });
       }
       const linked = yield* orchestrator.getThreadShell(threadId);
       assert.deepEqual(
         linked?.pullRequests?.map(({ host, repository, number }) => ({ host, repository, number })),
-        [1, 2].map((number) => ({ host: "github.com", repository: "pingdotgg/zain", number })),
+        [1, 2].map((number) => ({ host: "github.com", repository: "thehalfmoon/zain", number })),
       );
       yield* orchestrator.dispatch({
         type: "thread.pull-request.unlink",

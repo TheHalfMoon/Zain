@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import * as EffectAcpErrors from "effect-acp/errors";
@@ -119,7 +120,11 @@ export const writeAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.
     readonly path: Path.Path;
     readonly allowedRoots: ReadonlyArray<string>;
     readonly request: EffectAcpSchema.WriteTextFileRequest;
-  }): Effect.fn.Return<EffectAcpSchema.WriteTextFileResponse, EffectAcpErrors.AcpError> {
+  }): Effect.fn.Return<
+    EffectAcpSchema.WriteTextFileResponse,
+    EffectAcpErrors.AcpError,
+    SecureRandom.SecureRandom
+  > {
     const filePath = yield* resolveClientFilePath({ ...input, requestPath: input.request.path });
     const contents = input.request.content;
     if (typeof contents !== "string") {
@@ -133,8 +138,11 @@ export const writeAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.
       );
     }
 
+    const random = yield* SecureRandom.SecureRandom;
+    const operationNonce = yield* random.uuidV4();
+
     yield* recordAcpFsWriteThroughCore({
-      logicalOperationId: `acp-fs-write:${filePath}`,
+      logicalOperationId: `acp-fs-write:${filePath}:${operationNonce}`,
       exactTarget: filePath,
       contents,
       principal: "antigravity-acp",

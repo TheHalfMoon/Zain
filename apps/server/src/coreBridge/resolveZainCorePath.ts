@@ -41,7 +41,12 @@ export const resolveZainCorePath = (input: ResolveZainCorePathInput): string => 
     candidates.push(NodePath.resolve(input.cwd ?? ".", override));
   }
 
-  const resourcesPath = input.resourcesPath ?? env.ZAIN_RESOURCES_PATH?.trim() ?? null;
+  const processResourcesPath =
+    "resourcesPath" in process && typeof process.resourcesPath === "string"
+      ? process.resourcesPath.trim()
+      : null;
+  const resourcesPath =
+    input.resourcesPath ?? (env.ZAIN_RESOURCES_PATH?.trim() || processResourcesPath || null);
   if (resourcesPath) {
     candidates.push(NodePath.join(resourcesPath, "zain-core", executableName));
   }

@@ -1,14 +1,8 @@
-import { useAuth, useClerk } from "@clerk/react";
 import { readConnectAuthorizeRequest } from "@thehalfmoon/shared/connectAuth";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useState } from "react";
 
-import {
-  buildConnectCliClerkAuthorizeUrl,
-  connectCliSignInRedirectUrl,
-} from "../../cloud/connectCliAuth";
-import { isElectron } from "../../env";
+import { getDisabledCloudAuth } from "../../cloud/localAuth";
 import { StandalonePage, StandalonePageHeader } from "../ui/standalone-page";
-import { resolveClerkSignInProps } from "../clerk/authRedirect";
 import { Button } from "../ui/button";
 
 const invalidLinkMessage = {
@@ -20,43 +14,9 @@ const invalidLinkMessage = {
 
 export function ConnectCliAuthorizeSurface() {
   const [request] = useState(() => readConnectAuthorizeRequest(new URL(window.location.href)));
-  const clerk = useClerk();
-  const { isLoaded, isSignedIn } = useAuth();
-  const signInOpened = useRef(false);
-  const redirecting = useRef(false);
+  const { isLoaded, isSignedIn } = getDisabledCloudAuth();
 
-  const openSignIn = () => {
-    if (!request) {
-      return;
-    }
-    clerk.openSignIn(
-      resolveClerkSignInProps(
-        connectCliSignInRedirectUrl(request, window.location.href),
-        isElectron,
-      ),
-    );
-  };
-  const openSignInOnLoad = useEffectEvent(openSignIn);
-
-  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- opens Clerk sign-in or navigates the window to the authorize URL once Clerk has loaded
-  useEffect(() => {
-    if (!request || !isLoaded || redirecting.current) {
-      return;
-    }
-    if (!isSignedIn) {
-      if (!signInOpened.current) {
-        signInOpened.current = true;
-        openSignInOnLoad();
-      }
-      return;
-    }
-    const authorizeUrl = buildConnectCliClerkAuthorizeUrl(request);
-    if (!authorizeUrl) {
-      return;
-    }
-    redirecting.current = true;
-    window.location.assign(authorizeUrl);
-  }, [isLoaded, isSignedIn, request]);
+  const openSignIn = () => undefined;
 
   if (!request) {
     return (
