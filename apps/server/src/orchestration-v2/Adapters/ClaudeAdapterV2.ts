@@ -1524,6 +1524,15 @@ const subagentDeviceInstructions: HookCallback = () =>
     },
   });
 
+const CLAUDE_PERMISSION_MODE_RANK: Record<PermissionMode, number> = {
+  plan: 0,
+  dontAsk: 1,
+  default: 2,
+  acceptEdits: 3,
+  auto: 4,
+  bypassPermissions: 5,
+};
+
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly nativeThreadId: string;
@@ -1542,6 +1551,9 @@ export function makeClaudeQueryOptions(input: {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly permissionMode?: PermissionMode;
+  readonly coreRuntimeGrant?:
+    | ProviderAdapter.ProviderAdapterV2RuntimePolicy["coreRuntimeGrant"]
+    | undefined;
   readonly canUseTool?: CanUseTool;
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
@@ -1606,16 +1618,29 @@ export function makeClaudeQueryOptions(input: {
           env: { ...compactQuerySettings?.env, ENABLE_TOOL_SEARCH: input.toolSearchOverride },
         } as ClaudeSdkSettings);
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
+  const coreClamped =
+    input.coreRuntimeGrant?.mediated === true && !input.coreRuntimeGrant.allowBypassPermissions;
+  if (coreClamped) {
+    delete extraArgs["allow-dangerously-skip-permissions"];
+  }
+  const unclampedBaseMode: PermissionMode = input.permissionMode ?? "default";
+  const resolvedPermissionMode: PermissionMode = coreClamped
+    ? typeof launchArgPermissionMode === "string" &&
+      launchArgPermissionMode in CLAUDE_PERMISSION_MODE_RANK &&
+      CLAUDE_PERMISSION_MODE_RANK[launchArgPermissionMode as PermissionMode] <=
+        CLAUDE_PERMISSION_MODE_RANK[unclampedBaseMode]
+      ? (launchArgPermissionMode as PermissionMode)
+      : unclampedBaseMode
+    : ((launchArgPermissionMode as PermissionMode | null | undefined) ??
+      (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
+        ? "bypassPermissions"
+        : unclampedBaseMode));
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
     ...(input.title === undefined ? {} : { title: input.title }),
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
-    permissionMode:
-      (launchArgPermissionMode as PermissionMode | null | undefined) ??
-      (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
-        ? "bypassPermissions"
-        : (input.permissionMode ?? "default")),
+    permissionMode: resolvedPermissionMode,
     includePartialMessages: true,
     ...(compiledSelection.effort === undefined
       ? {}
@@ -1627,7 +1652,7 @@ export function makeClaudeQueryOptions(input: {
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
     ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
-    ...(input.allowDangerouslySkipPermissions === true
+    ...(input.allowDangerouslySkipPermissions === true && !coreClamped
       ? { allowDangerouslySkipPermissions: true }
       : {}),
     ...(requestThinkingSummaries
@@ -2572,7 +2597,7 @@ function readOnlyPolicyAllowsGlobalReads(
   );
 }
 
-function permissionModeForClaudeRuntimePolicy(
+function rawPermissionModeForClaudeRuntimePolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
 ): PermissionMode {
   if (runtimePolicy.interactionMode === "plan") {
@@ -2621,6 +2646,22 @@ function permissionModeForClaudeRuntimePolicy(
   }
 }
 
+function permissionModeForClaudeRuntimePolicy(
+  runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+): PermissionMode {
+  const rawMode = rawPermissionModeForClaudeRuntimePolicy(runtimePolicy);
+  const coreGrant = runtimePolicy.coreRuntimeGrant;
+  if (coreGrant?.mediated === true && !coreGrant.allowBypassPermissions) {
+    if (coreGrant.effectiveMode === "manual") {
+      return rawMode === "plan" || rawMode === "dontAsk" ? rawMode : "default";
+    }
+    if (rawMode === "bypassPermissions") {
+      return "auto";
+    }
+  }
+  return rawMode;
+}
+
 export interface ClaudeRuntimeQueryPolicy {
   readonly permissionMode: PermissionMode;
   readonly tools?: ClaudeAgentSdkQueryTools;
@@ -2643,6 +2684,12 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   availability: ClaudeBypassAvailability = CLAUDE_BYPASS_FULLY_AVAILABLE,
 ): ClaudeRuntimeQueryPolicy {
+  const coreGrant = runtimePolicy.coreRuntimeGrant;
+  const rawMode = rawPermissionModeForClaudeRuntimePolicy(runtimePolicy);
+  const coreClampedToCallback =
+    coreGrant?.mediated === true &&
+    !coreGrant.allowBypassPermissions &&
+    (rawMode === "bypassPermissions" || coreGrant.effectiveMode === "manual");
   const requestedMode = permissionModeForClaudeRuntimePolicy(runtimePolicy);
   const downgraded = requestedMode === "bypassPermissions" && availability.bypassDisabled;
   const permissionMode = downgraded
@@ -2660,6 +2707,7 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
       : undefined;
   // acceptEdits approves edits before the callback; the callback must ask for everything else.
   const installPermissionCallback =
+    coreClampedToCallback ||
     downgraded ||
     (runtimePolicy.approvalPolicy === undefined
       ? runtimePolicy.runtimeMode === "approval-required" ||
@@ -10534,6 +10582,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : { mcpServers: mcpOverrides.mcpServers }),
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             permissionMode: queryPolicy.permissionMode,
+            ...(turnInput.runtimePolicy.coreRuntimeGrant === undefined
+              ? {}
+              : { coreRuntimeGrant: turnInput.runtimePolicy.coreRuntimeGrant }),
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}
               : {

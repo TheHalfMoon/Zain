@@ -1,6 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import type { ProviderRequestKind, RuntimeMode } from "@thehalfmoon/contracts";
+import * as Context from "effect/Context";
+import type * as Effect from "effect/Effect";
 import type * as EffectAcpSchema from "effect-acp/compat";
+import type * as EffectAcpErrors from "effect-acp/errors";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -9,7 +12,72 @@ export interface AcpRuntimePolicy {
   readonly cwd: string | null;
   readonly approvalPolicy?: unknown;
   readonly sandboxPolicy?: unknown;
+  readonly coreRuntimeGrant?:
+    | {
+        readonly mediated: boolean;
+        readonly grantId: string | null;
+        readonly projectId: string;
+        readonly effectiveMode: "manual" | "auto" | "skip";
+        readonly allowBypassPermissions: boolean;
+      }
+    | undefined;
 }
+
+export interface AcpCorePepTerminalSpawnResult {
+  readonly waitExit: Effect.Effect<EffectAcpSchema.TerminalExitStatus>;
+  readonly kill: Effect.Effect<void>;
+  readonly dispose: Effect.Effect<void>;
+}
+
+export interface AcpCorePepServiceShape {
+  readonly mediateReadTextFile: (input: {
+    readonly sessionId: string;
+    readonly runtimePolicy: AcpRuntimePolicy;
+    readonly request: EffectAcpSchema.ReadTextFileRequest;
+    readonly allowedExtraRoots?: ReadonlyArray<string> | undefined;
+    readonly fallbackRead: () => Effect.Effect<
+      EffectAcpSchema.ReadTextFileResponse,
+      EffectAcpErrors.AcpError
+    >;
+  }) => Effect.Effect<EffectAcpSchema.ReadTextFileResponse, EffectAcpErrors.AcpError>;
+  readonly mediateWriteTextFile: (input: {
+    readonly sessionId: string;
+    readonly runtimePolicy: AcpRuntimePolicy;
+    readonly request: EffectAcpSchema.WriteTextFileRequest;
+    readonly fallbackWrite?:
+      | (() => Effect.Effect<EffectAcpSchema.WriteTextFileResponse, EffectAcpErrors.AcpError>)
+      | undefined;
+  }) => Effect.Effect<EffectAcpSchema.WriteTextFileResponse, EffectAcpErrors.AcpError>;
+  readonly mediateTerminalCreate: (input: {
+    readonly sessionId: string;
+    readonly runtimePolicy: AcpRuntimePolicy;
+    readonly turnKey: string | null;
+    readonly clientGrantsAllowExecute: boolean;
+    readonly request: EffectAcpSchema.CreateTerminalRequest;
+  }) => Effect.Effect<
+    { readonly projectId: string; readonly dispatchId: string },
+    EffectAcpErrors.AcpRequestError
+  >;
+  readonly spawnContainedTerminal?:
+    | ((input: {
+        readonly request: EffectAcpSchema.CreateTerminalRequest;
+        readonly cwd: string;
+        readonly environment?: NodeJS.ProcessEnv | undefined;
+        readonly shellCommands?: boolean | undefined;
+        readonly onStdout: (chunk: Uint8Array) => void;
+        readonly onStderr: (chunk: Uint8Array) => void;
+      }) => Effect.Effect<AcpCorePepTerminalSpawnResult, EffectAcpErrors.AcpRequestError>)
+    | undefined;
+  readonly reportTerminalOutcome: (input: {
+    readonly projectId: string;
+    readonly dispatchId: string;
+    readonly outcome: "UNKNOWN" | "NOT_APPLIED";
+  }) => Effect.Effect<void>;
+}
+
+export class AcpCorePepService extends Context.Service<AcpCorePepService, AcpCorePepServiceShape>()(
+  "@thehalfmoon/provider-acp/server/clientPolicy/AcpCorePepService",
+) {}
 
 export type AcpPermissionDisposition = "allow" | "ask" | "deny";
 

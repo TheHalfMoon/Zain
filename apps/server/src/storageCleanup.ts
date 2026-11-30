@@ -1060,8 +1060,12 @@ const make = Effect.gen(function* () {
               SELECT status FROM orchestration_v2_effect_outbox
               WHERE thread_id = ${thread.id} AND status NOT IN ('succeeded', 'cancelled')
             `.pipe(NodeSqliteClient.readOnly);
-            // Failed effects never retry, so only running work can finish and free the path.
-            if (pendingCleanup.some((row) => row.status !== "failed"))
+            // Failed and unknown_outcome effects never retry, so only running work can finish and free the path.
+            if (
+              pendingCleanup.some(
+                (row) => row.status !== "failed" && row.status !== "unknown_outcome",
+              )
+            )
               return waitForStop("thread deletion is still pending");
             if (pendingCleanup.length > 0) return "thread deletion is still pending";
           }

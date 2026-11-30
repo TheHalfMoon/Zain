@@ -1,0 +1,662 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodePath from "node:path";
+
+import {
+  AcpCorePepService,
+  type AcpCorePepServiceShape,
+  type AcpRuntimePolicy,
+} from "@thehalfmoon/provider-acp/server/clientPolicy";
+import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
+import * as HostProcess from "@thehalfmoon/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as EffectAcpErrors from "effect-acp/errors";
+import type * as EffectAcpSchema from "effect-acp/compat";
+
+import { CoreBridgeError } from "../../coreBridge/CoreBridge.ts";
+import {
+  CoreBridgeService,
+  isCoreBridgeMediationEnforced,
+} from "../../coreBridge/CoreBridgeService.ts";
+import { FsGate, FsGateError } from "../../fsGate/FsGate.ts";
+import { OrchestrationEventStore } from "../../persistence/OrchestrationEventStore.ts";
+import { ProcessHost } from "../../process/ProcessHost.ts";
+
+const ACP_FILE_MAX_BYTES = 8 * 1024 * 1024;
+
+const PRE_MUTATION_FS_GATE_CODES = new Set([
+  "reparse_point_rejected",
+  "hardlink_rejected",
+  "outside_root",
+  "invalid_name",
+  "case_sensitive_directory",
+  "preimage_mismatch",
+  "cross_volume_rejected",
+]);
+
+/** Test-only bypass flags for T1 / FSG-01 / T2 mutation controls; zero production callers. */
+export interface AcpS3PepBypassFlags {
+  readonly skipCorePropose?: boolean | undefined;
+  readonly skipFsGate?: boolean | undefined;
+  readonly skipProcessHost?: boolean | undefined;
+}
+
+const sha256Hex = (raw: string): Effect.Effect<string> =>
+  Effect.promise(async () => {
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
+      "",
+    );
+  });
+
+function isSubpathOrEqual(rel: string): boolean {
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${NodePath.sep}`) && !NodePath.isAbsolute(rel))
+  );
+}
+
+function relativeInsideRoot(root: string, candidate: string): string | null {
+  const rel = NodePath.relative(NodePath.resolve(root), NodePath.resolve(candidate));
+  return rel !== "" && rel !== "." && isSubpathOrEqual(rel) ? rel : null;
+}
+
+function pathsOverlap(first: string, second: string, platform: NodeJS.Platform): boolean {
+  if (first.trim().length === 0 || second.trim().length === 0) return false;
+  const normalizeForPlatform = (value: string) => {
+    const resolved = NodePath.resolve(value);
+    return platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  const a = normalizeForPlatform(first);
+  const b = normalizeForPlatform(second);
+  return isSubpathOrEqual(NodePath.relative(a, b)) || isSubpathOrEqual(NodePath.relative(b, a));
+}
+
+function resolveWorktreeTarget(
+  cwd: string | null,
+  requestPath: string,
+): {
+  readonly normalizedCwd: string | null;
+  readonly exactTarget: string;
+  readonly relativePath: string | null;
+  readonly outsideWorktree: boolean;
+} {
+  const normalizedCwd = cwd !== null && cwd.trim().length > 0 ? NodePath.resolve(cwd) : null;
+  if (normalizedCwd === null) {
+    return {
+      normalizedCwd: null,
+      exactTarget: NodePath.resolve(requestPath),
+      relativePath: null,
+      outsideWorktree: true,
+    };
+  }
+  const exactTarget = NodePath.isAbsolute(requestPath)
+    ? NodePath.resolve(requestPath)
+    : NodePath.resolve(normalizedCwd, requestPath);
+  const rel = relativeInsideRoot(normalizedCwd, exactTarget);
+  return {
+    normalizedCwd,
+    exactTarget,
+    relativePath: rel,
+    outsideWorktree: rel === null,
+  };
+}
+
+function projectIdForPolicy(policy: AcpRuntimePolicy): string {
+  return (
+    policy.coreRuntimeGrant?.projectId ??
+    (policy.cwd !== null && policy.cwd.trim().length > 0
+      ? NodePath.resolve(policy.cwd)
+      : "acp-session")
+  );
+}
+
+function permissionModeForPolicy(policy: AcpRuntimePolicy): "manual" | "auto" | "skip" {
+  const grant = policy.coreRuntimeGrant;
+  if (grant?.mediated === true && !grant.allowBypassPermissions) {
+    if (policy.runtimeMode === "approval-required" || grant.effectiveMode === "manual") {
+      return "manual";
+    }
+    return "auto";
+  }
+  switch (policy.runtimeMode) {
+    case "approval-required":
+      return "manual";
+    case "auto":
+    case "auto-accept-edits":
+      return "auto";
+    case "full-access":
+      return "skip";
+  }
+}
+
+function toInternalAcpError(prefix: string, cause: unknown): EffectAcpErrors.AcpRequestError {
+  const detail =
+    cause instanceof CoreBridgeError || cause instanceof FsGateError || cause instanceof Error
+      ? cause.message
+      : String(cause);
+  return EffectAcpErrors.AcpRequestError.internalError(`${prefix}: ${detail}`, undefined, {
+    cause,
+  });
+}
+
+function sanitizeEnv(env: NodeJS.ProcessEnv | undefined): Record<string, string> | undefined {
+  if (env === undefined) return undefined;
+  const entries = Object.entries(env).filter(
+    (entry): entry is [string, string] => typeof entry[1] === "string",
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+function sliceUtf8Lines(
+  bytes: Buffer,
+  requestPath: string,
+  line: number | null | undefined,
+  limit: number | null | undefined,
+): Effect.Effect<EffectAcpSchema.ReadTextFileResponse, EffectAcpErrors.AcpError> {
+  if (bytes.byteLength > ACP_FILE_MAX_BYTES) {
+    return Effect.fail(
+      EffectAcpErrors.AcpRequestError.invalidParams(
+        `File '${requestPath}' exceeds ${ACP_FILE_MAX_BYTES} bytes.`,
+      ),
+    );
+  }
+  return Effect.try({
+    try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    catch: () =>
+      EffectAcpErrors.AcpRequestError.invalidParams(
+        `File '${requestPath}' is not a UTF-8 text file.`,
+      ),
+  }).pipe(
+    Effect.flatMap((text) => {
+      if (text.includes("\0")) {
+        return Effect.fail(
+          EffectAcpErrors.AcpRequestError.invalidParams(
+            `File '${requestPath}' contains binary data.`,
+          ),
+        );
+      }
+      if (line == null && limit == null) {
+        return Effect.succeed({ content: text });
+      }
+      const lines = text.split("\n");
+      const start = Math.max(0, (line ?? 1) - 1);
+      const end = limit == null ? lines.length : Math.min(lines.length, start + limit);
+      return Effect.succeed({ content: lines.slice(start, end).join("\n") });
+    }),
+  );
+}
+
+export function makeAcpCorePepLayer(
+  bypass: AcpS3PepBypassFlags = {},
+): Layer.Layer<AcpCorePepService, never, CoreBridgeService | FsGate | ProcessHost> {
+  return Layer.effect(
+    AcpCorePepService,
+    Effect.gen(function* () {
+      const coreBridge = yield* CoreBridgeService;
+      const fsGate = yield* FsGate;
+      const processHost = yield* ProcessHost;
+      const mediationEnforced = yield* isCoreBridgeMediationEnforced(coreBridge);
+      const devUnmediatedFallback =
+        !mediationEnforced &&
+        bypass.skipCorePropose === undefined &&
+        bypass.skipFsGate === undefined &&
+        bypass.skipProcessHost === undefined;
+      const maybeEventStore = yield* Effect.serviceOption(OrchestrationEventStore);
+      const maybePlatform = yield* Effect.serviceOption(HostProcess.Platform);
+      const platform = Option.getOrElse(maybePlatform, HostProcess.Platform.defaultValue);
+
+      const mediateReadTextFile: AcpCorePepServiceShape["mediateReadTextFile"] = Effect.fn(
+        "AcpCorePepLive.mediateReadTextFile",
+      )(function* (input) {
+        if (devUnmediatedFallback) {
+          return yield* input.fallbackRead();
+        }
+        const target = resolveWorktreeTarget(input.runtimePolicy.cwd, input.request.path);
+        const projectId = projectIdForPolicy(input.runtimePolicy);
+        const permissionMode = permissionModeForPolicy(input.runtimePolicy);
+        const nonce = yield* randomUuidV4;
+        const inputDigest = yield* sha256Hex(
+          `${input.sessionId}:${target.exactTarget}:${String(input.request.line ?? "")}:${String(input.request.limit ?? "")}`,
+        );
+
+        let containedRoot: string | null = null;
+        let containedRelPath: string | null = null;
+        if (!pathsOverlap(target.exactTarget, coreBridge.dataRoot, platform)) {
+          if (
+            !target.outsideWorktree &&
+            target.normalizedCwd !== null &&
+            target.relativePath !== null &&
+            !pathsOverlap(target.normalizedCwd, coreBridge.dataRoot, platform)
+          ) {
+            containedRoot = target.normalizedCwd;
+            containedRelPath = target.relativePath;
+          } else {
+            for (const extraRoot of input.allowedExtraRoots ?? []) {
+              if (
+                extraRoot.trim().length === 0 ||
+                pathsOverlap(extraRoot, coreBridge.dataRoot, platform)
+              ) {
+                continue;
+              }
+              const rel = relativeInsideRoot(extraRoot, target.exactTarget);
+              if (rel !== null) {
+                containedRoot = NodePath.resolve(extraRoot);
+                containedRelPath = rel;
+                break;
+              }
+            }
+          }
+        }
+
+        let dispatchId: string | null = null;
+        if (bypass.skipCorePropose !== true) {
+          if (!(yield* coreBridge.isAvailable)) {
+            return yield* EffectAcpErrors.AcpRequestError.internalError(
+              "Trusted Core is unavailable for ACP fs/read_text_file",
+            );
+          }
+          const proposed = yield* coreBridge
+            .proposeEffect({
+              projectId,
+              logicalOperationId: `acp-s3-read:${input.sessionId}:${target.exactTarget}:${nonce}`,
+              effectClass: "acp.fs.read_text_file",
+              exactTarget: target.exactTarget,
+              inputDigest,
+              principalId: "acp-s3-pep",
+              missionId: input.sessionId,
+              permissionMode,
+              ...(target.outsideWorktree ? { scopes: ["out_of_worktree_read"] } : {}),
+            })
+            .pipe(
+              Effect.mapError((err) => toInternalAcpError("Core propose ACP read failed", err)),
+            );
+          if (proposed.decision !== "ALLOW" || proposed.grantId.length === 0) {
+            return yield* EffectAcpErrors.AcpRequestError.internalError(
+              `Trusted Core refused ACP fs/read_text_file (${proposed.decision}): ${proposed.policyReason ?? target.exactTarget}`,
+            );
+          }
+          const dispatched = yield* coreBridge
+            .dispatchEffect({
+              projectId,
+              grantId: proposed.grantId,
+              executionIdentity: `acp-s3-read:${input.sessionId}:${nonce}`,
+            })
+            .pipe(
+              Effect.mapError((err) => toInternalAcpError("Core dispatch ACP read failed", err)),
+            );
+          dispatchId = dispatched.dispatchId;
+        }
+
+        const reportOutcome = (outcome: "APPLIED" | "NOT_APPLIED" | "UNKNOWN", digest?: string) =>
+          dispatchId === null
+            ? Effect.void
+            : coreBridge
+                .reportEffect({
+                  projectId,
+                  dispatchId,
+                  outcome,
+                  ...(digest === undefined ? {} : { postconditionDigest: digest }),
+                })
+                .pipe(Effect.ignore);
+
+        if (bypass.skipFsGate === true) {
+          const fallbackExit = yield* Effect.result(input.fallbackRead());
+          if (fallbackExit._tag === "Failure") {
+            yield* reportOutcome("NOT_APPLIED");
+            return yield* fallbackExit.failure;
+          }
+          yield* reportOutcome("APPLIED", inputDigest);
+          return fallbackExit.success;
+        }
+
+        if (containedRoot === null || containedRelPath === null) {
+          yield* reportOutcome("NOT_APPLIED");
+          return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+            `Path '${input.request.path}' is outside allowed ACP read roots and cannot cross FsGate.`,
+          );
+        }
+
+        const readExit = yield* Effect.result(
+          fsGate.readBytes(containedRoot, containedRelPath, { rejectHardlinks: true }),
+        );
+        if (readExit._tag === "Failure") {
+          yield* reportOutcome("NOT_APPLIED");
+          return yield* toInternalAcpError(
+            `FsGate refused ACP read '${input.request.path}' [${readExit.failure.code}]`,
+            readExit.failure,
+          );
+        }
+        const response = yield* sliceUtf8Lines(
+          readExit.success.bytes,
+          input.request.path,
+          input.request.line,
+          input.request.limit,
+        ).pipe(Effect.tapError(() => reportOutcome("NOT_APPLIED")));
+        yield* reportOutcome("APPLIED", inputDigest);
+        return response;
+      });
+
+      const mediateWriteTextFile: AcpCorePepServiceShape["mediateWriteTextFile"] = Effect.fn(
+        "AcpCorePepLive.mediateWriteTextFile",
+      )(function* (input) {
+        if (devUnmediatedFallback) {
+          if (input.fallbackWrite === undefined) {
+            return yield* EffectAcpErrors.AcpRequestError.internalError(
+              "ACP write fallback is unavailable.",
+            );
+          }
+          return yield* input.fallbackWrite();
+        }
+        const contents = input.request.content;
+        if (typeof contents !== "string") {
+          return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+            `Write to '${input.request.path}' requires UTF-8 text content.`,
+          );
+        }
+        if (Buffer.byteLength(contents, "utf8") > ACP_FILE_MAX_BYTES) {
+          return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+            `Write to '${input.request.path}' exceeds ${ACP_FILE_MAX_BYTES} bytes.`,
+          );
+        }
+
+        const target = resolveWorktreeTarget(input.runtimePolicy.cwd, input.request.path);
+        const projectId = projectIdForPolicy(input.runtimePolicy);
+        const permissionMode = permissionModeForPolicy(input.runtimePolicy);
+        const nonce = yield* randomUuidV4;
+        const inputDigest = yield* sha256Hex(contents);
+
+        let dispatchId: string | null = null;
+        let grantId: string | undefined;
+        let logicalOperationId: string | undefined;
+        if (bypass.skipCorePropose !== true) {
+          if (!(yield* coreBridge.isAvailable)) {
+            return yield* EffectAcpErrors.AcpRequestError.internalError(
+              "Trusted Core is unavailable for ACP fs/write_text_file",
+            );
+          }
+          logicalOperationId = `acp-s3-write:${input.sessionId}:${target.exactTarget}:${nonce}`;
+          const proposed = yield* coreBridge
+            .proposeEffect({
+              projectId,
+              logicalOperationId,
+              effectClass: "acp.fs.write",
+              exactTarget: target.exactTarget,
+              inputDigest,
+              principalId: "acp-s3-pep",
+              missionId: input.sessionId,
+              permissionMode,
+              ...(target.outsideWorktree ? { scopes: ["out_of_worktree_write"] } : {}),
+            })
+            .pipe(
+              Effect.mapError((err) => toInternalAcpError("Core propose ACP write failed", err)),
+            );
+          if (proposed.decision !== "ALLOW" || proposed.grantId.length === 0) {
+            return yield* EffectAcpErrors.AcpRequestError.internalError(
+              `Trusted Core refused ACP fs/write_text_file (${proposed.decision}): ${proposed.policyReason ?? target.exactTarget}`,
+            );
+          }
+          grantId = proposed.grantId;
+          const dispatched = yield* coreBridge
+            .dispatchEffect({
+              projectId,
+              grantId: proposed.grantId,
+              executionIdentity: `acp-s3-write:${input.sessionId}:${nonce}`,
+            })
+            .pipe(
+              Effect.mapError((err) => toInternalAcpError("Core dispatch ACP write failed", err)),
+            );
+          dispatchId = dispatched.dispatchId;
+        }
+
+        const reportOutcome = (outcome: "APPLIED" | "NOT_APPLIED" | "UNKNOWN", digest?: string) =>
+          dispatchId === null
+            ? Effect.void
+            : coreBridge
+                .reportEffect({
+                  projectId,
+                  dispatchId,
+                  outcome,
+                  ...(digest === undefined ? {} : { postconditionDigest: digest }),
+                })
+                .pipe(Effect.ignore);
+
+        const completeAppliedWrite = Effect.gen(function* () {
+          if (dispatchId === null) return;
+          const reported = yield* coreBridge
+            .reportEffect({
+              projectId,
+              dispatchId,
+              outcome: "APPLIED",
+              postconditionDigest: inputDigest,
+            })
+            .pipe(
+              Effect.mapError((err) => toInternalAcpError("Core report ACP write failed", err)),
+            );
+          if (Option.isSome(maybeEventStore)) {
+            yield* maybeEventStore.value
+              .appendRunReceiptLink({
+                projectId,
+                streamId: input.sessionId,
+                dispatchId,
+                ...(grantId === undefined ? {} : { grantId }),
+                ...(logicalOperationId === undefined ? {} : { logicalOperationId }),
+                effectClass: "acp.fs.write",
+                outcome: "APPLIED",
+                ledgerSeq: reported.ledgerSeq,
+                ledgerHash: reported.ledgerHash,
+                status: "LINKED",
+              })
+              .pipe(Effect.ignore);
+          }
+        });
+
+        if (bypass.skipFsGate === true) {
+          if (input.fallbackWrite === undefined) {
+            yield* reportOutcome("NOT_APPLIED");
+            return yield* EffectAcpErrors.AcpRequestError.internalError(
+              "ACP write fallback missing under skipFsGate bypass.",
+            );
+          }
+          const fallbackExit = yield* Effect.result(input.fallbackWrite());
+          if (fallbackExit._tag === "Failure") {
+            yield* reportOutcome("UNKNOWN");
+            return yield* fallbackExit.failure;
+          }
+          yield* completeAppliedWrite;
+          return fallbackExit.success;
+        }
+
+        if (
+          target.outsideWorktree ||
+          target.normalizedCwd === null ||
+          target.relativePath === null
+        ) {
+          yield* reportOutcome("NOT_APPLIED");
+          return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+            `Path '${input.request.path}' is outside the session worktree and cannot cross FsGate.`,
+          );
+        }
+
+        const writeExit = yield* Effect.result(
+          fsGate.writeAtomic(
+            target.normalizedCwd,
+            target.relativePath,
+            Buffer.from(contents, "utf8"),
+          ),
+        );
+        if (writeExit._tag === "Failure") {
+          const outcome = PRE_MUTATION_FS_GATE_CODES.has(writeExit.failure.code)
+            ? "NOT_APPLIED"
+            : "UNKNOWN";
+          yield* reportOutcome(outcome);
+          return yield* toInternalAcpError(
+            `FsGate rejected ACP write '${input.request.path}' [${writeExit.failure.code}]`,
+            writeExit.failure,
+          );
+        }
+
+        yield* completeAppliedWrite;
+        return {};
+      });
+
+      const mediateTerminalCreate: AcpCorePepServiceShape["mediateTerminalCreate"] = Effect.fn(
+        "AcpCorePepLive.mediateTerminalCreate",
+      )(function* (input) {
+        const projectId = projectIdForPolicy(input.runtimePolicy);
+        const nonce = yield* randomUuidV4;
+        if (devUnmediatedFallback) {
+          return { projectId, dispatchId: `bypass-term-dev-${nonce}` };
+        }
+        const commandLine = [input.request.command, ...(input.request.args ?? [])].join(" ");
+        if (bypass.skipProcessHost !== true) {
+          const escapeReason = yield* processHost
+            .classifyEscapeRisk(input.request.command, input.request.args ?? [])
+            .pipe(
+              Effect.mapError((err) => toInternalAcpError("ProcessHost escape scan failed", err)),
+            );
+          if (escapeReason !== null) {
+            return yield* EffectAcpErrors.AcpRequestError.internalError(
+              `ProcessHost PH-05 rejected OS escape channel (${escapeReason}) for '${input.request.command}'.`,
+            );
+          }
+        }
+
+        if (bypass.skipCorePropose === true) {
+          return { projectId, dispatchId: `bypass-term-${nonce}` };
+        }
+        if (!(yield* coreBridge.isAvailable)) {
+          return yield* EffectAcpErrors.AcpRequestError.internalError(
+            "Trusted Core is unavailable for ACP terminal/create",
+          );
+        }
+
+        const permissionMode = permissionModeForPolicy(input.runtimePolicy);
+        const targetCwd = input.request.cwd ?? input.runtimePolicy.cwd;
+        const exactTarget =
+          targetCwd !== null && targetCwd.trim().length > 0
+            ? `${NodePath.resolve(targetCwd)} :: ${commandLine}`
+            : commandLine;
+        const inputDigest = yield* sha256Hex(
+          `${input.sessionId}:${input.turnKey ?? ""}:${commandLine}:${targetCwd ?? ""}`,
+        );
+        const proposed = yield* coreBridge
+          .proposeEffect({
+            projectId,
+            logicalOperationId: `acp-s3-term:${input.sessionId}:${nonce}`,
+            effectClass: "process.spawn",
+            exactTarget,
+            inputDigest,
+            principalId: "acp-s3-pep",
+            missionId: input.sessionId,
+            permissionMode,
+            ...(input.clientGrantsAllowExecute ? { explicitDecision: "ALLOW" as const } : {}),
+          })
+          .pipe(
+            Effect.mapError((err) => toInternalAcpError("Core propose ACP terminal failed", err)),
+          );
+        if (proposed.decision !== "ALLOW" || proposed.grantId.length === 0) {
+          return yield* EffectAcpErrors.AcpRequestError.internalError(
+            `Trusted Core refused ACP terminal/create (${proposed.decision}): ${commandLine}`,
+          );
+        }
+        const dispatched = yield* coreBridge
+          .dispatchEffect({
+            projectId,
+            grantId: proposed.grantId,
+            executionIdentity: `acp-s3-term:${input.sessionId}:${nonce}`,
+          })
+          .pipe(
+            Effect.mapError((err) => toInternalAcpError("Core dispatch ACP terminal failed", err)),
+          );
+        return { projectId, dispatchId: dispatched.dispatchId };
+      });
+
+      const spawnContainedTerminal: NonNullable<AcpCorePepServiceShape["spawnContainedTerminal"]> =
+        Effect.fn("AcpCorePepLive.spawnContainedTerminal")(function* (input) {
+          const useShell = input.shellCommands === true && (input.request.args?.length ?? 0) === 0;
+          const program = useShell
+            ? platform === "win32"
+              ? "cmd.exe"
+              : "sh"
+            : input.request.command;
+          const args = useShell
+            ? platform === "win32"
+              ? ["/d", "/s", "/c", input.request.command]
+              : ["-c", input.request.command]
+            : [...(input.request.args ?? [])];
+          const cleanEnv = sanitizeEnv(input.environment);
+
+          const handle = yield* processHost
+            .spawnContained({
+              program,
+              args,
+              cwd: input.cwd,
+              ...(cleanEnv === undefined ? {} : { env: cleanEnv }),
+              streamEvents: true,
+              onStdout: (chunk) => input.onStdout(chunk),
+              onStderr: (chunk) => input.onStderr(chunk),
+            })
+            .pipe(
+              Effect.mapError((err) =>
+                toInternalAcpError(
+                  `ProcessHost failed to start ACP terminal '${input.request.command}'`,
+                  err,
+                ),
+              ),
+            );
+
+          yield* handle.writeStdin("", true).pipe(Effect.ignore);
+
+          const waitExit = Effect.gen(function* () {
+            while (true) {
+              const waited = yield* handle
+                .wait(10_000)
+                .pipe(
+                  Effect.mapError((err) =>
+                    toInternalAcpError("ProcessHost terminal wait failed", err),
+                  ),
+                );
+              if (waited.exited) {
+                yield* handle.close.pipe(Effect.ignore);
+                return { exitCode: waited.exitCode, signal: null };
+              }
+            }
+          }).pipe(Effect.orElseSucceed(() => ({ exitCode: null, signal: null })));
+
+          return {
+            waitExit,
+            kill: handle.terminate.pipe(Effect.ignore),
+            dispose: handle.terminate.pipe(Effect.andThen(handle.close), Effect.ignore),
+          };
+        });
+
+      const reportTerminalOutcome: AcpCorePepServiceShape["reportTerminalOutcome"] = (input) => {
+        if (input.dispatchId.startsWith("bypass-term-")) {
+          return Effect.void;
+        }
+        // Core classifies `process.spawn` as `opaque_never`; all terminal reports must stay UNKNOWN.
+        return coreBridge
+          .reportEffect({
+            projectId: input.projectId,
+            dispatchId: input.dispatchId,
+            outcome: "UNKNOWN",
+          })
+          .pipe(Effect.ignore);
+      };
+
+      return {
+        mediateReadTextFile,
+        mediateWriteTextFile,
+        mediateTerminalCreate,
+        ...(mediationEnforced && bypass.skipProcessHost !== true ? { spawnContainedTerminal } : {}),
+        reportTerminalOutcome,
+      } satisfies AcpCorePepServiceShape;
+    }),
+  );
+}
+
+export const AcpCorePepLive = {
+  layer: makeAcpCorePepLayer(),
+} as const;

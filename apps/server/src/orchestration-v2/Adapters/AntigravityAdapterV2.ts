@@ -250,6 +250,7 @@ export function makeAntigravityAcpAdapterFlavor(
     sessionModeForPolicy: (policy) => antigravityPermissionMode(policy.runtimeMode),
     runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,
     clientFileSystem: {
+      allowedReadRoots: () => [options.host.paths.attachmentsDir],
       readTextFile: (request, cwd) =>
         readAntigravityClientTextFile({
           fileSystem: options.fileSystem,

@@ -12,6 +12,8 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeBuffer from "node:buffer";
 
+import type { AcpCorePepServiceShape } from "./clientPolicy.ts";
+
 const MAX_LIVE_TERMINALS = 16;
 const MAX_UNRELEASED_TERMINALS = 64;
 const MAX_RETAINED_TERMINALS = 32;
@@ -129,6 +131,7 @@ export interface AcpClientTerminalsOptions {
     | ((sessionId: string) => NodeJS.ProcessEnv | undefined)
     | undefined;
   readonly forceKillAfter?: Duration.Input | undefined;
+  readonly corePep?: AcpCorePepServiceShape | undefined;
 }
 
 function acpTerminalCommand(input: {
@@ -224,6 +227,69 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
               ? undefined
               : { ...options.environment, ...sessionEnvironment, ...requestEnvironment };
           const terminalScope = yield* Scope.make();
+          const buffer: OutputBufferState = {
+            chunks: [],
+            bytes: 0,
+            truncated: false,
+            limit: Math.min(
+              request.outputByteLimit ?? DEFAULT_OUTPUT_BYTE_LIMIT,
+              MAX_OUTPUT_BYTE_LIMIT,
+            ),
+          };
+          const exitDeferred = yield* Deferred.make<EffectAcpSchema.WaitForTerminalExitResponse>();
+          const terminalId = `t3-term-${nextTerminalNumber}`;
+          nextTerminalNumber += 1;
+
+          const spawnContained = options.corePep?.spawnContainedTerminal;
+          if (spawnContained !== undefined) {
+            const spawned = yield* restore(
+              spawnContained({
+                request,
+                cwd: request.cwd ?? options.defaultCwd,
+                ...(environment === undefined ? {} : { environment }),
+                ...(options.shellCommands === undefined
+                  ? {}
+                  : { shellCommands: options.shellCommands }),
+                onStdout: (chunk) => {
+                  appendOutput(buffer, chunk);
+                  enforceTotalOutputLimit();
+                },
+                onStderr: (chunk) => {
+                  appendOutput(buffer, chunk);
+                  enforceTotalOutputLimit();
+                },
+              }),
+            ).pipe(
+              Effect.onExit((spawnExit) =>
+                Exit.isFailure(spawnExit) ? Scope.close(terminalScope, Exit.void) : Effect.void,
+              ),
+            );
+            yield* Scope.addFinalizer(terminalScope, spawned.dispose);
+            const record: ManagedAcpTerminal = {
+              terminalId,
+              sessionId: request.sessionId,
+              commandLine: [request.command, ...(request.args ?? [])].join(" "),
+              buffer,
+              exit: exitDeferred,
+              kill: spawned.kill.pipe(Effect.ignore),
+              dispose: Scope.close(terminalScope, Exit.void).pipe(Effect.ignore),
+              exitStatus: undefined,
+              released: false,
+            };
+            terminals.set(terminalId, record);
+            yield* Effect.forkDetach(
+              spawned.waitExit.pipe(
+                Effect.tap((status) =>
+                  Effect.sync(() => {
+                    record.exitStatus = status;
+                  }).pipe(Effect.andThen(Deferred.succeed(record.exit, status))),
+                ),
+                Effect.ignore,
+              ),
+            );
+            return { terminalId };
+          }
+
           const child = yield* restore(
             spawner
               .spawn(
@@ -245,27 +311,17 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
                 ),
               ),
           ).pipe(
-            Effect.onExit((exit) =>
-              Exit.isFailure(exit) ? Scope.close(terminalScope, Exit.void) : Effect.void,
+            Effect.onExit((spawnExit) =>
+              Exit.isFailure(spawnExit) ? Scope.close(terminalScope, Exit.void) : Effect.void,
             ),
           );
 
-          const terminalId = `t3-term-${nextTerminalNumber}`;
-          nextTerminalNumber += 1;
           const record: ManagedAcpTerminal = {
             terminalId,
             sessionId: request.sessionId,
             commandLine: [request.command, ...(request.args ?? [])].join(" "),
-            buffer: {
-              chunks: [],
-              bytes: 0,
-              truncated: false,
-              limit: Math.min(
-                request.outputByteLimit ?? DEFAULT_OUTPUT_BYTE_LIMIT,
-                MAX_OUTPUT_BYTE_LIMIT,
-              ),
-            },
-            exit: yield* Deferred.make<EffectAcpSchema.WaitForTerminalExitResponse>(),
+            buffer,
+            exit: exitDeferred,
             // The spawner only applies the command's forceKillAfter on scope close;
             // an explicit kill must pass it or a SIGTERM-ignoring command never exits.
             kill: child.kill({ forceKillAfter }).pipe(Effect.ignore),

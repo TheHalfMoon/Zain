@@ -138,6 +138,7 @@ import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts"
 import { CoreBridgeService } from "./coreBridge/CoreBridgeService.ts";
 import { FsGate } from "./fsGate/FsGate.ts";
 import { ProcessHost } from "./process/ProcessHost.ts";
+import { AcpCorePepLive } from "./provider/acp/AcpCorePepLive.ts";
 import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
 import * as RelayDeliveryProof from "./scheduledTasks/RelayDeliveryProof.ts";
 import * as HeldHooksWaker from "./relay/HeldHooksWaker.ts";
@@ -677,6 +678,20 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
 );
 
+const layerFsGate = FsGate.layer.pipe(Layer.provide(ProcessHost.layer));
+
+const layerAcpCorePep = AcpCorePepLive.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      CoreBridgeService.layer,
+      ProcessHost.layer,
+      layerFsGate,
+      RuntimeLayer.layerEventInfrastructure,
+    ),
+  ),
+  Layer.provide(layerPersistence),
+);
+
 const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerPtyAdapter),
   Layer.provideMerge(AcpRegistrySupport.layerFromHost.pipe(Layer.provide(ProviderHostLive.layer))),
@@ -708,7 +723,8 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(CodexManagedTokenBroker.layer),
   Layer.provideMerge(CoreBridgeService.layer),
   Layer.provideMerge(ProcessHost.layer),
-  Layer.provideMerge(FsGate.layer.pipe(Layer.provide(ProcessHost.layer))),
+  Layer.provideMerge(layerFsGate),
+  Layer.provideMerge(layerAcpCorePep),
   Layer.provideMerge(layerServerEnvironment),
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(ServerSecretStore.layer),

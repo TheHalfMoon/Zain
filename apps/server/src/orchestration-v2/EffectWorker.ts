@@ -27,7 +27,52 @@ import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  CoreBridgeService,
+  isCoreBridgeMediationEnforced,
+} from "../coreBridge/CoreBridgeService.ts";
+import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
+
+const S4_OUTBOX_PROJECT_ID = "zain-orchestration-outbox";
+const encodeOutboxRequestJson = Schema.encodeSync(
+  Schema.fromJsonString(EffectOutbox.OrchestrationEffectRequestV2),
+);
+
+const sha256Hex = (raw: string): Effect.Effect<string> =>
+  Effect.promise(async () => {
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
+      "",
+    );
+  });
+
+function coreEffectClassForOutboxType(
+  effectType: EffectOutbox.OrchestrationEffectRequestV2["type"],
+): string {
+  switch (effectType) {
+    case "provider-runtime.continue":
+      return "continuation.fire";
+    case "provider-thread.rollback":
+      return "git.ref.update";
+    case "checkpoint.capture":
+      return "git.commit";
+    case "provider-turn.start":
+    case "provider-turn.interrupt":
+    case "provider-turn.steer":
+    case "provider-turn.restart":
+    case "runtime-request.respond":
+      return "api.keyed";
+    case "provider-session.detach":
+    case "scheduled-tasks.cleanup":
+    case "terminal.cleanup":
+    case "preview.cleanup":
+    case "attachment.cleanup":
+    case "thread-title.generate":
+    case "delegated-tasks.stop":
+      return `read.outbox.${effectType}`;
+  }
+}
 
 export class OrchestrationEffectExecutionError extends Schema.TaggedError<OrchestrationEffectExecutionError>()(
   "OrchestrationEffectExecutionError",
@@ -643,6 +688,8 @@ export const layerWithOptions = (
   Layer.effect(
     OrchestrationEffectWorkerV2,
     Effect.gen(function* () {
+      const maybeCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+      const maybeEventStore = yield* Effect.serviceOption(OrchestrationEventStore);
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const executor = yield* OrchestrationEffectExecutorV2;
       const workerId = options.workerId ?? `orchestration-v2:${process.pid}`;
@@ -694,38 +741,42 @@ export const layerWithOptions = (
         cause: Cause.Cause<unknown>,
       ) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.void;
-        return outbox
-          .fail({
-            effectId: effect.id,
-            workerId,
-            error: `Worker failed to settle a process-bound effect after execution started: ${Cause.pretty(cause)}`,
-          })
-          .pipe(
-            Effect.flatMap((failed) =>
-              failed
-                ? Effect.logError("Terminalized process-bound effect after settlement failure", {
-                    effectId: effect.id,
-                    effectType: effect.request.type,
-                  })
-                : Effect.logWarning(
-                    "Could not terminalize process-bound effect after worker lost its lease",
-                    {
-                      effectId: effect.id,
-                      effectType: effect.request.type,
-                    },
-                  ),
-            ),
-            Effect.catchCause((failCause) =>
-              Effect.logError(
-                "Failed to terminalize process-bound effect after settlement failure",
-                {
+        const message = `Worker failed to settle a process-bound effect after execution started: ${Cause.pretty(cause)}`;
+        const settleEffect =
+          Option.isSome(maybeCoreBridge) && outbox.markUnknownOutcome !== undefined
+            ? outbox.markUnknownOutcome({
+                effectId: effect.id,
+                workerId,
+                error: message,
+              })
+            : outbox.fail({
+                effectId: effect.id,
+                workerId,
+                error: message,
+              });
+        return settleEffect.pipe(
+          Effect.flatMap((settled) =>
+            settled
+              ? Effect.logError("Terminalized process-bound effect after settlement failure", {
                   effectId: effect.id,
                   effectType: effect.request.type,
-                  error: Cause.pretty(failCause),
-                },
-              ),
-            ),
-          );
+                })
+              : Effect.logWarning(
+                  "Could not terminalize process-bound effect after worker lost its lease",
+                  {
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                  },
+                ),
+          ),
+          Effect.catchCause((failCause) =>
+            Effect.logError("Failed to terminalize process-bound effect after settlement failure", {
+              effectId: effect.id,
+              effectType: effect.request.type,
+              error: Cause.pretty(failCause),
+            }),
+          ),
+        );
       };
       const recoverPostSuccessSettlement = (
         effect: EffectOutbox.OrchestrationEffectV2,
@@ -782,6 +833,111 @@ export const layerWithOptions = (
           }).pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
           if (cancelledBeforeExecution) return true;
 
+          let coreDispatch: {
+            readonly projectId: string;
+            readonly grantId: string;
+            readonly dispatchId: string;
+            readonly logicalOperationId: string;
+            readonly effectClass: string;
+            readonly inputDigest: string;
+          } | null = null;
+
+          if (
+            Option.isSome(maybeCoreBridge) &&
+            (yield* isCoreBridgeMediationEnforced(maybeCoreBridge.value))
+          ) {
+            const coreBridge = maybeCoreBridge.value;
+            const projectId = S4_OUTBOX_PROJECT_ID;
+            const logicalOperationId = `s4-effect:${EffectOutbox.encodeCoreOutboxToken(effect.id)}:attempt-${effect.attemptCount}`;
+            const effectClass = coreEffectClassForOutboxType(effect.request.type);
+            const exactTarget = `thread:${EffectOutbox.encodeCoreOutboxToken(effect.threadId)}:${EffectOutbox.encodeCoreOutboxToken(effect.id)}`;
+            const inputDigest = yield* sha256Hex(encodeOutboxRequestJson(effect.request));
+            const mediationExit = yield* Effect.exit(
+              Effect.gen(function* () {
+                if (!(yield* coreBridge.isAvailable)) {
+                  return yield* new OrchestrationEffectWorkerError({
+                    operation: "core-mediate",
+                    effectId: effect.id,
+                    cause: "Trusted Core is unavailable for S4 outbox effect execution.",
+                  });
+                }
+                const proposed = yield* coreBridge.proposeEffect({
+                  projectId,
+                  logicalOperationId,
+                  effectClass,
+                  exactTarget,
+                  inputDigest,
+                  principalId: workerId,
+                  missionId: effect.threadId,
+                  explicitDecision: "ALLOW",
+                });
+                if (proposed.decision !== "ALLOW" || proposed.grantId.length === 0) {
+                  return yield* new OrchestrationEffectWorkerError({
+                    operation: "core-mediate",
+                    effectId: effect.id,
+                    cause: `Trusted Core denied S4 effect (${proposed.decision}): ${proposed.policyReason ?? effectClass}`,
+                  });
+                }
+                const dispatched = yield* coreBridge.dispatchEffect({
+                  projectId,
+                  grantId: proposed.grantId,
+                  executionIdentity: `${workerId}:${effect.id}:attempt-${effect.attemptCount}`,
+                });
+                return {
+                  projectId,
+                  grantId: proposed.grantId,
+                  dispatchId: dispatched.dispatchId,
+                  logicalOperationId,
+                  effectClass,
+                  inputDigest,
+                };
+              }),
+            );
+            if (Exit.isFailure(mediationExit)) {
+              yield* outbox.clearCancellation(effect.id);
+              const error = Cause.pretty(mediationExit.cause);
+              const updated =
+                effect.attemptCount >= maxAttempts
+                  ? yield* outbox
+                      .fail({ effectId: effect.id, workerId, error })
+                      .pipe(Effect.onError((cause) => requeueClaim(effect, cause)))
+                  : yield* outbox
+                      .retry({
+                        effectId: effect.id,
+                        workerId,
+                        error,
+                        delayMs: Math.min(30_000, 100 * 2 ** Math.max(0, effect.attemptCount - 1)),
+                      })
+                      .pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
+              if (!updated && !(yield* wasCancelled(effect.id))) {
+                return yield* new OrchestrationEffectWorkerError({
+                  operation: "core-mediate",
+                  effectId: effect.id,
+                  cause: "Failed to reschedule outbox effect after Core mediation failure.",
+                });
+              }
+              return true;
+            }
+            coreDispatch = mediationExit.value;
+          }
+
+          const reportCoreOutcome = (
+            outcome: "APPLIED" | "NOT_APPLIED" | "UNKNOWN",
+            digest?: string,
+          ) => {
+            if (Option.isNone(maybeCoreBridge) || coreDispatch === null) {
+              return Effect.void;
+            }
+            return maybeCoreBridge.value
+              .reportEffect({
+                projectId: coreDispatch.projectId,
+                dispatchId: coreDispatch.dispatchId,
+                outcome,
+                ...(digest === undefined ? {} : { postconditionDigest: digest }),
+              })
+              .pipe(Effect.ignore);
+          };
+
           const execution = executor
             .execute(effect, { willRetry: effect.attemptCount < maxAttempts })
             .pipe(boundExecution(effect), Effect.as("executed" as const));
@@ -789,12 +945,15 @@ export const layerWithOptions = (
             Effect.ensuring(outbox.clearCancellation(effect.id)),
           );
           if (Exit.isSuccess(exit) && exit.value === "cancelled") {
+            yield* reportCoreOutcome("UNKNOWN");
             return true;
           }
           if (Exit.isSuccess(exit)) {
-            return yield* Effect.gen(function* () {
+            const settled = yield* Effect.gen(function* () {
+              // I4: confirm lease ownership in SQLite before reporting APPLIED to Core.
               const completed = yield* outbox.succeed({ effectId: effect.id, workerId });
               if (!completed) {
+                yield* reportCoreOutcome("UNKNOWN");
                 if (yield* wasCancelled(effect.id)) return true;
                 return yield* new OrchestrationEffectWorkerError({
                   operation: "complete",
@@ -802,10 +961,50 @@ export const layerWithOptions = (
                   cause: "The worker no longer owns the effect lease.",
                 });
               }
-              return true;
+              return false;
             }).pipe(Effect.onError((cause) => recoverPostSuccessSettlement(effect, cause)));
+            if (settled) return true;
+            if (Option.isSome(maybeCoreBridge) && coreDispatch !== null) {
+              const reported = yield* maybeCoreBridge.value
+                .reportEffect({
+                  projectId: coreDispatch.projectId,
+                  dispatchId: coreDispatch.dispatchId,
+                  outcome: "APPLIED",
+                  postconditionDigest: coreDispatch.inputDigest,
+                })
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new OrchestrationEffectWorkerError({
+                        operation: "core-report",
+                        effectId: effect.id,
+                        cause,
+                      }),
+                  ),
+                );
+              if (Option.isSome(maybeEventStore)) {
+                yield* maybeEventStore.value
+                  .appendRunReceiptLink({
+                    projectId: coreDispatch.projectId,
+                    streamId: effect.threadId,
+                    dispatchId: coreDispatch.dispatchId,
+                    grantId: coreDispatch.grantId,
+                    logicalOperationId: coreDispatch.logicalOperationId,
+                    effectId: effect.id,
+                    effectClass: coreDispatch.effectClass,
+                    outcome: "APPLIED",
+                    ledgerSeq: reported.ledgerSeq,
+                    ledgerHash: reported.ledgerHash,
+                    status: "LINKED",
+                    commandId: effect.commandId,
+                  })
+                  .pipe(Effect.ignore);
+              }
+            }
+            return true;
           }
 
+          yield* reportCoreOutcome("UNKNOWN");
           const error = Cause.pretty(exit.cause);
           const nonRetryable = isNonRetryableProviderTurnControlFailure(effect.request.type, error);
           yield* Effect.logWarning("Orchestration effect execution failed", {

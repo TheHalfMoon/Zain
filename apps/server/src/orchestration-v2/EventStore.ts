@@ -70,6 +70,21 @@ export interface EventStoreV2Shape {
   }) => Effect.Effect<number, EventStoreV2Error>;
   readonly latestApplicationSequence: Effect.Effect<number, EventStoreV2Error>;
   readonly publishCommitted: (events: ReadonlyArray<ApplicationStoredEvent>) => Effect.Effect<void>;
+  readonly appendRunReceiptLink?:
+    | ((
+        input: OrchestrationEventStore.ZainRunReceiptLinkInput,
+      ) => Effect.Effect<OrchestrationEventStore.ZainRunReceiptStoredLink, EventStoreV2Error>)
+    | undefined;
+  readonly listRunReceiptLinks?:
+    | ((input?: {
+        readonly streamId?: string | undefined;
+        readonly dispatchId?: string | undefined;
+        readonly status?: OrchestrationEventStore.ZainRunReceiptLinkStatus | undefined;
+      }) => Effect.Effect<
+        ReadonlyArray<OrchestrationEventStore.ZainRunReceiptStoredLink>,
+        EventStoreV2Error
+      >)
+    | undefined;
 }
 
 export class EventStoreV2 extends Context.Service<EventStoreV2, EventStoreV2Shape>()(
@@ -145,6 +160,18 @@ const layerBase: Layer.Layer<EventStoreV2, never, OrchestrationEventStore.Orches
           Effect.mapError((cause) => new EventStoreReadEventsError({ cause })),
         ),
         publishCommitted: applicationEvents.publishCommitted,
+        appendRunReceiptLink: Effect.fn("EventStoreV2.appendRunReceiptLink")(function (input) {
+          return applicationEvents
+            .appendRunReceiptLink(input)
+            .pipe(
+              Effect.mapError((cause) => new EventStoreAppendEventsError({ eventCount: 1, cause })),
+            );
+        }),
+        listRunReceiptLinks: Effect.fn("EventStoreV2.listRunReceiptLinks")(function (input) {
+          return applicationEvents
+            .listRunReceiptLinks(input)
+            .pipe(Effect.mapError((cause) => new EventStoreReadEventsError({ cause })));
+        }),
       });
     }),
   );

@@ -8,6 +8,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { recordAcpFsWriteThroughCore } from "../../coreBridge/recordAcpFsWriteThroughCore.ts";
 import { CoreBridgeError } from "../../coreBridge/CoreBridge.ts";
+import { FsGate } from "../../fsGate/FsGate.ts";
 
 const CLIENT_FILE_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -140,6 +141,29 @@ export const writeAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.
 
     const random = yield* SecureRandom.SecureRandom;
     const operationNonce = yield* random.uuidV4();
+    const maybeFsGate = yield* Effect.serviceOption(FsGate);
+    const fsGateTarget = yield* Effect.gen(function* () {
+      if (Option.isNone(maybeFsGate)) {
+        return null;
+      }
+      for (const root of input.allowedRoots) {
+        const canonRoot = yield* input.fileSystem
+          .realPath(root)
+          .pipe(Effect.orElseSucceed(() => root));
+        if (isInsideRoot(input.path, canonRoot, filePath)) {
+          const relPath = input.path.relative(canonRoot, filePath);
+          if (
+            relPath !== "" &&
+            relPath !== "." &&
+            !relPath.startsWith("..") &&
+            !input.path.isAbsolute(relPath)
+          ) {
+            return { fsGate: maybeFsGate.value, root: canonRoot, relPath };
+          }
+        }
+      }
+      return null;
+    });
 
     yield* recordAcpFsWriteThroughCore({
       logicalOperationId: `acp-fs-write:${filePath}:${operationNonce}`,
@@ -147,15 +171,24 @@ export const writeAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.
       contents,
       principal: "antigravity-acp",
       performWrite: () =>
-        input.fileSystem
-          .writeFileString(filePath, contents)
-          .pipe(
-            Effect.mapError(() =>
-              EffectAcpErrors.AcpRequestError.internalError(
-                `Could not write '${input.request.path}'.`,
+        fsGateTarget !== null
+          ? fsGateTarget.fsGate.writeAtomic(fsGateTarget.root, fsGateTarget.relPath, contents).pipe(
+              Effect.asVoid,
+              Effect.mapError((error) =>
+                EffectAcpErrors.AcpRequestError.internalError(
+                  `Could not write '${input.request.path}' via FsGate: ${error.message}`,
+                ),
               ),
-            ),
-          ),
+            )
+          : input.fileSystem
+              .writeFileString(filePath, contents)
+              .pipe(
+                Effect.mapError(() =>
+                  EffectAcpErrors.AcpRequestError.internalError(
+                    `Could not write '${input.request.path}'.`,
+                  ),
+                ),
+              ),
     }).pipe(
       Effect.mapError((error) =>
         error instanceof CoreBridgeError

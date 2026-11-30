@@ -15,7 +15,9 @@ import {
   type OrchestrationV2DomainEvent,
 } from "@thehalfmoon/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as NodeSqliteClient from "@thehalfmoon/shared/nodeSqliteClient";
+import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import * as Effect from "effect/Effect";
@@ -36,6 +38,50 @@ import {
 /** Projection metadata rows: events at or below the pruned-through sequence may be gone. */
 export const EVENT_LOG_PRUNED_THROUGH = "event-log-pruned-through";
 export const EVENT_LOG_PRUNE_MARK = "event-log-prune-mark";
+
+/** Seam S5 (C-11): correlation links between Core effect receipts and SQLite orchestration events. */
+export const ZAIN_RUN_RECEIPTS_EVENT_TYPE = "zain.run-receipts" as const;
+export const ZAIN_RUN_RECEIPTS_AGGREGATE_KIND = "zain.run-receipts" as const;
+
+export type ZainRunReceiptLinkStatus = "LINKED" | "ORPHANED_RECEIPT";
+
+export interface ZainRunReceiptLinkInput {
+  readonly projectId: string;
+  readonly streamId: string;
+  readonly dispatchId: string;
+  readonly grantId?: string | undefined;
+  readonly logicalOperationId?: string | undefined;
+  readonly effectId?: string | undefined;
+  readonly effectClass: string;
+  readonly outcome: "APPLIED" | "NOT_APPLIED" | "UNKNOWN";
+  readonly ledgerSeq: number;
+  readonly ledgerHash: string;
+  readonly status: ZainRunReceiptLinkStatus;
+  readonly sourceEventSequence?: number | undefined;
+  readonly commandId?: string | undefined;
+  readonly causationEventId?: string | undefined;
+  readonly correlationId?: string | undefined;
+}
+
+export interface ZainRunReceiptStoredLink {
+  readonly sequence: number;
+  readonly eventId: string;
+  readonly streamId: string;
+  readonly streamVersion: number;
+  readonly occurredAt: string;
+  readonly projectId: string;
+  readonly dispatchId: string;
+  readonly grantId?: string | undefined;
+  readonly logicalOperationId?: string | undefined;
+  readonly effectId?: string | undefined;
+  readonly effectClass: string;
+  readonly outcome: "APPLIED" | "NOT_APPLIED" | "UNKNOWN";
+  readonly ledgerSeq: number;
+  readonly ledgerHash: string;
+  readonly status: ZainRunReceiptLinkStatus;
+  readonly sourceEventSequence?: number | undefined;
+  readonly commandId?: string | undefined;
+}
 
 export type UnsequencedProjectEvent = ApplicationProjectEvent extends infer Event
   ? Event extends ApplicationProjectEvent
@@ -120,6 +166,20 @@ export class OrchestrationEventStore extends Context.Service<
       readonly project: (event: ApplicationStoredEvent) => A;
       readonly filter?: (event: ApplicationStoredEvent) => boolean;
     }) => Stream.Stream<A, OrchestrationEventStoreError>;
+
+    readonly appendRunReceiptLink: (
+      input: ZainRunReceiptLinkInput,
+    ) => Effect.Effect<ZainRunReceiptStoredLink, OrchestrationEventStoreError>;
+
+    readonly listRunReceiptLinks: (input?: {
+      readonly streamId?: string | undefined;
+      readonly dispatchId?: string | undefined;
+      readonly status?: ZainRunReceiptLinkStatus | undefined;
+    }) => Effect.Effect<ReadonlyArray<ZainRunReceiptStoredLink>, OrchestrationEventStoreError>;
+
+    readonly hasSequence: (
+      sequence: number,
+    ) => Effect.Effect<boolean, OrchestrationEventStoreError>;
   }
 >()("zain/persistence/OrchestrationEventStore") {}
 
@@ -756,6 +816,220 @@ const makeEventStore = Effect.gen(function* () {
     input,
   ) => streamProjectedApplicationEvents({ ...input, project: (event) => event });
 
+  const decodeRunReceiptPayload = Schema.decodeUnknownEffect(
+    Schema.fromJsonString(
+      Schema.Struct({
+        projectId: Schema.String,
+        dispatchId: Schema.String,
+        grantId: Schema.optional(Schema.String),
+        logicalOperationId: Schema.optional(Schema.String),
+        effectId: Schema.optional(Schema.String),
+        effectClass: Schema.String,
+        outcome: Schema.Literals(["APPLIED", "NOT_APPLIED", "UNKNOWN"]),
+        ledgerSeq: Schema.Number,
+        ledgerHash: Schema.String,
+        status: Schema.Literals(["LINKED", "ORPHANED_RECEIPT"]),
+        sourceEventSequence: Schema.optional(Schema.Number),
+        commandId: Schema.optional(Schema.String),
+      }),
+    ),
+  );
+
+  const appendRunReceiptLink: OrchestrationEventStore["Service"]["appendRunReceiptLink"] =
+    Effect.fn("OrchestrationEventStore.appendRunReceiptLink")(
+      function* (input: ZainRunReceiptLinkInput) {
+        const eventId = yield* randomUuidV4;
+        const occurredAt = DateTime.formatIso(yield* DateTime.now);
+        const payloadJson = yield* encodeJson({
+          projectId: input.projectId,
+          dispatchId: input.dispatchId,
+          ...(input.grantId === undefined ? {} : { grantId: input.grantId }),
+          ...(input.logicalOperationId === undefined
+            ? {}
+            : { logicalOperationId: input.logicalOperationId }),
+          ...(input.effectId === undefined ? {} : { effectId: input.effectId }),
+          effectClass: input.effectClass,
+          outcome: input.outcome,
+          ledgerSeq: input.ledgerSeq,
+          ledgerHash: input.ledgerHash,
+          status: input.status,
+          ...(input.sourceEventSequence === undefined
+            ? {}
+            : { sourceEventSequence: input.sourceEventSequence }),
+          ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
+        });
+        const metadataJson = yield* encodeJson({});
+        const persisted = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const versionRows = yield* sql<{ readonly next_version: number }>`
+              SELECT COALESCE(MAX(stream_version), 0) + 1 AS next_version
+              FROM orchestration_events
+              WHERE aggregate_kind = ${ZAIN_RUN_RECEIPTS_AGGREGATE_KIND}
+                AND stream_id = ${input.streamId}
+            `;
+            const streamVersion = versionRows[0]?.next_version ?? 1;
+            const inserted = yield* sql<{
+              readonly sequence: number;
+              readonly stream_version: number;
+            }>`
+              INSERT INTO orchestration_events (
+                event_id,
+                aggregate_kind,
+                stream_id,
+                stream_version,
+                event_type,
+                occurred_at,
+                command_id,
+                causation_event_id,
+                correlation_id,
+                actor_kind,
+                payload_json,
+                metadata_json,
+                application_event_version
+              )
+              VALUES (
+                ${eventId},
+                ${ZAIN_RUN_RECEIPTS_AGGREGATE_KIND},
+                ${input.streamId},
+                ${streamVersion},
+                ${ZAIN_RUN_RECEIPTS_EVENT_TYPE},
+                ${occurredAt},
+                ${input.commandId ?? null},
+                ${input.causationEventId ?? null},
+                ${input.correlationId ?? null},
+                ${"system"},
+                ${payloadJson},
+                ${metadataJson},
+                ${2}
+              )
+              RETURNING sequence, stream_version
+            `;
+            const row = inserted[0];
+            if (row === undefined) {
+              return yield* toPersistenceSqlError("OrchestrationEventStore.appendRunReceiptLink")(
+                new Error("INSERT INTO orchestration_events returned no row"),
+              );
+            }
+            return row;
+          }),
+        );
+        return {
+          sequence: persisted.sequence,
+          eventId,
+          streamId: input.streamId,
+          streamVersion: persisted.stream_version,
+          occurredAt,
+          projectId: input.projectId,
+          dispatchId: input.dispatchId,
+          ...(input.grantId === undefined ? {} : { grantId: input.grantId }),
+          ...(input.logicalOperationId === undefined
+            ? {}
+            : { logicalOperationId: input.logicalOperationId }),
+          ...(input.effectId === undefined ? {} : { effectId: input.effectId }),
+          effectClass: input.effectClass,
+          outcome: input.outcome,
+          ledgerSeq: input.ledgerSeq,
+          ledgerHash: input.ledgerHash,
+          status: input.status,
+          ...(input.sourceEventSequence === undefined
+            ? {}
+            : { sourceEventSequence: input.sourceEventSequence }),
+          ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
+        } satisfies ZainRunReceiptStoredLink;
+      },
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "OrchestrationEventStore.appendRunReceiptLink:sql",
+          "OrchestrationEventStore.appendRunReceiptLink:encode",
+        ),
+      ),
+    );
+
+  const listRunReceiptLinks: OrchestrationEventStore["Service"]["listRunReceiptLinks"] = Effect.fn(
+    "OrchestrationEventStore.listRunReceiptLinks",
+  )(
+    function* (input?: {
+      readonly streamId?: string | undefined;
+      readonly dispatchId?: string | undefined;
+      readonly status?: ZainRunReceiptLinkStatus | undefined;
+    }) {
+      const rows = yield* sql<{
+        readonly sequence: number;
+        readonly event_id: string;
+        readonly stream_id: string;
+        readonly stream_version: number;
+        readonly occurred_at: string;
+        readonly payload_json: string;
+      }>`
+          SELECT
+            sequence,
+            event_id,
+            stream_id,
+            stream_version,
+            occurred_at,
+            payload_json
+          FROM orchestration_events
+          WHERE aggregate_kind = ${ZAIN_RUN_RECEIPTS_AGGREGATE_KIND}
+            AND event_type = ${ZAIN_RUN_RECEIPTS_EVENT_TYPE}
+            AND (${input?.streamId ?? null} IS NULL OR stream_id = ${input?.streamId ?? null})
+          ORDER BY sequence ASC
+        `.pipe(NodeSqliteClient.readOnly);
+
+      const results: Array<ZainRunReceiptStoredLink> = [];
+      for (const row of rows) {
+        const decoded = yield* decodeRunReceiptPayload(row.payload_json);
+        if (input?.dispatchId !== undefined && decoded.dispatchId !== input.dispatchId) {
+          continue;
+        }
+        if (input?.status !== undefined && decoded.status !== input.status) {
+          continue;
+        }
+        results.push({
+          sequence: row.sequence,
+          eventId: row.event_id,
+          streamId: row.stream_id,
+          streamVersion: row.stream_version,
+          occurredAt: row.occurred_at,
+          projectId: decoded.projectId,
+          dispatchId: decoded.dispatchId,
+          ...(decoded.grantId === undefined ? {} : { grantId: decoded.grantId }),
+          ...(decoded.logicalOperationId === undefined
+            ? {}
+            : { logicalOperationId: decoded.logicalOperationId }),
+          ...(decoded.effectId === undefined ? {} : { effectId: decoded.effectId }),
+          effectClass: decoded.effectClass,
+          outcome: decoded.outcome,
+          ledgerSeq: decoded.ledgerSeq,
+          ledgerHash: decoded.ledgerHash,
+          status: decoded.status,
+          ...(decoded.sourceEventSequence === undefined
+            ? {}
+            : { sourceEventSequence: decoded.sourceEventSequence }),
+          ...(decoded.commandId === undefined ? {} : { commandId: decoded.commandId }),
+        });
+      }
+      return results;
+    },
+    Effect.mapError(
+      toPersistenceSqlOrDecodeError(
+        "OrchestrationEventStore.listRunReceiptLinks:sql",
+        "OrchestrationEventStore.listRunReceiptLinks:decode",
+      ),
+    ),
+  );
+
+  const hasSequence: OrchestrationEventStore["Service"]["hasSequence"] = (sequence) =>
+    sql<{ readonly present: number }>`
+      SELECT 1 AS present
+      FROM orchestration_events
+      WHERE sequence = ${sequence}
+      LIMIT 1
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.map((rows) => rows.length > 0),
+      Effect.mapError(toPersistenceSqlError("OrchestrationEventStore.hasSequence:sql")),
+    );
+
   return {
     appendProjectEvent,
     appendAgentEvents,
@@ -769,6 +1043,9 @@ const makeEventStore = Effect.gen(function* () {
     publishCommitted: (events) => PubSub.publishAll(committedEvents, events).pipe(Effect.asVoid),
     streamApplicationEvents,
     streamProjectedApplicationEvents,
+    appendRunReceiptLink,
+    listRunReceiptLinks,
+    hasSequence,
   } satisfies OrchestrationEventStore["Service"];
 });
 

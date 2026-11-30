@@ -2,6 +2,7 @@ import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 
 import { CoreBridgeError } from "./CoreBridge.ts";
@@ -37,6 +38,8 @@ export type CoreBridgeRecoveryStatus = {
 export interface CoreBridgeServiceShape {
   readonly dataRoot: string;
   readonly isAvailable: Effect.Effect<boolean>;
+  /** True when Core started (even if crashed later) or ZAIN_REQUIRE_CORE_MEDIATION=1; false only when optional binary was absent at startup. */
+  readonly isMediationEnforced: Effect.Effect<boolean>;
   readonly fencingEpoch: Effect.Effect<number | null>;
   readonly ensureStartupReady: Effect.Effect<CoreBridgeStartupStatus, CoreBridgeError>;
   readonly restartAndReconcile: Effect.Effect<CoreBridgeRecoveryStatus, CoreBridgeError>;
@@ -71,6 +74,11 @@ export interface CoreBridgeServiceShape {
   readonly exportLedgerJsonl: (
     projectId?: string,
   ) => Effect.Effect<CoreLedgerExportResult, CoreBridgeError>;
+  /** C-10 / W9 barrier: ensures Core `process_loss` reconciliation ran and returns unsettled open dispatches from crash recovery. */
+  readonly reconcileProcessLossBarrier: Effect.Effect<
+    ReadonlyArray<CoreOpenDispatchRecord>,
+    CoreBridgeError
+  >;
   readonly killChildForTesting: Effect.Effect<void>;
 }
 
@@ -127,7 +135,9 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
       yield* Effect.addFinalizer(() => Effect.promise(() => session.stop()));
 
       let available = false;
+      let enforceMediation = true;
       let startupFailure: CoreBridgeError | null = null;
+      let bootOpenDispatchesSnapshot: ReadonlyArray<CoreOpenDispatchRecord> | null = null;
 
       const startResult = yield* Effect.result(
         Effect.tryPromise({
@@ -148,13 +158,20 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
         if (requireMediation || !isMissingBinary) {
           return yield* Effect.fail(failure);
         }
+        enforceMediation = false;
         startupFailure = failure;
       }
 
-      const toCoreError = (label: string, cause: unknown): CoreBridgeError =>
-        cause instanceof CoreBridgeError
-          ? cause
-          : new CoreBridgeError("ipc_disconnected", `${label}: ${String(cause)}`, cause);
+      const toCoreError = (label: string, cause: unknown): CoreBridgeError => {
+        const err =
+          cause instanceof CoreBridgeError
+            ? cause
+            : new CoreBridgeError("ipc_disconnected", `${label}: ${String(cause)}`, cause);
+        if (err.reason === "ipc_disconnected" || err.reason === "spawn_failed") {
+          available = false;
+        }
+        return err;
+      };
 
       const runWithSession = <A>(
         label: string,
@@ -181,6 +198,7 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
       return {
         dataRoot,
         isAvailable: Effect.sync(() => available && session.state === "running"),
+        isMediationEnforced: Effect.sync(() => enforceMediation),
         fencingEpoch: Effect.sync(() =>
           session.state === "running" ? session.fencingEpoch : null,
         ),
@@ -208,6 +226,7 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
                 if (open.length > 0) {
                   await session.reconcileEffects({ mode: "process_loss" });
                 }
+                bootOpenDispatchesSnapshot = open;
                 return {
                   available: true,
                   fencingEpoch: session.fencingEpoch,
@@ -229,6 +248,7 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
               if (open.length > 0) {
                 await session.reconcileEffects({ mode: "process_loss" });
               }
+              bootOpenDispatchesSnapshot = open;
               await session.verifyLedger();
               return {
                 fencingEpoch: session.fencingEpoch,
@@ -250,7 +270,10 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
         proposeEffect: (input) =>
           runWithSession("proposeEffect", (live) => live.proposeEffect(input)),
         dispatchEffect: (input) =>
-          runWithSession("dispatchEffect", (live) => live.dispatchEffect(input)),
+          runWithSession("dispatchEffect", async (live) => {
+            bootOpenDispatchesSnapshot = null;
+            return await live.dispatchEffect(input);
+          }),
         reportEffect: (input) => runWithSession("reportEffect", (live) => live.reportEffect(input)),
         reconcileEffects: (input) =>
           runWithSession("reconcileEffects", (live) => live.reconcileEffects(input)),
@@ -259,6 +282,31 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
         verifyLedger: runWithSession("verifyLedger", (live) => live.verifyLedger()),
         exportLedgerJsonl: (projectId) =>
           runWithSession("exportLedgerJsonl", (live) => live.exportLedgerJsonl(projectId)),
+        reconcileProcessLossBarrier: semaphore.withPermits(1)(
+          Effect.gen(function* () {
+            if (!available || session.state !== "running") {
+              return yield* Effect.fail(
+                startupFailure ??
+                  new CoreBridgeError(
+                    "core_missing",
+                    "reconcileProcessLossBarrier: Trusted Core session is unavailable",
+                  ),
+              );
+            }
+            return yield* Effect.tryPromise({
+              try: async () => {
+                const liveOpen = await session.openDispatches(undefined);
+                if (liveOpen.length > 0) {
+                  await session.reconcileEffects({ mode: "process_loss" });
+                  bootOpenDispatchesSnapshot = liveOpen;
+                  return liveOpen;
+                }
+                return bootOpenDispatchesSnapshot ?? [];
+              },
+              catch: (cause) => toCoreError("reconcileProcessLossBarrier", cause),
+            });
+          }),
+        ),
         killChildForTesting: Effect.sync(() => {
           session.killChildForTesting();
         }),
@@ -274,6 +322,7 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
     return Layer.succeed(CoreBridgeService, {
       dataRoot,
       isAvailable: Effect.succeed(false),
+      isMediationEnforced: Effect.succeed(false),
       fencingEpoch: Effect.succeed(null),
       ensureStartupReady: Effect.succeed({
         available: false,
@@ -291,7 +340,18 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
       openDispatches: unavailableCall,
       verifyLedger: unavailable,
       exportLedgerJsonl: unavailableCall,
+      reconcileProcessLossBarrier: unavailable,
       killChildForTesting: Effect.void,
     });
   };
 }
+
+export const isCoreBridgeMediationEnforced = Effect.fn(
+  "CoreBridgeService.isCoreBridgeMediationEnforced",
+)(function* (bridge: CoreBridgeServiceShape): Effect.fn.Return<boolean> {
+  const maybeEnv = yield* Effect.serviceOption(HostProcess.Environment);
+  if (Option.isSome(maybeEnv) && maybeEnv.value.ZAIN_REQUIRE_CORE_MEDIATION === "1") {
+    return true;
+  }
+  return yield* bridge.isMediationEnforced;
+});

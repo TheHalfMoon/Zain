@@ -773,15 +773,42 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly omitServiceTier?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
   }) {
-    const runtimeModeDefaults = codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
-    const approvalPolicy =
+    const coreGrant = input.runtimePolicy.coreRuntimeGrant;
+    const coreClamped = coreGrant?.mediated === true && !coreGrant.allowBypassPermissions;
+    const effectiveRuntimeMode: RuntimeMode = coreClamped
+      ? coreGrant.effectiveMode === "manual"
+        ? "approval-required"
+        : input.runtimePolicy.runtimeMode === "full-access"
+          ? "auto"
+          : input.runtimePolicy.runtimeMode
+      : input.runtimePolicy.runtimeMode;
+    const runtimeModeDefaults = codexRuntimeModeTurnDefaults(effectiveRuntimeMode);
+    const decodedApprovalPolicy =
       input.runtimePolicy.approvalPolicy === undefined
         ? runtimeModeDefaults.approvalPolicy
         : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);
-    const sandboxPolicy =
+    const decodedSandboxPolicy =
       input.runtimePolicy.sandboxPolicy === undefined
         ? runtimeModeDefaults.sandboxPolicy
         : yield* decodeTurnSandboxPolicy(input.runtimePolicy.sandboxPolicy);
+    const approvalPolicy = coreClamped
+      ? coreGrant.effectiveMode === "manual"
+        ? ("untrusted" as const)
+        : decodedApprovalPolicy === "never"
+          ? ("on-request" as const)
+          : decodedApprovalPolicy
+      : decodedApprovalPolicy;
+    const sandboxPolicy =
+      coreClamped && decodedSandboxPolicy != null
+        ? coreGrant.effectiveMode === "manual"
+          ? decodedSandboxPolicy.type === "readOnly"
+            ? decodedSandboxPolicy
+            : { type: "readOnly" as const }
+          : decodedSandboxPolicy.type === "dangerFullAccess" ||
+              decodedSandboxPolicy.type === "externalSandbox"
+            ? { type: "workspaceWrite" as const }
+            : decodedSandboxPolicy
+        : decodedSandboxPolicy;
     const selectedEffort =
       getModelSelectionStringOptionValue(input.modelSelection, "reasoningEffort") ??
       codexDefaultReasoningEffortOverride(input.modelSelection.model);

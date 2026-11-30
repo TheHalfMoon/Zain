@@ -8,16 +8,36 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@thehalfmoon/contracts";
+import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { CoreBridgeService, type CoreBridgeServiceShape } from "../coreBridge/CoreBridgeService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@thehalfmoon/provider-core/server/ProviderAdapter";
+import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+
+/** Test-only bypass switches for POL-02 mutation control; zero production callers. */
+export interface S1BypassFlags {
+  readonly skipCoreRuntimeClamp?: boolean | undefined;
+}
+
+const sha256Hex = (raw: string): Effect.Effect<string> =>
+  Effect.promise(async () => {
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
+      "",
+    );
+  });
+
+type CoreRuntimeGrant = NonNullable<
+  ProviderAdapter.ProviderAdapterV2RuntimePolicy["coreRuntimeGrant"]
+>;
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
   "RuntimePolicyResolveError",
@@ -137,66 +157,313 @@ export const layerEnforcingCeiling: Layer.Layer<
   }),
 );
 
+const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(function* (input: {
+  readonly bridge: CoreBridgeServiceShape;
+  readonly projectId: ProjectId;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly threadId: ThreadId;
+  readonly cwd: string | null;
+  readonly candidateMode: RuntimeMode;
+  readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
+  readonly requireMediation: boolean;
+}): Effect.fn.Return<
+  { readonly runtimeMode: RuntimeMode; readonly coreRuntimeGrant: CoreRuntimeGrant },
+  RuntimePolicyResolveError
+> {
+  const {
+    bridge,
+    projectId,
+    providerInstanceId,
+    threadId,
+    cwd,
+    candidateMode,
+    supportedRuntimeModes,
+    requireMediation,
+  } = input;
+  const mapCoreError = (cause: unknown) =>
+    new RuntimePolicyResolveError({ projectId, providerInstanceId, cause });
+
+  const isAvailable = yield* bridge.isAvailable;
+  if (!isAvailable) {
+    if (requireMediation) {
+      return yield* new RuntimePolicyResolveError({
+        projectId,
+        providerInstanceId,
+        cause: "Trusted Core is required for S1 runtime policy resolution but unavailable.",
+      });
+    }
+    return {
+      runtimeMode: "approval-required",
+      coreRuntimeGrant: {
+        mediated: true,
+        grantId: null,
+        projectId,
+        effectiveMode: "manual",
+        allowBypassPermissions: false,
+      },
+    };
+  }
+
+  const exactTarget = cwd ?? threadId;
+  const inputDigest = yield* sha256Hex(`${projectId}:${threadId}:${candidateMode}:${exactTarget}`);
+  const nonce = yield* randomUuidV4;
+
+  if (candidateMode === "full-access") {
+    // CRITICAL: omit permissionMode on bypass probe so unconfigured Core projects default to Manual.
+    const bypassProposed = yield* bridge
+      .proposeEffect({
+        projectId,
+        logicalOperationId: `s1-policy:${threadId}:${nonce}`,
+        effectClass: "runtime.policy.bypass",
+        exactTarget,
+        inputDigest,
+        principalId: "server-s1",
+        missionId: threadId,
+      })
+      .pipe(Effect.mapError(mapCoreError));
+
+    if (bypassProposed.decision === "ALLOW" && bypassProposed.grantId.length > 0) {
+      const dispatched = yield* bridge
+        .dispatchEffect({
+          projectId,
+          grantId: bypassProposed.grantId,
+          executionIdentity: `s1-policy:${threadId}:${nonce}`,
+        })
+        .pipe(Effect.mapError(mapCoreError));
+      yield* bridge
+        .reportEffect({
+          projectId,
+          dispatchId: dispatched.dispatchId,
+          outcome: "APPLIED",
+          postconditionDigest: inputDigest,
+        })
+        .pipe(Effect.mapError(mapCoreError));
+      return {
+        runtimeMode: "full-access",
+        coreRuntimeGrant: {
+          mediated: true,
+          grantId: bypassProposed.grantId,
+          projectId,
+          effectiveMode: "skip",
+          allowBypassPermissions: true,
+        },
+      };
+    }
+
+    // Omit permissionMode so unconfigured/manual Core projects stay Manual (POL-02 fail-closed).
+    const autoProposed = yield* bridge
+      .proposeEffect({
+        projectId,
+        logicalOperationId: `s1-policy-auto:${threadId}:${nonce}`,
+        effectClass: "fs.write",
+        exactTarget,
+        inputDigest,
+        principalId: "server-s1",
+        missionId: threadId,
+      })
+      .pipe(Effect.mapError(mapCoreError));
+
+    if (autoProposed.decision === "ALLOW" && autoProposed.grantId.length > 0) {
+      return {
+        runtimeMode: providerRuntimeMode("auto", supportedRuntimeModes),
+        coreRuntimeGrant: {
+          mediated: true,
+          grantId: autoProposed.grantId,
+          projectId,
+          effectiveMode: "auto",
+          allowBypassPermissions: false,
+        },
+      };
+    }
+
+    return {
+      runtimeMode: "approval-required",
+      coreRuntimeGrant: {
+        mediated: true,
+        grantId: null,
+        projectId,
+        effectiveMode: "manual",
+        allowBypassPermissions: false,
+      },
+    };
+  }
+
+  if (candidateMode === "auto" || candidateMode === "auto-accept-edits") {
+    // Omit permissionMode so unconfigured/manual Core projects stay Manual (POL-02 fail-closed).
+    const autoProposed = yield* bridge
+      .proposeEffect({
+        projectId,
+        logicalOperationId: `s1-policy-auto:${threadId}:${nonce}`,
+        effectClass: "fs.write",
+        exactTarget,
+        inputDigest,
+        principalId: "server-s1",
+        missionId: threadId,
+      })
+      .pipe(Effect.mapError(mapCoreError));
+    if (autoProposed.decision === "ALLOW" && autoProposed.grantId.length > 0) {
+      return {
+        runtimeMode: candidateMode,
+        coreRuntimeGrant: {
+          mediated: true,
+          grantId: autoProposed.grantId,
+          projectId,
+          effectiveMode: "auto",
+          allowBypassPermissions: false,
+        },
+      };
+    }
+    return {
+      runtimeMode: "approval-required",
+      coreRuntimeGrant: {
+        mediated: true,
+        grantId: null,
+        projectId,
+        effectiveMode: "manual",
+        allowBypassPermissions: false,
+      },
+    };
+  }
+
+  const manualProposed = yield* bridge
+    .proposeEffect({
+      projectId,
+      logicalOperationId: `s1-policy-manual:${threadId}:${nonce}`,
+      effectClass: "read.runtime.policy",
+      exactTarget,
+      inputDigest,
+      principalId: "server-s1",
+      missionId: threadId,
+      permissionMode: "manual",
+    })
+    .pipe(Effect.mapError(mapCoreError));
+  if (manualProposed.decision === "DENY") {
+    return yield* new RuntimePolicyResolveError({
+      projectId,
+      providerInstanceId,
+      cause: `Trusted Core denied S1 runtime policy resolution: ${manualProposed.policyReason ?? "policy_denied"}`,
+    });
+  }
+  return {
+    runtimeMode: "approval-required",
+    coreRuntimeGrant: {
+      mediated: true,
+      grantId: manualProposed.grantId.length > 0 ? manualProposed.grantId : null,
+      projectId,
+      effectiveMode: "manual",
+      allowBypassPermissions: false,
+    },
+  };
+});
+
+export function makeLayerFromProjectStore(
+  bypass: S1BypassFlags = {},
+): Layer.Layer<
+  RuntimePolicyV2,
+  never,
+  | ProjectStore.ProjectStoreV2
+  | ProviderInstanceRegistry.ProviderInstanceRegistry
+  | ServerSettings.ServerSettingsService
+> {
+  return Layer.effect(
+    RuntimePolicyV2,
+    Effect.gen(function* () {
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+      const maybeCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+      const maybeEnv = yield* Effect.serviceOption(HostProcess.Environment);
+      const env = Option.getOrElse(maybeEnv, HostProcess.Environment.defaultValue);
+      const requireMediation = env.ZAIN_REQUIRE_CORE_MEDIATION === "1";
+      // The same ceiling the orchestrator enforces, fixed for the server's life.
+      const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
+      const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
+      return RuntimePolicyV2.of({
+        resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
+          yield* refuseAboveCeiling(managedPolicy, input.thread);
+          const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
+          const supportedRuntimeModes =
+            instance === undefined
+              ? undefined
+              : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
+          const cwd =
+            input.thread.worktreePath ??
+            (yield* projects.get(input.thread.projectId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new RuntimePolicyResolveError({
+                    projectId: input.thread.projectId,
+                    providerInstanceId: input.modelSelection.instanceId,
+                    cause,
+                  }),
+              ),
+              Effect.flatMap(
+                Option.match({
+                  onNone: () =>
+                    Effect.fail(
+                      new RuntimePolicyResolveError({
+                        projectId: input.thread.projectId,
+                        providerInstanceId: input.modelSelection.instanceId,
+                        cause: "Project not found.",
+                      }),
+                    ),
+                  onSome: (project) => Effect.succeed(project.workspaceRoot),
+                }),
+              ),
+            ));
+          const candidateMode = providerRuntimeMode(
+            input.thread.runtimeMode,
+            supportedRuntimeModes,
+          );
+          if (Option.isSome(maybeCoreBridge) && bypass.skipCoreRuntimeClamp !== true) {
+            const granted = yield* resolveS1WithCore({
+              bridge: maybeCoreBridge.value,
+              projectId: input.thread.projectId,
+              providerInstanceId: input.modelSelection.instanceId,
+              threadId: input.thread.id,
+              cwd,
+              candidateMode,
+              supportedRuntimeModes,
+              requireMediation,
+            });
+            return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: granted.runtimeMode,
+              interactionMode: input.thread.interactionMode,
+              cwd,
+              ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+              coreRuntimeGrant: granted.coreRuntimeGrant,
+            });
+          }
+          return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: candidateMode,
+            interactionMode: input.thread.interactionMode,
+            cwd,
+            ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+          });
+        }),
+      });
+    }),
+  );
+}
+
 export const layerFromProjectStore: Layer.Layer<
   RuntimePolicyV2,
   never,
   | ProjectStore.ProjectStoreV2
   | ProviderInstanceRegistry.ProviderInstanceRegistry
   | ServerSettings.ServerSettingsService
-> = Layer.effect(
-  RuntimePolicyV2,
-  Effect.gen(function* () {
-    const projects = yield* ProjectStore.ProjectStoreV2;
-    const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
-    // The same ceiling the orchestrator enforces, fixed for the server's life.
-    const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
-    const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
-    return RuntimePolicyV2.of({
-      resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
-        yield* refuseAboveCeiling(managedPolicy, input.thread);
-        const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
-        const supportedRuntimeModes =
-          instance === undefined
-            ? undefined
-            : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
-        const cwd =
-          input.thread.worktreePath ??
-          (yield* projects.get(input.thread.projectId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new RuntimePolicyResolveError({
-                  projectId: input.thread.projectId,
-                  providerInstanceId: input.modelSelection.instanceId,
-                  cause,
-                }),
-            ),
-            Effect.flatMap(
-              Option.match({
-                onNone: () =>
-                  Effect.fail(
-                    new RuntimePolicyResolveError({
-                      projectId: input.thread.projectId,
-                      providerInstanceId: input.modelSelection.instanceId,
-                      cause: "Project not found.",
-                    }),
-                  ),
-                onSome: (project) => Effect.succeed(project.workspaceRoot),
-              }),
-            ),
-          ));
-        return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
-          interactionMode: input.thread.interactionMode,
-          cwd,
-          ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
-        });
-      }),
-    });
-  }),
-);
+> = makeLayerFromProjectStore();
+
+function readSandboxType(value: unknown): string | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && "type" in value
+    ? typeof (value as { readonly type?: unknown }).type === "string"
+      ? (value as { readonly type: string }).type
+      : undefined
+    : undefined;
+}
 
 export function layerWithOverride(
   override: RuntimePolicyV2Override,
+  bypass: S1BypassFlags = {},
 ): Layer.Layer<RuntimePolicyV2, never, RuntimePolicyV2> {
   return Layer.effect(
     RuntimePolicyV2,
@@ -205,21 +472,39 @@ export function layerWithOverride(
       return {
         resolve: (input) =>
           base.resolve(input).pipe(
-            Effect.map((policy) =>
-              ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            Effect.map((policy) => {
+              const grant = policy.coreRuntimeGrant;
+              const clampOverride =
+                grant?.mediated === true &&
+                !grant.allowBypassPermissions &&
+                bypass.skipCoreRuntimeClamp !== true;
+              const approvalPolicy =
+                clampOverride &&
+                (grant.effectiveMode === "manual"
+                  ? override.approvalPolicy !== undefined && override.approvalPolicy !== "untrusted"
+                  : override.approvalPolicy === "never")
+                  ? grant.effectiveMode === "manual"
+                    ? "untrusted"
+                    : "on-request"
+                  : override.approvalPolicy;
+              const sandboxType = readSandboxType(override.sandboxPolicy);
+              const sandboxPolicy =
+                clampOverride &&
+                (grant.effectiveMode === "manual"
+                  ? sandboxType !== undefined && sandboxType !== "readOnly"
+                  : sandboxType === "dangerFullAccess" || sandboxType === "externalSandbox")
+                  ? { type: grant.effectiveMode === "manual" ? "readOnly" : "workspaceWrite" }
+                  : override.sandboxPolicy;
+              return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
                 ...policy,
                 ...(override.cwd === undefined ? {} : { cwd: override.cwd }),
-                ...(override.approvalPolicy === undefined
-                  ? {}
-                  : { approvalPolicy: override.approvalPolicy }),
-                ...(override.sandboxPolicy === undefined
-                  ? {}
-                  : { sandboxPolicy: override.sandboxPolicy }),
+                ...(approvalPolicy === undefined ? {} : { approvalPolicy }),
+                ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
                 ...(override.reasoningEffort === undefined
                   ? {}
                   : { reasoningEffort: override.reasoningEffort }),
-              }),
-            ),
+              });
+            }),
           ),
       } satisfies RuntimePolicyV2Shape;
     }),

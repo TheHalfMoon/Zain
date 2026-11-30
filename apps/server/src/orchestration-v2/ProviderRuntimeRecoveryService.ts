@@ -16,13 +16,20 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import {
+  CoreBridgeService,
+  isCoreBridgeMediationEnforced,
+} from "../coreBridge/CoreBridgeService.ts";
+import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@thehalfmoon/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { reconcileOrphanedRunReceipts } from "./RunReceiptReconciler.ts";
 import { restartContinuationRun } from "./RestartContinuation.ts";
 import { isBufferedProviderNotification } from "./NotificationMailbox.ts";
 import {
@@ -40,7 +47,7 @@ import {
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
   "ProviderRuntimeRecoveryError",
   {
-    operation: Schema.Literals(["read-projections", "reconcile", "drain-outbox"]),
+    operation: Schema.Literals(["read-projections", "reconcile", "reconcile-core", "drain-outbox"]),
     threadId: Schema.optional(ThreadId),
     cause: Schema.Defect(),
   },
@@ -179,7 +186,11 @@ function latestStartedRun(
   );
 }
 
-export const make = Effect.gen(function* () {
+export const makeWithBypass = Effect.fn("ProviderRuntimeRecoveryService.makeWithBypass")(function* (
+  bypass: EffectOutbox.S4bBypassFlags = {},
+) {
+  const maybeCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  const maybeEventStore = yield* Effect.serviceOption(OrchestrationEventStore);
   const settings = yield* ServerSettings.ServerSettingsService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
@@ -733,6 +744,37 @@ export const make = Effect.gen(function* () {
   const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
   ) {
+    const coreMediationActive =
+      Option.isSome(maybeCoreBridge) &&
+      (yield* isCoreBridgeMediationEnforced(maybeCoreBridge.value));
+    const blockedThreadIds = new Set<string>();
+    let earlyOutboxReconciliation:
+      | { readonly requeued: number; readonly cancelled: number }
+      | undefined;
+    if (
+      trigger === "startup" &&
+      coreMediationActive &&
+      bypass.skipCoreReconcileBeforeRecovery !== true
+    ) {
+      const openDispatches = yield* maybeCoreBridge.value.reconcileProcessLossBarrier.pipe(
+        Effect.mapError(
+          (cause) => new ProviderRuntimeRecoveryError({ operation: "reconcile-core", cause }),
+        ),
+      );
+      for (const dispatch of openDispatches) {
+        if (dispatch.replayClass === "SAFE") continue;
+        const blockedThreadId = EffectOutbox.extractThreadIdFromCoreDispatch(dispatch);
+        if (blockedThreadId !== null) {
+          blockedThreadIds.add(blockedThreadId);
+        }
+      }
+      earlyOutboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
+        Effect.mapError(
+          (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
+        ),
+      );
+    }
+
     const continueAfterRestart = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     const threadIds = yield* projections
       .getRecoveryThreadIds("runtime")
@@ -760,7 +802,8 @@ export const make = Effect.gen(function* () {
       const enabled =
         continueAfterRestart !== null &&
         resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
-          .continueThreadsAfterServerUpdate;
+          .continueThreadsAfterServerUpdate &&
+        !blockedThreadIds.has(threadId);
       const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
       for (const session of projection.providerSessions) {
         if (session.status !== "stopped" && session.status !== "error") {
@@ -772,11 +815,31 @@ export const make = Effect.gen(function* () {
       closedRequests += result.closedRequests;
       retiredEffects += result.retiredEffects;
     }
-    const outboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
-      Effect.mapError(
-        (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
-      ),
-    );
+    const outboxReconciliation =
+      earlyOutboxReconciliation ??
+      (yield* outbox.reconcileAfterProcessLoss.pipe(
+        Effect.mapError(
+          (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
+        ),
+      ));
+    if (
+      trigger === "startup" &&
+      coreMediationActive &&
+      Option.isSome(maybeCoreBridge) &&
+      Option.isSome(maybeEventStore)
+    ) {
+      yield* reconcileOrphanedRunReceipts({
+        coreBridge: maybeCoreBridge.value,
+        eventStore: maybeEventStore.value,
+      }).pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("Failed to reconcile orphaned run receipts during startup recovery", {
+            cause,
+          }),
+        ),
+        Effect.ignore,
+      );
+    }
     return {
       terminalizedRuns,
       stoppedSessions,
@@ -832,4 +895,18 @@ export const make = Effect.gen(function* () {
   return ProviderRuntimeRecoveryService.of({ reconcile, prepareForShutdown, recover });
 });
 
-export const layer = Layer.effect(ProviderRuntimeRecoveryService, make);
+export const make = makeWithBypass();
+
+export const makeLayer = (
+  bypass: EffectOutbox.S4bBypassFlags = {},
+): Layer.Layer<
+  ProviderRuntimeRecoveryService,
+  never,
+  | ServerSettings.ServerSettingsService
+  | ProjectionStore.ProjectionStoreV2
+  | EventSink.EventSinkV2
+  | IdAllocator.IdAllocatorV2
+  | EffectOutbox.EffectOutboxV2
+> => Layer.effect(ProviderRuntimeRecoveryService, makeWithBypass(bypass));
+
+export const layer = makeLayer();

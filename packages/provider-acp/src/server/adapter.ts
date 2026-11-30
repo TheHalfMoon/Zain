@@ -91,6 +91,7 @@ import {
   acpClientExecuteDisposition,
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
+  AcpCorePepService,
   type AcpPermissionDisposition,
   makeAcpClientPolicyGrants,
   unknownRecord,
@@ -387,6 +388,7 @@ export interface AcpAdapterV2Flavor {
    */
   readonly runtimeModeForSessionMode?: (modeId: string) => RuntimeMode | undefined;
   readonly clientFileSystem?: {
+    readonly allowedReadRoots?: ((cwd: string | null) => ReadonlyArray<string>) | undefined;
     readonly readTextFile: (
       request: EffectAcpSchema.ReadTextFileRequest,
       cwd: string | null,
@@ -1662,6 +1664,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const corePep = yield* Effect.serviceOption(AcpCorePepService);
   const { flavor, selfInvocation: self } = options;
   const readMcpContext = (threadId: ThreadId | null) =>
     threadId === null
@@ -1758,6 +1761,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             terminalEnvironmentBySessionId.set(sessionId, environment);
           }
         };
+        const terminalDispatches = new Map<
+          string,
+          { readonly projectId: string; readonly dispatchId: string }
+        >();
+        const reportTerminalDispatch = (
+          terminalId: string,
+          outcome: "UNKNOWN" | "NOT_APPLIED",
+        ): Effect.Effect<void> => {
+          if (Option.isNone(corePep)) return Effect.void;
+          const dispatch = terminalDispatches.get(terminalId);
+          if (dispatch === undefined) return Effect.void;
+          terminalDispatches.delete(terminalId);
+          return corePep.value.reportTerminalOutcome({ ...dispatch, outcome }).pipe(Effect.ignore);
+        };
         const clientTerminals: AcpClientTerminals | undefined =
           options.clientTerminals === undefined
             ? undefined
@@ -1765,6 +1782,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 defaultCwd: input.runtimePolicy.cwd ?? process.cwd(),
                 environment: options.clientTerminals.environment,
                 shellCommands: options.clientTerminals.shellCommands,
+                corePep: Option.getOrUndefined(corePep),
                 environmentForSession: (sessionId) => {
                   const remembered = terminalEnvironmentBySessionId.get(sessionId);
                   if (remembered !== undefined) return remembered;
@@ -1786,7 +1804,28 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
               );
         if (clientTerminals !== undefined) {
-          yield* Scope.addFinalizer(sessionScope, clientTerminals.disposeAll);
+          yield* Scope.addFinalizer(
+            sessionScope,
+            clientTerminals.disposeAll.pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (Option.isNone(corePep) || terminalDispatches.size === 0) {
+                    return Effect.void;
+                  }
+                  const entries = Array.from(terminalDispatches.values());
+                  terminalDispatches.clear();
+                  return Effect.forEach(
+                    entries,
+                    (entry) =>
+                      corePep.value
+                        .reportTerminalOutcome({ ...entry, outcome: "UNKNOWN" })
+                        .pipe(Effect.ignore),
+                    { discard: true },
+                  );
+                }),
+              ),
+            ),
+          );
         }
         const sessionScopedId = (sessionId: string, nativeId: string): string =>
           JSON.stringify([sessionId, nativeId]);
@@ -6272,12 +6311,64 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           if (clientTerminals === undefined) return;
           yield* targetRuntime.handleCreateTerminal((request) =>
-            guardClientTerminalCreate.pipe(Effect.andThen(clientTerminals.create(request))),
+            Option.isNone(corePep)
+              ? guardClientTerminalCreate.pipe(Effect.andThen(clientTerminals.create(request)))
+              : clientPolicyContext.pipe(
+                  Effect.flatMap(({ policy, turnKey }) => {
+                    const disposition = acpClientExecuteDisposition(policy);
+                    const clientGrantsAllowExecute = clientPolicyGrants.allowsExecute(turnKey);
+                    if (
+                      disposition === "deny" ||
+                      (disposition === "ask" && !clientGrantsAllowExecute)
+                    ) {
+                      return denyClientRequest(
+                        "terminal/create",
+                        disposition === "ask" ? "ask" : "deny",
+                      );
+                    }
+                    return corePep.value
+                      .mediateTerminalCreate({
+                        sessionId: request.sessionId,
+                        runtimePolicy: policy,
+                        turnKey,
+                        clientGrantsAllowExecute,
+                        request,
+                      })
+                      .pipe(
+                        Effect.flatMap((dispatch) =>
+                          clientTerminals.create(request).pipe(
+                            Effect.tapError(() =>
+                              corePep.value
+                                .reportTerminalOutcome({ ...dispatch, outcome: "NOT_APPLIED" })
+                                .pipe(Effect.ignore),
+                            ),
+                            Effect.tap((created) =>
+                              Effect.sync(() => {
+                                terminalDispatches.set(created.terminalId, dispatch);
+                              }),
+                            ),
+                          ),
+                        ),
+                      );
+                  }),
+                ),
           );
           yield* targetRuntime.handleTerminalOutput(clientTerminals.output);
-          yield* targetRuntime.handleTerminalWaitForExit(clientTerminals.waitForExit);
-          yield* targetRuntime.handleTerminalKill(clientTerminals.kill);
-          yield* targetRuntime.handleTerminalRelease(clientTerminals.release);
+          yield* targetRuntime.handleTerminalWaitForExit((request) =>
+            clientTerminals
+              .waitForExit(request)
+              .pipe(Effect.ensuring(reportTerminalDispatch(request.terminalId, "UNKNOWN"))),
+          );
+          yield* targetRuntime.handleTerminalKill((request) =>
+            clientTerminals
+              .kill(request)
+              .pipe(Effect.ensuring(reportTerminalDispatch(request.terminalId, "UNKNOWN"))),
+          );
+          yield* targetRuntime.handleTerminalRelease((request) =>
+            clientTerminals
+              .release(request)
+              .pipe(Effect.ensuring(reportTerminalDispatch(request.terminalId, "UNKNOWN"))),
+          );
         });
 
         const wireAcpRuntimeMcpHandlers = Effect.fnUntraced(function* (
@@ -6342,14 +6433,33 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (clientFileSystem !== undefined) {
             yield* targetRuntime.handleReadTextFile((request) =>
               clientPolicyContext.pipe(
-                Effect.flatMap(({ policy }) => clientFileSystem.readTextFile(request, policy.cwd)),
+                Effect.flatMap(({ policy }) =>
+                  Option.isSome(corePep)
+                    ? corePep.value.mediateReadTextFile({
+                        sessionId: request.sessionId,
+                        runtimePolicy: policy,
+                        request,
+                        allowedExtraRoots: clientFileSystem.allowedReadRoots?.(policy.cwd),
+                        fallbackRead: () => clientFileSystem.readTextFile(request, policy.cwd),
+                      })
+                    : clientFileSystem.readTextFile(request, policy.cwd),
+                ),
               ),
             );
             const writeTextFile = clientFileSystem.writeTextFile;
             if (writeTextFile !== undefined) {
               yield* targetRuntime.handleWriteTextFile((request) =>
                 clientPolicyContext.pipe(
-                  Effect.flatMap(({ policy }) => writeTextFile(request, policy.cwd)),
+                  Effect.flatMap(({ policy }) =>
+                    Option.isSome(corePep)
+                      ? corePep.value.mediateWriteTextFile({
+                          sessionId: request.sessionId,
+                          runtimePolicy: policy,
+                          request,
+                          fallbackWrite: () => writeTextFile(request, policy.cwd),
+                        })
+                      : writeTextFile(request, policy.cwd),
+                  ),
                 ),
               );
             }

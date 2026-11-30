@@ -56,6 +56,15 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    * it; adapters use it to refuse native mode choices a user makes beside Zain's own.
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
+  coreRuntimeGrant: Schema.optional(
+    Schema.Struct({
+      mediated: Schema.Boolean,
+      grantId: Schema.NullOr(Schema.NonEmptyString),
+      projectId: Schema.NonEmptyString,
+      effectiveMode: Schema.Literals(["manual", "auto", "skip"]),
+      allowBypassPermissions: Schema.Boolean,
+    }),
+  ),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 

@@ -24,7 +24,12 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
-import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
+import type {
+  UnsequencedProjectEvent,
+  ZainRunReceiptLinkInput,
+  ZainRunReceiptLinkStatus,
+  ZainRunReceiptStoredLink,
+} from "../persistence/OrchestrationEventStore.ts";
 import { projectDomainEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
@@ -194,6 +199,18 @@ export interface EventSinkV2Shape {
   readonly readByCommandId: (input: {
     readonly commandId: CommandId;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
+  readonly recordRunReceiptLink?:
+    | ((
+        input: ZainRunReceiptLinkInput,
+      ) => Effect.Effect<ZainRunReceiptStoredLink, EventSinkV2Error>)
+    | undefined;
+  readonly listRunReceiptLinks?:
+    | ((input?: {
+        readonly streamId?: string | undefined;
+        readonly dispatchId?: string | undefined;
+        readonly status?: ZainRunReceiptLinkStatus | undefined;
+      }) => Effect.Effect<ReadonlyArray<ZainRunReceiptStoredLink>, EventSinkV2Error>)
+    | undefined;
 }
 
 export class EventSinkV2 extends Context.Service<EventSinkV2, EventSinkV2Shape>()(
@@ -996,6 +1013,42 @@ const layerBase: Layer.Layer<
               }),
           ),
         ),
+      recordRunReceiptLink: (input) => {
+        if (eventStore.appendRunReceiptLink === undefined) {
+          return Effect.fail(
+            new EventSinkWriteError({
+              eventCount: 1,
+              cause: new Error("EventStoreV2.appendRunReceiptLink is unavailable"),
+            }),
+          );
+        }
+        return eventStore.appendRunReceiptLink(input).pipe(
+          Effect.mapError(
+            (cause) =>
+              new EventSinkWriteError({
+                eventCount: 1,
+                cause,
+              }),
+          ),
+        );
+      },
+      listRunReceiptLinks: (input) => {
+        if (eventStore.listRunReceiptLinks === undefined) {
+          return Effect.fail(
+            new EventSinkStreamError({
+              cause: new Error("EventStoreV2.listRunReceiptLinks is unavailable"),
+            }),
+          );
+        }
+        return eventStore.listRunReceiptLinks(input).pipe(
+          Effect.mapError(
+            (cause) =>
+              new EventSinkStreamError({
+                cause,
+              }),
+          ),
+        );
+      },
     } satisfies EventSinkV2Shape);
   }),
 );
