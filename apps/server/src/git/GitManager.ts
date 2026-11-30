@@ -84,6 +84,9 @@ import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type { GitManagerServiceError } from "@thehalfmoon/contracts";
+import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
+import { CoreSeamBypassService, mediateServerEffect } from "../coreBridge/CoreSeamMediation.ts";
+import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as SourceControlProvider from "@thehalfmoon/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@thehalfmoon/source-control-core/server/SourceControlRateLimit";
@@ -657,6 +660,10 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const capturedCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  const capturedEventStore = yield* Effect.serviceOption(OrchestrationEventStore);
+  const capturedProjectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  const capturedProjectionStore = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
 
   const sourceControlProvider = (cwd: string) => sourceControlProviders.resolve({ cwd });
   const changeRequestTermsFor = Effect.fn("GitManager.changeRequestTermsFor")(function* (
@@ -2360,7 +2367,7 @@ export const make = Effect.gen(function* () {
       phase: "pr",
       label: `Creating ${terms.singular}...`,
     });
-    yield* provider
+    const createPrEffect = provider
       .createChangeRequest({
         cwd,
         baseRefName: baseBranch,
@@ -2369,6 +2376,32 @@ export const make = Effect.gen(function* () {
         bodyFile,
       })
       .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)));
+    const bypass = Option.getOrUndefined(yield* Effect.serviceOption(CoreSeamBypassService));
+    if (bypass?.skipGitCoreGate === true) {
+      yield* createPrEffect;
+    } else {
+      yield* mediateServerEffect({
+        capturedCoreBridge,
+        capturedEventStore,
+        capturedProjectStore,
+        capturedProjectionStore,
+        projectId: cwd,
+        cwd,
+        streamId: cwd,
+        operationPrefix: "s7-pr-create",
+        effectClass: "git.pr.create",
+        exactTarget: `${cwd}:${headContext.preferredHeadSelector}->${baseBranch}`,
+        inputPayload: `${cwd}:${baseBranch}:${headContext.preferredHeadSelector}:${generated.title}`,
+        mapMediationError: (reason, cause) =>
+          new GitManagerError({
+            operation: "runPrStep",
+            cwd,
+            detail: reason,
+            ...(cause === undefined ? {} : { cause }),
+          }),
+        run: () => createPrEffect,
+      });
+    }
 
     // The PR already exists at this point, so a failed lookup only loses its metadata.
     const created = yield* findOpenPr(cwd, headContext).pipe(

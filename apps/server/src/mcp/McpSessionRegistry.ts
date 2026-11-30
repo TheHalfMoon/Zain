@@ -16,10 +16,11 @@ import * as McpProviderSession from "@thehalfmoon/provider-core/server/mcpSessio
 export interface McpCredentialRequest {
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;
-  /** False omits the preview capability wherever the token is honored. Defaults to full access. */
+  /** False omits the preview capability wherever the token is honored. Defaults to false (fail closed). */
   readonly browserToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
+  readonly coreGrantId?: string | undefined;
 }
 
 export interface McpIssuedCredential {
@@ -100,7 +101,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       const providerSessionId = yield* random.uuidV4();
       const rawToken = yield* random.randomBytes(32).pipe(Effect.map(tokenFromBytes), Effect.orDie);
       const tokenHash = yield* hashToken(rawToken);
-      const browserToolsAvailable = request.browserToolsAvailable ?? true;
+      const browserToolsAvailable = request.browserToolsAvailable ?? false;
       const scope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
         requestNamespace: providerSessionId,
@@ -109,6 +110,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           providerSessionId,
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
           subagent: request.subagent === true,
+          ...(request.coreGrantId === undefined ? {} : { coreGrantId: request.coreGrantId }),
         },
         client: undefined,
         capabilities: new Set<McpInvocationContext.McpCapability>([

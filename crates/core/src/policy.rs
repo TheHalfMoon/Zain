@@ -15,12 +15,13 @@ use std::path::Path;
 
 use zain_contracts::{PolicyRuleWire, ProtocolVersion};
 
-pub const MANDATORY_CRITICAL_SCOPES: [&str; 5] = [
+pub const MANDATORY_CRITICAL_SCOPES: [&str; 6] = [
     "out_of_worktree_write",
     "protected_ref_mutation",
     "unallowlisted_egress",
     "credential_store_access",
     "data_root_access",
+    "outside_mcp_write",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,21 +251,22 @@ fn lexical_normalize_path(raw: &str) -> String {
     };
 
     let bytes = stripped.as_bytes();
-    let (prefix, rooted, tail) = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        let drive = &stripped[..2];
-        let rest = &stripped[2..];
-        if let Some(after_slash) = rest.strip_prefix('/') {
-            (drive.to_string(), true, after_slash)
+    let (prefix, rooted, tail) =
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            let drive = &stripped[..2];
+            let rest = &stripped[2..];
+            if let Some(after_slash) = rest.strip_prefix('/') {
+                (drive.to_string(), true, after_slash)
+            } else {
+                (drive.to_string(), false, rest)
+            }
+        } else if let Some(rest) = stripped.strip_prefix("//") {
+            ("//".to_string(), true, rest)
+        } else if let Some(rest) = stripped.strip_prefix('/') {
+            (String::new(), true, rest)
         } else {
-            (drive.to_string(), false, rest)
-        }
-    } else if let Some(rest) = stripped.strip_prefix("//") {
-        ("//".to_string(), true, rest)
-    } else if let Some(rest) = stripped.strip_prefix('/') {
-        (String::new(), true, rest)
-    } else {
-        (String::new(), false, stripped.as_str())
-    };
+            (String::new(), false, stripped.as_str())
+        };
 
     let mut stack: Vec<&str> = Vec::new();
     for seg in tail.split('/') {
@@ -349,10 +351,7 @@ fn targets_data_root_impl(
             };
             let norm_segs: Vec<&str> = path_part.split('/').filter(|s| !s.is_empty()).collect();
             if norm_segs.first() == Some(&"..") || is_drive_relative {
-                let rest: Vec<&str> = norm_segs
-                    .into_iter()
-                    .skip_while(|s| *s == "..")
-                    .collect();
+                let rest: Vec<&str> = norm_segs.into_iter().skip_while(|s| *s == "..").collect();
                 let root_segs: Vec<&str> = root_norm
                     .split('/')
                     .filter(|s| !s.is_empty() && !s.ends_with(':'))
@@ -376,11 +375,16 @@ fn is_hard_blocked_browser_effect(effect_class: &str, scopes: &[String]) -> bool
         effect_class,
         "browser.payment"
             | "browser.credential"
+            | "browser.credential.fill"
             | "browser.account.create"
             | "browser.download.executable"
     ) || effect_class.starts_with("browser.preview.")
+        || effect_class.starts_with("browser.payment.")
+        || effect_class.starts_with("browser.credential.")
         || (effect_class.starts_with("browser.")
-            && scopes.iter().any(|s| s == "credential_store_access"))
+            && scopes
+                .iter()
+                .any(|s| s == "credential_store_access" || s == "executable_download"))
 }
 
 fn is_read_only_safe_class(effect_class: &str) -> bool {
@@ -391,6 +395,14 @@ fn is_read_only_safe_class(effect_class: &str) -> bool {
 }
 
 pub fn evaluate_policy(policy: &ProjectPolicy, input: &PolicyEvalInput<'_>) -> PolicyDecision {
+    evaluate_policy_impl(policy, input, false)
+}
+
+pub(crate) fn evaluate_policy_impl(
+    policy: &ProjectPolicy,
+    input: &PolicyEvalInput<'_>,
+    skip_browser_floor: bool,
+) -> PolicyDecision {
     // 1. Unconditional safety floor: protected data-root & browser hard blocks.
     if targets_data_root(input.exact_target, input.scopes, input.data_root) {
         return PolicyDecision::Deny {
@@ -398,7 +410,7 @@ pub fn evaluate_policy(policy: &ProjectPolicy, input: &PolicyEvalInput<'_>) -> P
             rule_id: Some("floor:data_root".to_string()),
         };
     }
-    if is_hard_blocked_browser_effect(input.effect_class, input.scopes) {
+    if !skip_browser_floor && is_hard_blocked_browser_effect(input.effect_class, input.scopes) {
         return PolicyDecision::Deny {
             reason: "browser_hard_block_floor".to_string(),
             rule_id: Some("floor:browser".to_string()),
@@ -556,11 +568,7 @@ mod tests {
             &[],
             Some(root),
         ));
-        assert!(targets_data_root(
-            r"c:core-data\custom.db",
-            &[],
-            Some(root),
-        ));
+        assert!(targets_data_root(r"c:core-data\custom.db", &[], Some(root),));
         assert!(targets_data_root(
             r"\??\C:\Users\Dev\AppData\core-data\custom.db",
             &[],
@@ -591,5 +599,45 @@ mod tests {
             !targets_data_root_impl(r"c:..\AppData\core-data\custom.db", &[], Some(root), true),
             "mutation control: disabling lexical normalization must expose drive-relative escape"
         );
+    }
+
+    #[test]
+    fn mutation_control_brw_p02_skip_browser_floor_allows_payment_in_skip_mode() {
+        let mut policy = ProjectPolicy::default_for_project("proj-brw", PermissionMode::Skip);
+        policy.has_explicit_store_entry = true;
+        for effect_class in [
+            "browser.payment",
+            "browser.credential",
+            "browser.account.create",
+            "browser.download.executable",
+            "browser.preview.navigate",
+        ] {
+            let input = PolicyEvalInput {
+                protocol_version: ProtocolVersion::V2,
+                effect_class,
+                exact_target: "https://example.test/checkout",
+                scopes: &[],
+                requested_mode: Some(PermissionMode::Skip),
+                explicit_decision: Some(ExplicitDecision::Allow),
+                data_root: None,
+            };
+            assert!(
+                matches!(
+                    evaluate_policy_impl(&policy, &input, false),
+                    PolicyDecision::Deny {
+                        rule_id: Some(ref rule_id),
+                        ..
+                    } if rule_id == "floor:browser"
+                ),
+                "hard-blocked browser class `{effect_class}` must be denied in Skip mode"
+            );
+            assert!(
+                matches!(
+                    evaluate_policy_impl(&policy, &input, true),
+                    PolicyDecision::Allow { .. }
+                ),
+                "BRW-P02 mutation control: skipping browser floor must expose Skip bypass for `{effect_class}`"
+            );
+        }
     }
 }

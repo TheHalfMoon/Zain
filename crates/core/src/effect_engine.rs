@@ -21,7 +21,7 @@ use zain_contracts::{
     ReconciledDispatchOutcomeWire,
 };
 
-use crate::ledger::{LedgerStore, LedgerStoreError, StoredDispatch, StoredPolicy};
+use crate::ledger::{LedgerStore, LedgerStoreError, StoredDispatch, StoredGrant, StoredPolicy};
 use crate::policy::{
     ExplicitDecision, PermissionMode, PolicyDecision, PolicyEvalInput, PolicyRule, ProjectPolicy,
     evaluate_policy,
@@ -138,9 +138,7 @@ impl ContentObservation {
 pub enum EffectError {
     InvalidInput(String),
     SecretBoundaryViolation(String),
-    OperationInputConflict {
-        logical_operation_id: String,
-    },
+    OperationInputConflict { logical_operation_id: String },
     InvalidGrant(String),
     InvalidDispatch(String),
     PolicyDenied(String),
@@ -229,7 +227,10 @@ fn contains_raw_secret(value: &str) -> bool {
     }
     if let Some(pos) = value.find("AKIA") {
         let rest = &value[pos + 4..];
-        let alnum_len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric()).count();
+        let alnum_len = rest
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric())
+            .count();
         if alnum_len >= 12 {
             return true;
         }
@@ -496,6 +497,9 @@ fn propose_effect_impl(
     if let Some(val) = payload.mediation.as_deref() {
         check_fields.push(("mediation", val));
     }
+    if let Some(val) = payload.authorization_grant_id.as_deref() {
+        check_fields.push(("authorization_grant_id", val));
+    }
     for s in &scopes {
         check_fields.push(("scopes", s));
     }
@@ -504,10 +508,9 @@ fn propose_effect_impl(
     }
 
     let requested_mode = match payload.permission_mode.as_deref() {
-        Some(raw) => Some(
-            PermissionMode::parse(raw)
-                .ok_or_else(|| EffectError::InvalidInput(format!("unknown permission_mode `{raw}`")))?,
-        ),
+        Some(raw) => Some(PermissionMode::parse(raw).ok_or_else(|| {
+            EffectError::InvalidInput(format!("unknown permission mode `{raw}`"))
+        })?),
         None => None,
     };
     let explicit_decision = match payload.explicit_decision.as_deref() {
@@ -516,9 +519,41 @@ fn propose_effect_impl(
     };
 
     let logical_operation_id = resolve_logical_operation_id(payload, principal_wire)?;
+    let caller_principal_id = payload.principal_id.as_deref().unwrap_or(principal_wire);
+    let existing = store.get_grant_by_operation(&logical_operation_id)?;
+
+    if existing.is_none()
+        && scopes.iter().any(|s| s == "outside_mcp_write")
+        && payload.authorization_grant_id.is_none()
+        && explicit_decision == Some(ExplicitDecision::Allow)
+    {
+        return Err(EffectError::InvalidGrant(
+            "outside_mcp_write requires a validated authorization_grant_id or prior REQUIRE_APPROVAL grant"
+                .to_string(),
+        ));
+    }
+
+    let effective_explicit_decision =
+        match (explicit_decision, payload.authorization_grant_id.as_deref()) {
+            (Some(ExplicitDecision::Deny), _) => Some(ExplicitDecision::Deny),
+            (_, Some(raw_grant_id)) => {
+                validate_authorization_grant(
+                    store,
+                    protocol_version,
+                    project_id,
+                    effect_class,
+                    exact_target,
+                    caller_principal_id,
+                    data_root,
+                    raw_grant_id,
+                )?;
+                Some(ExplicitDecision::Allow)
+            }
+            (other, None) => other,
+        };
 
     // OPID-01 / 17 §6: check existing grant for logical_operation_id before evaluating or writing.
-    if let Some(existing) = store.get_grant_by_operation(&logical_operation_id)? {
+    if let Some(existing) = existing {
         let existing_scopes: Vec<String> =
             serde_json::from_str(&existing.scopes_json).unwrap_or_default();
         let existing_handles: Vec<String> =
@@ -535,10 +570,10 @@ fn propose_effect_impl(
                 logical_operation_id,
             });
         }
-        if !(existing.decision == "REQUIRE_APPROVAL" && explicit_decision.is_some()) {
+        if !(existing.decision == "REQUIRE_APPROVAL" && effective_explicit_decision.is_some()) {
             if enforce_opid_conflict_guard
                 && existing.explicit_decision.as_deref()
-                    != explicit_decision.map(ExplicitDecision::as_str)
+                    != effective_explicit_decision.map(ExplicitDecision::as_str)
             {
                 return Err(EffectError::OperationInputConflict {
                     logical_operation_id,
@@ -569,7 +604,7 @@ fn propose_effect_impl(
             exact_target,
             scopes: &scopes,
             requested_mode,
-            explicit_decision,
+            explicit_decision: effective_explicit_decision,
             data_root,
         },
     );
@@ -584,7 +619,7 @@ fn propose_effect_impl(
     let ts_ms = now_millis();
     let expires_at_ms = payload.ttl_ms.map(|ttl| ts_ms.saturating_add(ttl));
     let mediation = payload.mediation.as_deref().unwrap_or("MEDIATED");
-    let principal_id = payload.principal_id.as_deref().unwrap_or(principal_wire);
+    let principal_id = caller_principal_id;
     let mission_id = payload.mission_id.as_deref().unwrap_or("");
 
     // Deterministic grant id on ALLOW (empty on non-ALLOW so callers cannot dispatch).
@@ -619,7 +654,8 @@ fn propose_effect_impl(
         "scopes": scopes,
         "secret_handles": handles,
         "permission_mode": requested_mode.map(PermissionMode::as_str),
-        "explicit_decision": explicit_decision.map(ExplicitDecision::as_str),
+        "explicit_decision": effective_explicit_decision.map(ExplicitDecision::as_str),
+        "authorization_grant_id": payload.authorization_grant_id,
         "decision": decision_str,
         "grant_id": pre_grant_id,
         "replay_class": replay_class.as_str(),
@@ -647,6 +683,111 @@ fn propose_effect_impl(
         logical_operation_id: Some(logical_operation_id),
         policy_reason: Some(policy_reason),
     })
+}
+
+fn revalidate_grant_against_policy(
+    store: &LedgerStore,
+    protocol_version: ProtocolVersion,
+    project_id: &str,
+    data_root: Option<&Path>,
+    grant: &StoredGrant,
+) -> Result<PolicyDecision, EffectError> {
+    let current_policy = load_project_policy(store, project_id)?;
+    let scopes: Vec<String> = serde_json::from_str(&grant.scopes_json).unwrap_or_default();
+    let explicit = grant
+        .explicit_decision
+        .as_deref()
+        .and_then(|s| ExplicitDecision::parse(s).ok());
+    let grant_requested_mode = store
+        .get_event_payload_json(grant.created_seq)?
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|value| {
+            value
+                .get("permission_mode")
+                .and_then(|v| v.as_str())
+                .and_then(PermissionMode::parse)
+        });
+    Ok(evaluate_policy(
+        &current_policy,
+        &PolicyEvalInput {
+            protocol_version,
+            effect_class: &grant.effect_class,
+            exact_target: &grant.exact_target,
+            scopes: &scopes,
+            requested_mode: grant_requested_mode,
+            explicit_decision: explicit,
+            data_root,
+        },
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_authorization_grant(
+    store: &LedgerStore,
+    protocol_version: ProtocolVersion,
+    project_id: &str,
+    effect_class: &str,
+    exact_target: &str,
+    caller_principal_id: &str,
+    data_root: Option<&Path>,
+    raw_grant_id: &str,
+) -> Result<(), EffectError> {
+    let auth_grant_id = require_nonempty("authorization_grant_id", raw_grant_id)?;
+    let auth_grant = store.get_grant_by_id(auth_grant_id)?.ok_or_else(|| {
+        EffectError::InvalidGrant(format!("unknown authorization_grant_id `{auth_grant_id}`"))
+    })?;
+    if auth_grant.decision != "ALLOW" {
+        return Err(EffectError::InvalidGrant(format!(
+            "authorization_grant_id `{auth_grant_id}` decision is `{}`, not ALLOW",
+            auth_grant.decision
+        )));
+    }
+    if auth_grant.project_id != project_id {
+        return Err(EffectError::InvalidGrant(format!(
+            "authorization_grant_id `{auth_grant_id}` does not belong to project `{project_id}`"
+        )));
+    }
+    if let Some(expires) = auth_grant.expires_at_ms
+        && now_millis() > expires
+    {
+        return Err(EffectError::InvalidGrant(format!(
+            "authorization_grant_id `{auth_grant_id}` expired"
+        )));
+    }
+
+    let is_scoped_mcp_grant = auth_grant.effect_class == "mcp.client.grant"
+        && caller_principal_id
+            .strip_prefix("mcp-client:")
+            .is_some_and(|session_id| {
+                !session_id.is_empty()
+                    && auth_grant.exact_target
+                        == format!("{session_id}:{effect_class}:{exact_target}")
+            });
+    let is_direct_op_grant = auth_grant.effect_class == effect_class
+        && auth_grant.exact_target == exact_target
+        && auth_grant.principal_id == caller_principal_id
+        && auth_grant.dispatched_count == 0;
+    if !is_scoped_mcp_grant && !is_direct_op_grant {
+        return Err(EffectError::InvalidGrant(format!(
+            "authorization_grant_id `{auth_grant_id}` is not bound to caller `{caller_principal_id}` target `{effect_class}:{exact_target}`"
+        )));
+    }
+
+    if let PolicyDecision::Deny { reason, .. } | PolicyDecision::RequireApproval { reason } =
+        revalidate_grant_against_policy(
+            store,
+            protocol_version,
+            project_id,
+            data_root,
+            &auth_grant,
+        )?
+    {
+        return Err(EffectError::InvalidGrant(format!(
+            "authorization_grant_id `{auth_grant_id}` no longer permitted by policy: {reason}"
+        )));
+    }
+
+    Ok(())
 }
 
 pub fn dispatch_effect(
@@ -721,33 +862,13 @@ fn dispatch_effect_impl(
 
     // T13: revalidate against current project policy before emitting dispatch_id.
     if enforce_policy_revalidation {
-        let current_policy = load_project_policy(store, project_id)?;
-        let scopes: Vec<String> = serde_json::from_str(&grant.scopes_json).unwrap_or_default();
-        let explicit = grant
-            .explicit_decision
-            .as_deref()
-            .and_then(|s| ExplicitDecision::parse(s).ok());
-        let grant_requested_mode = store
-            .get_event_payload_json(grant.created_seq)?
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|value| {
-                value
-                    .get("permission_mode")
-                    .and_then(|v| v.as_str())
-                    .and_then(PermissionMode::parse)
-            });
-        let revalidated = evaluate_policy(
-            &current_policy,
-            &PolicyEvalInput {
-                protocol_version,
-                effect_class: &grant.effect_class,
-                exact_target: &grant.exact_target,
-                scopes: &scopes,
-                requested_mode: grant_requested_mode,
-                explicit_decision: explicit,
-                data_root,
-            },
-        );
+        let revalidated = revalidate_grant_against_policy(
+            store,
+            protocol_version,
+            project_id,
+            data_root,
+            &grant,
+        )?;
         if !matches!(revalidated, PolicyDecision::Allow { .. }) {
             let reason = match revalidated {
                 PolicyDecision::Deny { reason, .. } => reason,
@@ -836,9 +957,9 @@ pub fn report_effect(
         validate_no_raw_secrets(&[("postcondition_digest", digest)], &[])?;
     }
 
-    let dispatch = store
-        .get_dispatch(dispatch_id)?
-        .ok_or_else(|| EffectError::InvalidDispatch(format!("unknown dispatch_id `{dispatch_id}`")))?;
+    let dispatch = store.get_dispatch(dispatch_id)?.ok_or_else(|| {
+        EffectError::InvalidDispatch(format!("unknown dispatch_id `{dispatch_id}`"))
+    })?;
     if dispatch.project_id != project_id {
         return Err(EffectError::InvalidDispatch(format!(
             "dispatch `{dispatch_id}` does not belong to project `{project_id}`"
@@ -937,16 +1058,28 @@ pub fn reconcile_effects(
     if let Some(ev) = &payload.evidence {
         let mut fields: Vec<(&str, &str)> = Vec::new();
         for (name, opt) in [
-            ("recorded_staged_object_id", ev.recorded_staged_object_id.as_deref()),
-            ("recorded_preimage_object_id", ev.recorded_preimage_object_id.as_deref()),
-            ("current_target_object_id", ev.current_target_object_id.as_deref()),
+            (
+                "recorded_staged_object_id",
+                ev.recorded_staged_object_id.as_deref(),
+            ),
+            (
+                "recorded_preimage_object_id",
+                ev.recorded_preimage_object_id.as_deref(),
+            ),
+            (
+                "current_target_object_id",
+                ev.current_target_object_id.as_deref(),
+            ),
             ("expected_old_oid", ev.expected_old_oid.as_deref()),
             ("expected_new_oid", ev.expected_new_oid.as_deref()),
             ("current_ref_oid", ev.current_ref_oid.as_deref()),
             ("remote_ref_oid", ev.remote_ref_oid.as_deref()),
             ("pinned_head_sha", ev.pinned_head_sha.as_deref()),
             ("current_pr_head_sha", ev.current_pr_head_sha.as_deref()),
-            ("idempotency_key_result", ev.idempotency_key_result.as_deref()),
+            (
+                "idempotency_key_result",
+                ev.idempotency_key_result.as_deref(),
+            ),
         ] {
             if let Some(val) = opt {
                 fields.push((name, val));
@@ -1198,7 +1331,10 @@ mod tests {
             Some(&dir),
         )
         .expect_err("changed scopes must trigger OPID-01 conflict");
-        assert!(matches!(conflict, EffectError::OperationInputConflict { .. }));
+        assert!(matches!(
+            conflict,
+            EffectError::OperationInputConflict { .. }
+        ));
 
         let bypassed = propose_effect_impl(
             &mut store,
@@ -1315,6 +1451,272 @@ mod tests {
             false,
         )
         .expect("mutation control: disabling T13 revalidation allows stale grant dispatch");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t4_outside_mcp_write_mandatory_scope_and_grant_binding() {
+        let dir = temp_dir("t4-outside-mcp");
+        let mut store = LedgerStore::open(&dir).expect("open ledger");
+        set_project_policy(
+            &mut store,
+            &PolicySetRequestPayload {
+                project_id: "proj-t4".to_string(),
+                mode: "auto".to_string(),
+                rules: vec![PolicyRuleWire {
+                    id: "allow-star".to_string(),
+                    effect_class_prefix: "*".to_string(),
+                    target_contains: None,
+                    scope: None,
+                    effect: "allow".to_string(),
+                }],
+                extra_critical_scopes: vec![],
+            },
+            "desktop_host",
+        )
+        .expect("set wildcard allow policy");
+        let epoch = FencingEpoch::new(1);
+
+        // 1. Even with a wildcard Allow rule, outside_mcp_write is mandatory critical -> REQUIRE_APPROVAL.
+        let ungranted = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &EffectProposeRequestPayload {
+                logical_operation_id: "t4-ungranted".to_string(),
+                effect_class: "mcp.write.probe".to_string(),
+                exact_target: "probe".to_string(),
+                input_digest: "a".repeat(64),
+                project_id: "proj-t4".to_string(),
+                principal_id: Some("mcp-client:sess-1".to_string()),
+                permission_mode: Some("manual".to_string()),
+                scopes: Some(vec!["outside_mcp_write".to_string()]),
+                ..Default::default()
+            },
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect("ungranted propose succeeds with REQUIRE_APPROVAL");
+        assert_eq!(ungranted.decision, "REQUIRE_APPROVAL");
+        assert!(ungranted.grant_id.is_empty());
+
+        // 2. Raw explicit_decision ALLOW without validated authorization_grant_id on fresh outside_mcp_write is rejected.
+        let raw_allow_err = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &EffectProposeRequestPayload {
+                logical_operation_id: "t4-raw-allow".to_string(),
+                effect_class: "mcp.write.probe".to_string(),
+                exact_target: "probe".to_string(),
+                input_digest: "b".repeat(64),
+                project_id: "proj-t4".to_string(),
+                principal_id: Some("mcp-client:sess-1".to_string()),
+                permission_mode: Some("manual".to_string()),
+                scopes: Some(vec!["outside_mcp_write".to_string()]),
+                explicit_decision: Some("ALLOW".to_string()),
+                ..Default::default()
+            },
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect_err("raw ALLOW without authorization_grant_id must fail");
+        assert!(matches!(raw_allow_err, EffectError::InvalidGrant(_)));
+
+        // 3. Issue a valid scoped mcp.client.grant for sess-1 + mcp.write.probe:probe.
+        let cap_grant = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &EffectProposeRequestPayload {
+                logical_operation_id: "t4-cap-grant".to_string(),
+                effect_class: "mcp.client.grant".to_string(),
+                exact_target: "sess-1:mcp.write.probe:probe".to_string(),
+                input_digest: "c".repeat(64),
+                project_id: "proj-t4".to_string(),
+                principal_id: Some("workbench-user".to_string()),
+                permission_mode: Some("auto".to_string()),
+                explicit_decision: Some("ALLOW".to_string()),
+                ..Default::default()
+            },
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect("issue cap grant");
+        assert_eq!(cap_grant.decision, "ALLOW");
+
+        let authorized = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &EffectProposeRequestPayload {
+                logical_operation_id: "t4-authorized".to_string(),
+                effect_class: "mcp.write.probe".to_string(),
+                exact_target: "probe".to_string(),
+                input_digest: "d".repeat(64),
+                project_id: "proj-t4".to_string(),
+                principal_id: Some("mcp-client:sess-1".to_string()),
+                permission_mode: Some("manual".to_string()),
+                scopes: Some(vec!["outside_mcp_write".to_string()]),
+                authorization_grant_id: Some(cap_grant.grant_id.clone()),
+                ..Default::default()
+            },
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect("valid authorization_grant_id authorizes outside_mcp_write");
+        assert_eq!(authorized.decision, "ALLOW");
+
+        // 4. Forged grant id, wrong session, wrong class, wrong target, wrong project, and expired grant all fail.
+        for (op, proj, sess, cls, tgt, gid) in [
+            (
+                "t4-forged",
+                "proj-t4",
+                "mcp-client:sess-1",
+                "mcp.write.probe",
+                "probe",
+                "grant-forged-1234",
+            ),
+            (
+                "t4-wrong-session",
+                "proj-t4",
+                "mcp-client:sess-other",
+                "mcp.write.probe",
+                "probe",
+                cap_grant.grant_id.as_str(),
+            ),
+            (
+                "t4-wrong-class",
+                "proj-t4",
+                "mcp-client:sess-1",
+                "mcp.write.other",
+                "probe",
+                cap_grant.grant_id.as_str(),
+            ),
+            (
+                "t4-wrong-target",
+                "proj-t4",
+                "mcp-client:sess-1",
+                "mcp.write.probe",
+                "other",
+                cap_grant.grant_id.as_str(),
+            ),
+            (
+                "t4-wrong-proj",
+                "proj-other",
+                "mcp-client:sess-1",
+                "mcp.write.probe",
+                "probe",
+                cap_grant.grant_id.as_str(),
+            ),
+        ] {
+            let err = propose_effect(
+                &mut store,
+                ProtocolVersion::V2,
+                epoch,
+                &EffectProposeRequestPayload {
+                    logical_operation_id: op.to_string(),
+                    effect_class: cls.to_string(),
+                    exact_target: tgt.to_string(),
+                    input_digest: "e".repeat(64),
+                    project_id: proj.to_string(),
+                    principal_id: Some(sess.to_string()),
+                    permission_mode: Some("manual".to_string()),
+                    scopes: Some(vec!["outside_mcp_write".to_string()]),
+                    authorization_grant_id: Some(gid.to_string()),
+                    ..Default::default()
+                },
+                "desktop_host",
+                Some(&dir),
+            )
+            .expect_err("forged or mismatched grant must fail");
+            assert!(matches!(err, EffectError::InvalidGrant(_)), "{op}");
+        }
+
+        let short_grant = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &EffectProposeRequestPayload {
+                logical_operation_id: "t4-short-grant".to_string(),
+                effect_class: "mcp.client.grant".to_string(),
+                exact_target: "sess-1:mcp.write.probe:probe".to_string(),
+                input_digest: "f".repeat(64),
+                project_id: "proj-t4".to_string(),
+                principal_id: Some("workbench-user".to_string()),
+                permission_mode: Some("auto".to_string()),
+                explicit_decision: Some("ALLOW".to_string()),
+                ttl_ms: Some(1),
+                ..Default::default()
+            },
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect("issue short-lived grant");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let expired_err = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &EffectProposeRequestPayload {
+                logical_operation_id: "t4-expired".to_string(),
+                effect_class: "mcp.write.probe".to_string(),
+                exact_target: "probe".to_string(),
+                input_digest: "0".repeat(64),
+                project_id: "proj-t4".to_string(),
+                principal_id: Some("mcp-client:sess-1".to_string()),
+                permission_mode: Some("manual".to_string()),
+                scopes: Some(vec!["outside_mcp_write".to_string()]),
+                authorization_grant_id: Some(short_grant.grant_id),
+                ..Default::default()
+            },
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect_err("expired grant must fail");
+        assert!(matches!(expired_err, EffectError::InvalidGrant(_)));
+
+        // 5. Explicit Blocked rule still overrides a valid authorization_grant_id.
+        set_project_policy(
+            &mut store,
+            &PolicySetRequestPayload {
+                project_id: "proj-t4".to_string(),
+                mode: "auto".to_string(),
+                rules: vec![PolicyRuleWire {
+                    id: "block-probe".to_string(),
+                    effect_class_prefix: "mcp.write.probe".to_string(),
+                    target_contains: None,
+                    scope: None,
+                    effect: "blocked".to_string(),
+                }],
+                extra_critical_scopes: vec![],
+            },
+            "desktop_host",
+        )
+        .expect("set blocked rule");
+        let denied = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &EffectProposeRequestPayload {
+                logical_operation_id: "t4-blocked-overrides-grant".to_string(),
+                effect_class: "mcp.write.probe".to_string(),
+                exact_target: "probe".to_string(),
+                input_digest: "1".repeat(64),
+                project_id: "proj-t4".to_string(),
+                principal_id: Some("mcp-client:sess-1".to_string()),
+                permission_mode: Some("manual".to_string()),
+                scopes: Some(vec!["outside_mcp_write".to_string()]),
+                authorization_grant_id: Some(cap_grant.grant_id),
+                ..Default::default()
+            },
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect("blocked rule returns DENY decision");
+        assert_eq!(denied.decision, "DENY");
 
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);

@@ -1,8 +1,12 @@
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NetAddress from "effect/net/NetAddress";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { AgentScope } from "@thehalfmoon/shared/AgentScope";
+import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import {
   EnvironmentId,
   type ModelSelection,
@@ -53,6 +57,8 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
+import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
+import { CoreSeamBypassService } from "../coreBridge/CoreSeamMediation.ts";
 import * as ProviderAdapter from "@thehalfmoon/provider-core/server/ProviderAdapter";
 
 const layerTestDatabase = SqlitePersistence.layerMemory;
@@ -589,6 +595,7 @@ function layerTest(input: {
   readonly scopeCloseReached?: Deferred.Deferred<void>;
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
+  readonly coreBridgeLayer?: Layer.Layer<CoreBridgeService>;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -671,6 +678,7 @@ function layerTest(input: {
           layerTestStores,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
+          ...(input.coreBridgeLayer === undefined ? [] : [input.coreBridgeLayer]),
         ),
       ),
     ),
@@ -1963,6 +1971,116 @@ it.effect("ProviderSessionManagerV2 fails browser access closed for a missing pr
     assert.isDefined(captured);
     assert.equal(captured?.browserToolsAvailable, false);
   }),
+);
+
+it.live(
+  "Y-01 / BRW-P01: ProviderSessionManagerV2 disables agent preview capability and mediates mcp.session.issue under real Core",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const corePath = [
+          "D:\\zain-build\\cargo-target\\debug\\zain-core.exe",
+          NodePath.resolve(import.meta.dirname, "../../../..", "resources/zain-core/zain-core.exe"),
+          "D:\\zain-build\\cargo-target\\release\\zain-core.exe",
+        ].find((candidate) => NodeFS.existsSync(candidate));
+        if (corePath === undefined) {
+          throw new Error(
+            "Compiled zain-core.exe is required for Y-01 ProviderSessionManager test.",
+          );
+        }
+        const tmpRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zain-psm-y01-"));
+        try {
+          const coreBridgeLayer = CoreBridgeService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Environment, {
+                  ...process.env,
+                  ZAIN_CORE_PATH: corePath,
+                  ZAIN_CORE_DATA_ROOT: NodePath.join(tmpRoot, "core-data"),
+                  ZAIN_REQUIRE_CORE_MEDIATION: "1",
+                }),
+                Layer.succeed(HostProcess.Platform, HostProcess.Platform.defaultValue()),
+                Layer.succeed(HostProcess.HomeDirectory, tmpRoot),
+              ),
+            ),
+          );
+
+          const runScenario = (allowAgentBrowserInR1: boolean) =>
+            Effect.gen(function* () {
+              const state = yield* Ref.make(emptyState);
+              const mcpConfigs = yield* Ref.make<
+                ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+              >([]);
+              const baseLayer = Layer.mergeAll(
+                layerTest({
+                  state,
+                  idleTimeoutMs: 1_000,
+                  mcpConfigs,
+                  serverSettingsLayer: ServerSettings.layerTest({
+                    enableAgentBrowserAccess: true,
+                  }).pipe(Layer.orDie),
+                  coreBridgeLayer,
+                }),
+                coreBridgeLayer,
+              );
+              return yield* Effect.gen(function* () {
+                const eventSink = yield* EventSink.EventSinkV2;
+                const idAllocator = yield* IdAllocator.IdAllocatorV2;
+                const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+                const registry = yield* McpSessionRegistry.McpSessionRegistry;
+                const bridge = yield* CoreBridgeService;
+                yield* bridge.ensureStartupReady;
+                const now = yield* DateTime.now;
+                const threadId = ThreadId.make(
+                  allowAgentBrowserInR1
+                    ? "thread-psm-y01-mutant-allow"
+                    : "thread-psm-y01-enforced-deny",
+                );
+                const providerSessionId = yield* idAllocator.allocate.providerSession({
+                  providerInstanceId: modelSelection.instanceId,
+                  threadId,
+                });
+                yield* eventSink.write({
+                  events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+                });
+                const openCall = manager.open({
+                  threadId,
+                  providerSessionId,
+                  modelSelection,
+                  runtimePolicy,
+                });
+                yield* allowAgentBrowserInR1
+                  ? openCall.pipe(
+                      Effect.provideService(CoreSeamBypassService, { allowAgentBrowserInR1: true }),
+                    )
+                  : openCall;
+
+                const captured = (yield* Ref.get(mcpConfigs))[0];
+                const token = captured?.authorizationHeader.replace(/^Bearer\s+/, "");
+                const resolved = token ? yield* registry.resolve(token) : undefined;
+                const exported = yield* bridge.exportLedgerJsonl(undefined);
+                yield* manager.close(providerSessionId);
+                return { captured, resolved, exported };
+              }).pipe(Effect.provide(baseLayer));
+            });
+
+          const enforced = yield* runScenario(false);
+          assert.equal(enforced.captured?.browserToolsAvailable, false);
+          assert.equal(enforced.resolved?.capabilities.has("preview"), false);
+          assert.isString(enforced.resolved?.thread.coreGrantId);
+          assert.isAbove(enforced.resolved?.thread.coreGrantId?.length ?? 0, 0);
+          assert.include(enforced.exported.jsonl, '"effect_class":"mcp.session.issue"');
+          assert.include(enforced.exported.jsonl, '"outcome":"APPLIED"');
+
+          // Mutation control: allowAgentBrowserInR1 bypass re-enables agent preview capability.
+          const mutant = yield* runScenario(true);
+          assert.equal(mutant.captured?.browserToolsAvailable, true);
+          assert.equal(mutant.resolved?.capabilities.has("preview"), true);
+        } finally {
+          NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+      }),
+    ),
 );
 
 it.effect("ProviderSessionManagerV2 revokes MCP credentials when release persistence fails", () =>

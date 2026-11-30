@@ -21,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { CoreCallerAuthority } from "../coreBridge/CoreSeamMediation.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -466,6 +467,12 @@ export const make = Effect.gen(function* () {
       terminalId,
       onStartupPrompt: observed?.flushPartialLine ?? Effect.void,
     });
+    const setupScriptAuthority = {
+      kind: "zain-system" as const,
+      principalId: "project-setup-script-runner",
+      missionId: String(input.threadId),
+      projectId: String(project.id),
+    };
     const { completionShell, commandLine } = yield* Effect.gen(function* () {
       const shell = yield* terminalManager
         .open({
@@ -476,6 +483,7 @@ export const make = Effect.gen(function* () {
           env: { ...env, NO_COLOR: "1", FORCE_COLOR: "0" },
         })
         .pipe(
+          Effect.provideService(CoreCallerAuthority, setupScriptAuthority),
           Effect.andThen(() =>
             terminalManager
               .getShell({ threadId: input.threadId, terminalId })
@@ -528,11 +536,13 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((shell) =>
         shell === "exited" || commandLine === null
           ? Effect.void
-          : terminalManager.write({
-              threadId: input.threadId,
-              terminalId,
-              data: projectScriptTerminalInput(commandLine),
-            }),
+          : terminalManager
+              .write({
+                threadId: input.threadId,
+                terminalId,
+                data: projectScriptTerminalInput(commandLine),
+              })
+              .pipe(Effect.provideService(CoreCallerAuthority, setupScriptAuthority)),
       ),
       Effect.catchCause((cause) =>
         Effect.logWarning("project script command was not written", {

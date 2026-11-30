@@ -140,10 +140,23 @@ pub struct ChunkFrame {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChunkReassemblyError {
-    UnexpectedSeq { stream_id: u64, expected: u32, got: u32 },
-    Oversized { stream_id: u64, bytes: usize, max: usize },
-    TooManyStreams { active: usize, max: usize },
-    EmptyFinalChunk { stream_id: u64 },
+    UnexpectedSeq {
+        stream_id: u64,
+        expected: u32,
+        got: u32,
+    },
+    Oversized {
+        stream_id: u64,
+        bytes: usize,
+        max: usize,
+    },
+    TooManyStreams {
+        active: usize,
+        max: usize,
+    },
+    EmptyFinalChunk {
+        stream_id: u64,
+    },
     InvalidBase64,
 }
 
@@ -259,10 +272,8 @@ pub fn decode_chunk_base64(input: &str) -> Result<Vec<u8>, ChunkReassemblyError>
         } else {
             value(d).ok_or(ChunkReassemblyError::InvalidBase64)?
         };
-        let n = (u32::from(av) << 18)
-            | (u32::from(bv) << 12)
-            | (u32::from(cv) << 6)
-            | u32::from(dv);
+        let n =
+            (u32::from(av) << 18) | (u32::from(bv) << 12) | (u32::from(cv) << 6) | u32::from(dv);
         out.push(((n >> 16) & 0xff) as u8);
         if pad < 2 {
             out.push(((n >> 8) & 0xff) as u8);
@@ -726,14 +737,22 @@ impl<'de, P: Deserialize<'de>> Deserialize<'de> for RequestFields<P> {
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "protocol_version" => {
-                            set_unique_field(&mut protocol_version, "protocol_version", map.next_value()?)?
+                        "protocol_version" => set_unique_field(
+                            &mut protocol_version,
+                            "protocol_version",
+                            map.next_value()?,
+                        )?,
+                        "principal" => {
+                            set_unique_field(&mut principal, "principal", map.next_value()?)?
                         }
-                        "principal" => set_unique_field(&mut principal, "principal", map.next_value()?)?,
-                        "launch_id" => set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?,
-                        "fencing_epoch" => {
-                            set_unique_field(&mut fencing_epoch, "fencing_epoch", map.next_value()?)?
+                        "launch_id" => {
+                            set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?
                         }
+                        "fencing_epoch" => set_unique_field(
+                            &mut fencing_epoch,
+                            "fencing_epoch",
+                            map.next_value()?,
+                        )?,
                         "request_id" => {
                             set_unique_field(&mut request_id, "request_id", map.next_value()?)?
                         }
@@ -807,8 +826,14 @@ impl<'de, P: Deserialize<'de>> Deserialize<'de> for ResponseFields<P> {
             where
                 M: MapAccess<'de>,
             {
-                const FIELDS: &[&str] =
-                    &["protocol_version", "principal", "launch_id", "request_id", "cmd_id", "payload"];
+                const FIELDS: &[&str] = &[
+                    "protocol_version",
+                    "principal",
+                    "launch_id",
+                    "request_id",
+                    "cmd_id",
+                    "payload",
+                ];
                 let mut protocol_version = None;
                 let mut principal = None;
                 let mut launch_id = None;
@@ -818,11 +843,17 @@ impl<'de, P: Deserialize<'de>> Deserialize<'de> for ResponseFields<P> {
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "protocol_version" => {
-                            set_unique_field(&mut protocol_version, "protocol_version", map.next_value()?)?
+                        "protocol_version" => set_unique_field(
+                            &mut protocol_version,
+                            "protocol_version",
+                            map.next_value()?,
+                        )?,
+                        "principal" => {
+                            set_unique_field(&mut principal, "principal", map.next_value()?)?
                         }
-                        "principal" => set_unique_field(&mut principal, "principal", map.next_value()?)?,
-                        "launch_id" => set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?,
+                        "launch_id" => {
+                            set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?
+                        }
                         "request_id" => {
                             set_unique_field(&mut request_id, "request_id", map.next_value()?)?
                         }
@@ -912,11 +943,17 @@ impl<'de, P: Deserialize<'de>> Deserialize<'de> for EventFields<P> {
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "protocol_version" => {
-                            set_unique_field(&mut protocol_version, "protocol_version", map.next_value()?)?
+                        "protocol_version" => set_unique_field(
+                            &mut protocol_version,
+                            "protocol_version",
+                            map.next_value()?,
+                        )?,
+                        "principal" => {
+                            set_unique_field(&mut principal, "principal", map.next_value()?)?
                         }
-                        "principal" => set_unique_field(&mut principal, "principal", map.next_value()?)?,
-                        "launch_id" => set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?,
+                        "launch_id" => {
+                            set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?
+                        }
                         "request_id" => {
                             set_unique_field(&mut request_id, "request_id", map.next_value()?)?
                         }
@@ -928,16 +965,20 @@ impl<'de, P: Deserialize<'de>> Deserialize<'de> for EventFields<P> {
                     }
                 }
 
-                let pv = protocol_version
-                    .ok_or_else(|| de::Error::missing_field("protocol_version"))?;
+                let pv =
+                    protocol_version.ok_or_else(|| de::Error::missing_field("protocol_version"))?;
                 let direction_id = match (pv, request_id, core_req_id) {
                     (ProtocolVersion::V1, Some(id), None)
                     | (ProtocolVersion::V2, None, Some(id)) => id,
                     (ProtocolVersion::V1, _, Some(_)) => {
-                        return Err(de::Error::custom("core_req_id is invalid on protocol_version 1"));
+                        return Err(de::Error::custom(
+                            "core_req_id is invalid on protocol_version 1",
+                        ));
                     }
                     (ProtocolVersion::V2, Some(_), _) => {
-                        return Err(de::Error::custom("request_id is invalid on protocol_version 2 events; use core_req_id"));
+                        return Err(de::Error::custom(
+                            "request_id is invalid on protocol_version 2 events; use core_req_id",
+                        ));
                     }
                     (ProtocolVersion::V1, None, None) => {
                         return Err(de::Error::missing_field("request_id"));
@@ -1005,6 +1046,8 @@ pub struct EffectProposeRequestPayload {
     pub secret_handles: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explicit_decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_grant_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_ms: Option<u64>,
 }
@@ -1428,14 +1471,22 @@ impl<'de> Deserialize<'de> for CancelEnvelope {
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "protocol_version" => {
-                            set_unique_field(&mut protocol_version, "protocol_version", map.next_value()?)?
+                        "protocol_version" => set_unique_field(
+                            &mut protocol_version,
+                            "protocol_version",
+                            map.next_value()?,
+                        )?,
+                        "principal" => {
+                            set_unique_field(&mut principal, "principal", map.next_value()?)?
                         }
-                        "principal" => set_unique_field(&mut principal, "principal", map.next_value()?)?,
-                        "launch_id" => set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?,
-                        "fencing_epoch" => {
-                            set_unique_field(&mut fencing_epoch, "fencing_epoch", map.next_value()?)?
+                        "launch_id" => {
+                            set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?
                         }
+                        "fencing_epoch" => set_unique_field(
+                            &mut fencing_epoch,
+                            "fencing_epoch",
+                            map.next_value()?,
+                        )?,
                         "request_id" => {
                             set_unique_field(&mut request_id, "request_id", map.next_value()?)?
                         }
@@ -1445,9 +1496,11 @@ impl<'de> Deserialize<'de> for CancelEnvelope {
                             "target_request_id",
                             map.next_value()?,
                         )?,
-                        "target_cmd_id" => {
-                            set_unique_field(&mut target_cmd_id, "target_cmd_id", map.next_value()?)?
-                        }
+                        "target_cmd_id" => set_unique_field(
+                            &mut target_cmd_id,
+                            "target_cmd_id",
+                            map.next_value()?,
+                        )?,
                         other => return Err(de::Error::unknown_field(other, FIELDS)),
                     }
                 }
@@ -1459,11 +1512,7 @@ impl<'de> Deserialize<'de> for CancelEnvelope {
                     launch_id: launch_id.ok_or_else(|| de::Error::missing_field("launch_id"))?,
                     fencing_epoch: fencing_epoch.flatten(),
                     request_id: take_direction_id(request_id, cmd_id, None)?,
-                    target_request_id: take_direction_id(
-                        target_request_id,
-                        target_cmd_id,
-                        None,
-                    )?,
+                    target_request_id: take_direction_id(target_request_id, target_cmd_id, None)?,
                 })
             }
         }
@@ -1570,8 +1619,12 @@ impl<'de> Deserialize<'de> for ProtocolErrorEnvelope {
                             "protocol_version",
                             map.next_value()?,
                         )?,
-                        "principal" => set_unique_field(&mut principal, "principal", map.next_value()?)?,
-                        "launch_id" => set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?,
+                        "principal" => {
+                            set_unique_field(&mut principal, "principal", map.next_value()?)?
+                        }
+                        "launch_id" => {
+                            set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?
+                        }
                         "request_id" => {
                             set_unique_field(&mut request_id, "request_id", map.next_value()?)?
                         }

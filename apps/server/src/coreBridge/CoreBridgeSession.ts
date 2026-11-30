@@ -67,6 +67,7 @@ export type CoreEffectProposeInput = {
   readonly scopes?: ReadonlyArray<string>;
   readonly secretHandles?: ReadonlyArray<string>;
   readonly explicitDecision?: "ALLOW" | "DENY";
+  readonly authorizationGrantId?: string;
   readonly ttlMs?: number;
 };
 
@@ -481,6 +482,9 @@ export class CoreBridgeSession {
       ...(input.secretHandles !== undefined ? { secret_handles: input.secretHandles } : {}),
       ...(input.explicitDecision !== undefined
         ? { explicit_decision: input.explicitDecision }
+        : {}),
+      ...(input.authorizationGrantId !== undefined
+        ? { authorization_grant_id: input.authorizationGrantId }
         : {}),
       ...(input.ttlMs !== undefined ? { ttl_ms: input.ttlMs } : {}),
     });

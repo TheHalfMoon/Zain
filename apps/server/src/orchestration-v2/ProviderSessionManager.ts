@@ -43,7 +43,14 @@ import {
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@thehalfmoon/provider-core/server/McpProviderSessions";
+import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
 import * as ServerSettings from "../serverSettings.ts";
+import { CoreBridgeError } from "../coreBridge/CoreBridge.ts";
+import {
+  CoreBridgeService,
+  isCoreBridgeMediationEnforced,
+} from "../coreBridge/CoreBridgeService.ts";
+import { CoreSeamBypassService, sha256Hex } from "../coreBridge/CoreSeamMediation.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EventSink from "./EventSink.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
@@ -346,6 +353,7 @@ export const layerWithOptions = (
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const agentScope = yield* AgentScope;
+      const maybeCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {
           if (Option.isNone(serverSettings)) return { browser: true, device: false };
@@ -441,7 +449,7 @@ export const layerWithOptions = (
       const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
-      ): Effect.Effect<PreparedMcpCredential> =>
+      ): Effect.Effect<PreparedMcpCredential, CoreBridgeError> =>
         options.configureMcp === false
           ? mcpSessions
               .clear(threadId)
@@ -449,9 +457,20 @@ export const layerWithOptions = (
           : mcpPrepareLock.withLock(
               threadId,
               Effect.gen(function* () {
+                const coreEnforced =
+                  Option.isSome(maybeCoreBridge) &&
+                  (yield* isCoreBridgeMediationEnforced(maybeCoreBridge.value));
+                const bypass = Option.getOrUndefined(
+                  yield* Effect.serviceOption(CoreSeamBypassService),
+                );
                 // Live providers build MCP clients once; reuse credentials across workspace handoffs.
-                const { browser: browserToolsAvailable, device: deviceToolsAvailable } =
-                  yield* agentAccessSettings(threadId);
+                const rawAccess = yield* agentAccessSettings(threadId);
+                // Y-01 / BRW-P01: agent browser tools are disabled through R1 under enforced Core.
+                const browserToolsAvailable =
+                  coreEnforced && bypass?.allowAgentBrowserInR1 !== true
+                    ? false
+                    : rawAccess.browser;
+                const deviceToolsAvailable = rawAccess.device;
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests"]);
@@ -482,12 +501,65 @@ export const layerWithOptions = (
                     resolved.thread.providerInstanceId === providerInstanceId &&
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
                     resolved.capabilities.has("device") === deviceToolsAvailable &&
+                    (!coreEnforced || resolved.thread.coreGrantId !== undefined) &&
                     // A credential issued while the lineage read failed is replaced once it works.
                     (resolved.thread.subagent === true) === subagent
                   ) {
                     return { mcpCredentialId: existing.providerSessionId, issued: false };
                   }
                   dropMcpCredentialReservation(threadId, existing.providerSessionId);
+                }
+                let coreGrantId: string | undefined;
+                if (coreEnforced && Option.isSome(maybeCoreBridge)) {
+                  const coreBridge = maybeCoreBridge.value;
+                  if (!(yield* coreBridge.isAvailable)) {
+                    return yield* Effect.fail(
+                      new CoreBridgeError(
+                        "ipc_disconnected",
+                        "Trusted Core is unavailable for MCP session credential issuance",
+                      ),
+                    );
+                  }
+                  const projectId = yield* projectionStore.getThread(threadId).pipe(
+                    Effect.map((thread) => String(thread.projectId)),
+                    Effect.orElseSucceed(() => String(threadId)),
+                  );
+                  const nonce = yield* randomUuidV4;
+                  const exactTarget = `${threadId}:${providerInstanceId}`;
+                  const inputDigest = yield* sha256Hex(
+                    `${projectId}:${threadId}:${providerInstanceId}:${String(subagent)}`,
+                  );
+                  const proposed = yield* coreBridge.proposeEffect({
+                    projectId,
+                    logicalOperationId: `mcp-session-issue:${threadId}:${nonce}`,
+                    effectClass: "mcp.session.issue",
+                    exactTarget,
+                    inputDigest,
+                    principalId: String(providerInstanceId),
+                    missionId: String(threadId),
+                    permissionMode: "auto",
+                    explicitDecision: "ALLOW",
+                  });
+                  if (proposed.decision !== "ALLOW" || proposed.grantId.length === 0) {
+                    return yield* Effect.fail(
+                      new CoreBridgeError(
+                        proposed.decision !== "ALLOW" ? "policy_denied" : "unexpected_response",
+                        `Trusted Core refused mcp.session.issue (${proposed.decision}): ${proposed.policyReason ?? exactTarget}`,
+                      ),
+                    );
+                  }
+                  coreGrantId = proposed.grantId;
+                  const dispatched = yield* coreBridge.dispatchEffect({
+                    projectId,
+                    grantId: proposed.grantId,
+                    executionIdentity: `mcp-session-issue:${threadId}:${nonce}`,
+                  });
+                  yield* coreBridge.reportEffect({
+                    projectId,
+                    dispatchId: dispatched.dispatchId,
+                    outcome: "APPLIED",
+                    postconditionDigest: inputDigest,
+                  });
                 }
                 yield* mcpSessionRegistry.revokeThread(threadId);
                 const credential = yield* mcpSessionRegistry.issue({
@@ -496,6 +568,7 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  ...(coreGrantId === undefined ? {} : { coreGrantId }),
                 });
                 yield* mcpSessions.set(credential.config);
                 reserveMcpCredential(threadId, credential.config.providerSessionId);
@@ -1352,7 +1425,10 @@ export const layerWithOptions = (
               Effect.uninterruptible,
             );
             if (attached !== undefined) {
-              const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
+              const prepared = yield* withActivityError(
+                input.providerSessionId,
+                prepareMcpSession(input.threadId, input.providerInstanceId),
+              );
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
                 const mcpCredentialId = prepared.mcpCredentialId;
@@ -2168,6 +2244,15 @@ export const layerWithOptions = (
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
+              ).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderSessionOpenError({
+                      instanceId: input.modelSelection.instanceId,
+                      providerSessionId: input.providerSessionId,
+                      cause,
+                    }),
+                ),
               );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;

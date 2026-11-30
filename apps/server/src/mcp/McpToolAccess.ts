@@ -5,12 +5,15 @@ import {
   OrchestratorMcpFailure,
   type ProviderInteractionMode,
   type RuntimeMode,
-  type ThreadId,
+  ThreadId,
 } from "@thehalfmoon/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
@@ -20,6 +23,16 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
+import {
+  CoreCallerAuthority,
+  type CoreCallerAuthorityShape,
+  CoreSeamBypassService,
+  mediateServerEffect,
+} from "../coreBridge/CoreSeamMediation.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { assertNotLinked, assertSameLink, callerLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -34,6 +47,8 @@ import {
   unavailable,
 } from "./threadAccess.ts";
 
+const encodeUnknownJson = Schema.encodeExit(Schema.fromJsonString(Schema.Unknown));
+
 /** Private constructors only enforce types; the token also blocks runtime construction. */
 const builtHere: unique symbol = Symbol("zain/mcp/McpToolAccess/builtHere");
 
@@ -46,7 +61,10 @@ const refuseOutsideConstruction = (token: symbol) => {
 let declare: <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   remote: RemoteCheck<P> | undefined,
+  mutates?: MutatesCheck<P>,
 ) => Declaration<(params: P) => Effect.Effect<A, E, R>>;
+
+type MutatesCheck<P> = boolean | ((params: P) => boolean);
 
 /**
  * What a call bound for a linked environment checks here before it goes: the
@@ -57,6 +75,7 @@ type RemoteCheck<P> = (
   params: P,
 ) => Effect.Effect<unknown, OrchestratorMcpFailure, Effect.Services<typeof writingCaller>>;
 let remoteCheckOf: <Handler>(declaration: Declaration<Handler>) => RemoteCheck<never> | undefined;
+let mutatesCheckOf: <Handler>(declaration: Declaration<Handler>) => MutatesCheck<never>;
 
 type CheckedHandlerOf<D> = D extends Declaration<infer Handler> ? Handler : never;
 
@@ -74,19 +93,24 @@ let handlersLayer: <Tools extends Record<string, Tool.Any>, EX, RX>(
 export class Declaration<out Handler> {
   readonly #handle: Handler;
   readonly #remote: RemoteCheck<never> | undefined;
+  readonly #mutates: MutatesCheck<never>;
   private constructor(
     token: typeof builtHere,
     handle: Handler,
     remote: RemoteCheck<never> | undefined,
+    mutates: MutatesCheck<never>,
   ) {
     refuseOutsideConstruction(token);
     this.#handle = handle;
     this.#remote = remote;
+    this.#mutates = mutates;
   }
   static {
-    declare = (handle, remote) => new Declaration(builtHere, handle, remote);
+    declare = (handle, remote, mutates = true) =>
+      new Declaration(builtHere, handle, remote, mutates as MutatesCheck<never>);
     checkedHandler = Struct.lambda<CheckedHandler>((declaration) => declaration.#handle);
     remoteCheckOf = (declaration) => declaration.#remote;
+    mutatesCheckOf = (declaration) => declaration.#mutates;
   }
 }
 
@@ -122,10 +146,15 @@ export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>)
   declare(
     (params: P) => handle(params),
     () => Effect.void,
+    false,
   );
 
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
+  declare(
+    (params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))),
+    undefined,
+    false,
+  );
 
 export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
@@ -267,6 +296,13 @@ export const either = <P, A, E, R, A2, E2, R2>(
   const remotes = [remoteCheckOf(first), remoteCheckOf(second)] as ReadonlyArray<
     RemoteCheck<P> | undefined
   >;
+  const mutatesFlags = [mutatesCheckOf(first), mutatesCheckOf(second)] as ReadonlyArray<
+    MutatesCheck<P>
+  >;
+  const checkBranchMutates = (branchIndex: 0 | 1, params: P): boolean => {
+    const check = mutatesFlags[branchIndex];
+    return typeof check === "function" ? check(params) : Boolean(check);
+  };
   return declare(
     (params: P): Effect.Effect<A | A2, E | E2, R | R2> =>
       useFirst(params) ? checkedHandler(first)(params) : checkedHandler(second)(params),
@@ -278,6 +314,7 @@ export const either = <P, A, E, R, A2, E2, R2>(
           message: "This action acts as the calling thread, which is here. Omit environmentId.",
         }),
       ),
+    (params) => checkBranchMutates(useFirst(params) ? 0 : 1, params),
   );
 };
 
@@ -382,28 +419,167 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const capturedCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  const capturedEventStore = yield* Effect.serviceOption(OrchestrationEventStore);
+  const capturedProjectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  const maybeProjection = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const handlers: Record<string, unknown> = { ...checked };
+
+  const resolveCallerAuthority = Effect.fn("McpToolAccess.resolveCallerAuthority")(function* (
+    scope: McpInvocationContext.McpInvocationScope,
+    params: object,
+  ) {
+    const runtimeProjection = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+    const effectiveProjection = Option.isSome(runtimeProjection)
+      ? runtimeProjection
+      : maybeProjection;
+    if (scope.client !== undefined) {
+      let projectId = String(scope.environmentId);
+      const paramRecord = params as Record<string, unknown>;
+      const rawParamProjectId = paramRecord["projectId"];
+      const rawParamThreadId = paramRecord["threadId"];
+      if (typeof rawParamProjectId === "string" && rawParamProjectId.trim().length > 0) {
+        projectId = rawParamProjectId;
+      } else if (
+        typeof rawParamThreadId === "string" &&
+        rawParamThreadId.trim().length > 0 &&
+        Option.isSome(effectiveProjection)
+      ) {
+        const paramThread = yield* effectiveProjection.value
+          .getThread(ThreadId.make(rawParamThreadId))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(null),
+            ),
+          );
+        if (paramThread !== null) {
+          projectId = String(paramThread.projectId);
+        }
+      }
+      const authority: CoreCallerAuthorityShape = {
+        kind: "outside-mcp",
+        sessionId: scope.client.sessionId,
+        access: scope.client.access,
+        ...(scope.client.coreGrantId === undefined
+          ? {}
+          : { coreGrantId: scope.client.coreGrantId }),
+      };
+      return { authority, projectId };
+    }
+    if (scope.thread !== undefined) {
+      let runtimeMode: RuntimeMode = "approval-required";
+      let projectId: string | undefined;
+      if (Option.isSome(effectiveProjection)) {
+        const threadRecord = yield* effectiveProjection.value
+          .getThread(scope.thread.threadId)
+          .pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(null),
+            ),
+          );
+        if (threadRecord !== null) {
+          runtimeMode = threadRecord.runtimeMode;
+          projectId = String(threadRecord.projectId);
+        }
+      }
+      const authority: CoreCallerAuthorityShape = {
+        kind: "agent-thread",
+        threadId: String(scope.thread.threadId),
+        providerInstanceId: String(scope.thread.providerInstanceId),
+        runtimeMode,
+        ...(projectId === undefined ? {} : { projectId }),
+        ...(scope.thread.coreGrantId === undefined
+          ? {}
+          : { coreGrantId: scope.thread.coreGrantId }),
+      };
+      return { authority, projectId: projectId ?? String(scope.environmentId) };
+    }
+    const authority: CoreCallerAuthorityShape = {
+      kind: "user",
+      principalId: scope.requestNamespace,
+      projectId: String(scope.environmentId),
+    };
+    return { authority, projectId: String(scope.environmentId) };
+  });
+
+  const withCoreMutationGate = Effect.fn("McpToolAccess.withCoreMutationGate")(function* <A, E, R>(
+    name: string,
+    declaration: Declaration<unknown>,
+    params: object,
+    run: () => Effect.Effect<A, E, R>,
+  ): Effect.fn.Return<
+    A,
+    E | OrchestratorMcpFailure,
+    R | McpInvocationContext.McpInvocationContext
+  > {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const mutatesCheck = mutatesCheckOf(declaration);
+    const isMutating =
+      typeof mutatesCheck === "function" ? mutatesCheck(params as never) : Boolean(mutatesCheck);
+    const { authority, projectId } = yield* resolveCallerAuthority(scope, params);
+    const bypass = Option.getOrUndefined(yield* Effect.serviceOption(CoreSeamBypassService));
+
+    if (!isMutating || bypass?.skipMcpCoreGate === true) {
+      return yield* run().pipe(Effect.provideService(CoreCallerAuthority, authority));
+    }
+
+    const effectClass = scope.client !== undefined ? `mcp.write.${name}` : `mcp.tool.${name}`;
+    const streamId =
+      scope.thread !== undefined
+        ? String(scope.thread.threadId)
+        : `mcp-client:${scope.client?.sessionId ?? "anon"}`;
+    const encodedPayload = encodeUnknownJson({ tool: name, params });
+    const inputPayload = Exit.isSuccess(encodedPayload) ? encodedPayload.value : name;
+
+    return yield* mediateServerEffect({
+      capturedCoreBridge,
+      capturedEventStore,
+      capturedProjectStore,
+      capturedProjectionStore: maybeProjection,
+      projectId,
+      ...(scope.thread !== undefined ? { threadId: String(scope.thread.threadId) } : {}),
+      streamId,
+      operationPrefix: "s6-mcp",
+      effectClass,
+      exactTarget: name,
+      inputPayload,
+      mapMediationError: (reason) =>
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `Trusted Core denied MCP tool '${name}': ${reason}`,
+        }),
+      run,
+    }).pipe(Effect.provideService(CoreCallerAuthority, authority));
+  });
+
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
-    if (tool === undefined || !takesLinkedEnvironment(tool)) continue;
+    const here = handlers[name] as (
+      params: object,
+    ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
+    if (tool === undefined || !takesLinkedEnvironment(tool)) {
+      handlers[name] = (params: object) =>
+        withCoreMutationGate(name, declaration, params, () => here(params));
+      continue;
+    }
     const remote = remoteCheckOf(declaration);
     if (remote === undefined)
       return yield* Effect.die(
         `${name} takes a linked environment, but it acts as its calling thread, which is here.`,
       );
-    const here = handlers[name] as (
-      params: object,
-    ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
     handlers[name] = ({ environmentId, ...params }: { readonly environmentId?: EnvironmentId }) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const target = PeerForwarding.remoteTarget(scope, environmentId);
-        if (target === undefined) return yield* here(params);
-        if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
-        yield* (remote as RemoteCheck<typeof params>)(params);
-        if (Option.isNone(forwarding)) return yield* linksUnavailable;
-        return yield* forwarding.value.call(scope, tool, target, { ...params, environmentId });
-      });
+      withCoreMutationGate(name, declaration, { environmentId, ...params }, () =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const target = PeerForwarding.remoteTarget(scope, environmentId);
+          if (target === undefined) return yield* here(params);
+          if (scope.linkedEnvironments === false)
+            return yield* PeerForwarding.linkedEnvironmentsOff;
+          yield* (remote as RemoteCheck<typeof params>)(params);
+          if (Option.isNone(forwarding)) return yield* linksUnavailable;
+          return yield* forwarding.value.call(scope, tool, target, { ...params, environmentId });
+        }),
+      );
   }
   return handlers as Toolkit.HandlersFrom<Tools>;
 });

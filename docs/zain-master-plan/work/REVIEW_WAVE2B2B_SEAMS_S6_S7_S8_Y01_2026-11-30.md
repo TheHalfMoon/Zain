@@ -1,0 +1,46 @@
+# Wave 2B-2b Review — Seams S6, S7, S8 & Browser Floor (`C-12`, `Y-01`)
+
+- **Date:** 2026-11-30
+- **Branch:** `build/first-working` (atop `5019f92c`)
+- **Scope (`DONE`):** `C-12` (Seam S6 `T4` outside-MCP scoped grants & `McpToolAccess`, Seam S7 `W6`/`REC-03` destructive git/PR ops, Seam S8 `TERM-02`/`T2`/`PH-05` terminal spawn/input mediation & `ProjectSetupScriptRunner`), `Y-01` (`BRW-P01` R1 agent `preview_*` disablement & `BRW-P02` Core hard-block browser floor).
+- **Explicit Non-Claims:** `C-09` (Seam S2 Claude/Codex/ACP provider approvals), `C-13` (WebAuthn approvals / HTTP `McpOAuth` `coreGrantId` minting), `C-16` (containment floor), `Z-19` (destructive-op guards), `GATE-ID-01`, `GATE-R0A-EXIT`, and `GATE-R1-EXIT` remain `NOT_STARTED` / `NOT_MET`. Interactive workbench user typing (`CoreCallerAuthority` unset / `user`) and the user's own manual preview remain outside agent enforcement claims per `Y-01`.
+
+## Independent Review Panel (IRP-1)
+
+- **Reviewer:** `ab2f1392-9b0c-4aaa-92ae-897633edb4e8` (`research`, read-only sandbox)
+- **Round 1 Verdict:** `FAIL` (`0 P0`, `4 P1`, `2 P2`):
+  1. `[P1]` Production DI omitted `ProjectionStoreV2` from `McpHttpServer.layer` (`server.ts`), leaving `agent-thread` `/mcp` calls stuck on `"approval-required"` / `environmentId` fallback.
+  2. `[P1]` `"outside_mcp_write"` was missing from `MANDATORY_CRITICAL_SCOPES` in `crates/core/src/policy.rs`, and `CoreSeamMediation.ts` synthesized `explicitDecision: "ALLOW"` from non-empty `coreGrantId` strings without Core grant verification.
+  3. `[P1]` Unmediated S7 git methods (`fetchRemoteBranch`, `renameBranch`), `refs/zain/pre-refresh` `update-ref` running before `withGitCoreGate` in `refreshCheckedOutBranch`, and missing `protected_ref_mutation` scope on `PullRequestService.runAction` & `refreshCheckedOutBranch`.
+  4. `[P1]` `TerminalManager.trySpawn` PH-05 failed open on `ProcessHost` errors (`orElseSucceed(() => null)`), and `trySpawn`/`write` skipped PH-05 when `ProcessHost` was absent under enforced Core.
+  5. `[P2]` Heterogeneous `projectId` keys (`cwd` / `ProjectId` / `environmentId` / `threadId`) across seams vs Core's exact `ProjectPolicy` lookup.
+  6. `[P2]` Non-trivial `PullRequestAction` variants (`revert`, `close`, `approve-workflows`) unmediated and open `browserToolsAvailable ?? true` default in `McpSessionRegistry.ts`.
+- **Round 2 Verdict:** `PASS_WITH_ADVISORIES` (`0 P0`, `0 P1`, `2 P2` pre-`C-13` advisories recorded below). All 4 P1 and 2 P2 findings verified fixed in source and tests.
+
+## Implementation & Verification Anchors
+
+- **Rust Core & Contracts (`crates/contracts`, `crates/core`):**
+  - `crates/core/src/policy.rs`: added `"outside_mcp_write"` to `MANDATORY_CRITICAL_SCOPES: [&str; 6]`; `is_hard_blocked_browser_effect` + `evaluate_policy_impl` deny `browser.payment*`, `browser.credential*`, `browser.account.create`, `browser.download.executable`, `browser.preview.*`, and `credential_store_access`/`executable_download` scopes in every mode including `Skip` + `ExplicitDecision::Allow` (with mutation control `mutation_control_brw_p02_skip_browser_floor_allows_payment_in_skip_mode`).
+  - `crates/contracts/src/protocol.rs` & `crates/core/src/effect_engine.rs`: added `authorization_grant_id` on `EffectProposeRequestPayload`, `validate_authorization_grant` + shared `revalidate_grant_against_policy`, rejecting fresh unvalidated `explicit_decision: ALLOW` on `outside_mcp_write` and enforcing expiry, `project_id`, policy revalidation, and scoped `mcp.client.grant` (`{session_id}:{effect_class}:{exact_target}`) / direct grant binding (tested by `t4_outside_mcp_write_mandatory_scope_and_grant_binding`).
+- **Seam Mediation & Canonical DI (`apps/server/src/coreBridge/CoreSeamMediation.ts`, `CoreBridgeSession.ts`, `server.ts`):**
+  - `CoreSeamMediation.ts`: `CoreCallerAuthority`, test-only `CoreSeamBypassService` (`0` production providers), `isProtectedRefTarget`, `resolveCanonicalProjectId` (`threadId -> ProjectionStoreV2`, then `cwd`/`projectId -> ProjectStoreV2` longest normalized `workspaceRoot` prefix via `HostProcess.Platform`), `authorizationGrantId` forwarding for `outside-mcp`, and `mediateServerEffect`.
+  - `server.ts`: `layerCoreSeamServices` wires `CoreBridgeService.layer`, `ProcessHost.layer`, `layerCoreEventInfrastructure`, and `ProjectionStoreV2.layer` + `ProjectStore.layer` (`layerPersistence`); `McpHttpServer.layer` receives `ProjectionStoreV2.layer` and `ProjectStore.layer`.
+- **Seam S6 & `Y-01` (`McpToolAccess.ts`, `McpInvocationContext.ts`, `McpSessionRegistry.ts`, `toolkits/preview/handlers.ts`, `ProviderSessionManager.ts`):**
+  - `McpToolAccess.ts`: captures `ProjectionStoreV2`/`ProjectStoreV2`, gates all `mutates`/`mutatesAsCaller` MCP tools through Core, and resolves `outside-mcp` target `projectId`/`threadId`.
+  - `McpSessionRegistry.ts`: defaults `browserToolsAvailable` to `false` (`McpSessionRegistry.test.ts` verified).
+  - `ProviderSessionManager.ts` & `toolkits/preview/handlers.ts`: `prepareMcpSession` disables `browserToolsAvailable` and mediates `mcp.session.issue` (`ProviderSessionManager.test.ts`); `guardR1AgentPreviewTool` denies all agent `PreviewToolkit` & `preview_evaluate` tool calls via `browser.preview.<op>` floor without touching `PreviewAutomationBroker`.
+- **Seam S7 (`GitVcsDriverCore.ts`, `GitVcsDriver.ts`, `GitManager.ts`, `PullRequestService.ts`):**
+  - Mediates `restoreCheckpoint` (`git.clean`), `deleteCheckpointRefs` (`git.ref.delete`), `pushCurrentBranch` (`git.push` + pre/post `ls-remote` + `REC-03`/`W6` `UNKNOWN` reconciliation), `createWorktree`, `removeWorktree`, `deleteLocalBranch`, `fetchRefIntoBranch`, `fetchRemoteBranch` (`git.branch.force_update`/`git.branch.create`), `renameBranch` (`git.branch.rename`), `refreshCheckedOutBranch` non-ancestor reset (`git.reset` with `update-ref refs/zain/pre-refresh` inside `withGitCoreGate` and symbolic-ref `protected_ref_mutation`), `GitManager` `git.pr.create`, and all 11 `PullRequestService.runAction` variants under enforced Core with `protected_ref_mutation` resolution.
+- **Seam S8 (`terminal/Manager.ts`, `project/ProjectSetupScriptRunner.ts`):**
+  - Mediates `trySpawn` (`process.spawn`, `opaqueNever: true`) and non-user `write` (`terminal.input`, `opaqueNever: true`); fails closed on `PH-05` escape primitives and missing/erroring `ProcessHost` when `coreEnforced` is `true`. `ProjectSetupScriptRunner` attaches `zain-system` authority around `open`/`write`.
+- **Tests & Gates Observed Clean After Final Edits:**
+  - `cargo test --locked -j 2 -p zain-contracts -p zain-core` (with `CARGO_TARGET_DIR=D:\zain-build\cargo-target`): `38` `zain-contracts` + `269` `zain-core` unit/integration + `1` doc-test = **308 passed, 0 failed**. Both debug and release `zain-core.exe` rebuilt in `D:\zain-build\cargo-target`; `D:\Zain-Dev\target` absent.
+  - Static checks: `node scripts/tsc-ratchet.mjs` (`0` errors across `0` files), `pnpm run lint` (`0` errors), `pnpm exec vp run --filter "./apps/*" --filter "./packages/*" --filter "./oxlint-plugin-zain" --cache --concurrency-limit 4 typecheck` (`30/30` targets passed), `pnpm run knip:check` (exit `0`), `node scripts/check-process-host-imports.mjs` (`scanned=3004 allowlisted=28 violations=0`), `node scripts/check-zain-product-identity.mjs` (`PASS`, entries=15), and `git grep -n "CoreSeamBypass" -- ":(exclude)*.test.ts"` (`0` production providers).
+  - `apps/server` Vitest 14-suite sweep (`Wave2B2bSeams.test.ts` `5/5`, `CoreBridgeService.test.ts`, `McpToolAccess.test.ts`, `McpHttpServer.test.ts`, `McpSessionRegistry.test.ts`, `ProviderSessionManager.test.ts`, `GitVcsDriver.test.ts`, `GitWorkflowService.test.ts`, `PullRequestService.test.ts`, `Manager.test.ts`, `ProjectSetupScriptRunner.test.ts`, `RunReceiptCompaction.test.ts`, `EffectWorkerRecoveryCore.test.ts`, `RuntimePolicyCore.test.ts`): **14 passed (14), 445 passed | 4 skipped (449)** (the 4 skipped are pre-existing platform-conditional POSIX symlink cases in `GitVcsDriver.test.ts`).
+
+## Pre-`C-13` Advisories Carried Forward (`P2`)
+
+1. **`is_direct_op_grant` parent consumption & `input_digest` binding (`crates/core/src/effect_engine.rs`):** Before `C-13` mints user-approved direct-op `coreGrantId` grants across `outside-mcp`, require single-use parent consumption (or direct `logical_operation_id` retry) plus `input_digest` match, and require `auth_grant.explicit_decision == Some("ALLOW")` on `is_scoped_mcp_grant`.
+2. **Child critical-scope elevation via `authorization_grant_id` (`crates/core/src/effect_engine.rs`, `policy.rs`):** When `C-13` allows granted child proposals that carry mandatory critical scopes beyond `"outside_mcp_write"`, require those scopes to be covered explicitly by the parent grant rather than auto-elevated via `Effective ExplicitDecision::Allow`.
+
+Build Learning: Effect layers that depend on optional runtime stores (`Effect.serviceOption(ProjectionStoreV2)`) fail silently to default restrictions when the parent DI composite calls `Layer.provide(ProjectionStoreV2.layer)` instead of providing the shared SQLite store into `McpHttpServer.layer` and `layerCoreSeamServices`; similarly, `outside_mcp_write` grants must be verified in Trusted Core against persisted `(project_id, decision, expires_at_ms, exact_target, policy)` state rather than trusted from raw caller strings.

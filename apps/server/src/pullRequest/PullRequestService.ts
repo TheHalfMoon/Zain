@@ -79,6 +79,18 @@ import { sourceControlDefinitions } from "../sourceControl/sourceControlDefiniti
 
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  CoreBridgeService,
+  isCoreBridgeMediationEnforced,
+} from "../coreBridge/CoreBridgeService.ts";
+import {
+  CoreSeamBypassService,
+  isProtectedRefTarget,
+  mediateServerEffect,
+} from "../coreBridge/CoreSeamMediation.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -710,6 +722,10 @@ export const make = Effect.gen(function* () {
   const filesViewedStore = yield* PullRequestFilesViewed.PullRequestFilesViewedRepository;
   const readCache = yield* PullRequestReadCache.PullRequestReadCache;
   const clock = yield* Clock.Clock;
+  const capturedCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  const capturedEventStore = yield* Effect.serviceOption(OrchestrationEventStore);
+  const capturedProjectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  const capturedProjectionStore = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
 
   /**
    * Where each project's remote is served from, by the remote's recognised base URL: a remote no
@@ -2114,21 +2130,100 @@ export const make = Effect.gen(function* () {
             );
           }),
         );
-        return input.action === "delete-branch" && project.api.withVerifiedCredential !== undefined
-          ? project.api
-              .withVerifiedCredential(
-                {
-                  cwd: project.project.workspaceRoot,
-                  host: project.host,
-                  repository: project.repository,
-                },
-                () => operation.pipe(Effect.result),
-              )
-              .pipe(
-                Effect.mapError(toPullRequestError("runAction")),
-                Effect.flatMap(Effect.fromResult),
-              )
-          : operation;
+        const resultEffect =
+          input.action === "delete-branch" && project.api.withVerifiedCredential !== undefined
+            ? project.api
+                .withVerifiedCredential(
+                  {
+                    cwd: project.project.workspaceRoot,
+                    host: project.host,
+                    repository: project.repository,
+                  },
+                  () => operation.pipe(Effect.result),
+                )
+                .pipe(
+                  Effect.mapError(toPullRequestError("runAction")),
+                  Effect.flatMap(Effect.fromResult),
+                )
+            : operation;
+        return Effect.gen(function* () {
+          const bypass = Option.getOrUndefined(yield* Effect.serviceOption(CoreSeamBypassService));
+          const runtimeCore = yield* Effect.serviceOption(CoreBridgeService);
+          const effectiveCore = Option.isSome(runtimeCore) ? runtimeCore : capturedCoreBridge;
+          const coreEnforced =
+            bypass?.skipGitCoreGate !== true &&
+            Option.isSome(effectiveCore) &&
+            (yield* isCoreBridgeMediationEnforced(effectiveCore.value));
+          if (!coreEnforced) {
+            return yield* resultEffect;
+          }
+
+          const scopes: string[] = [];
+          if (
+            input.action === "merge" ||
+            input.action === "enable-auto-merge" ||
+            input.action === "revert" ||
+            input.action === "delete-branch" ||
+            input.action === "update-branch"
+          ) {
+            const readSummary = project.api.getChangeRequestSummary ?? project.api.getChangeRequest;
+            const changeRequest = yield* readSummary({
+              cwd: project.project.workspaceRoot,
+              repository: project.repository,
+              host: project.host,
+              number: input.number,
+            }).pipe(
+              Effect.asSome,
+              Effect.catchCause((cause) =>
+                Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeedNone,
+              ),
+            );
+            if (Option.isNone(changeRequest)) {
+              scopes.push("protected_ref_mutation");
+            } else {
+              const targetBranch =
+                input.action === "delete-branch" || input.action === "update-branch"
+                  ? changeRequest.value.headBranch
+                  : changeRequest.value.baseBranch;
+              if (isProtectedRefTarget(targetBranch)) {
+                scopes.push("protected_ref_mutation");
+              }
+            }
+          }
+
+          const effectClass =
+            input.action === "delete-branch"
+              ? "git.branch.delete"
+              : input.action === "update-branch"
+                ? "git.push"
+                : input.action === "merge" || input.action === "enable-auto-merge"
+                  ? "git.pr.merge"
+                  : input.action === "approve-workflows"
+                    ? "git.pr.approve_workflows"
+                    : `git.pr.${input.action}`;
+
+          return yield* mediateServerEffect({
+            capturedCoreBridge: effectiveCore,
+            capturedEventStore,
+            capturedProjectStore,
+            capturedProjectionStore,
+            projectId: String(project.project.id),
+            cwd: project.project.workspaceRoot,
+            streamId: String(project.project.id),
+            operationPrefix: "s7-pr-action",
+            effectClass,
+            exactTarget: `${project.repository}#${input.number}:${input.action}`,
+            inputPayload: `${project.project.id}:${project.repository}:${input.number}:${input.action}:${input.mergeMethod ?? input.updateMethod ?? "default"}`,
+            scopes,
+            mapMediationError: (reason, cause) =>
+              new PullRequestOperationError({
+                operation: "runAction",
+                detail: reason,
+                ...(cause === undefined ? {} : { cause }),
+              }),
+            run: () => resultEffect,
+          });
+        });
       }),
     );
 

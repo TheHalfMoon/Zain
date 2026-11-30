@@ -29,6 +29,7 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  readonly coreGrantId?: string | undefined;
 }
 
 export interface McpClientCaller {
@@ -47,6 +48,7 @@ export interface McpClientCaller {
   readonly narrowedTo?: ClientModes | undefined;
   /** An outside client's thread links go through this hosted app, as Copy thread's do. */
   readonly hostedAppUrl?: string | undefined;
+  readonly coreGrantId?: string | undefined;
 }
 
 /**

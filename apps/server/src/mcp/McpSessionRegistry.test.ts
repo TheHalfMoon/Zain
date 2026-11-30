@@ -79,10 +79,21 @@ it.effect("always grants pull-requests and gates browser and device access indep
       providerInstanceId: ProviderInstanceId.make("codex"),
       capabilities: new Set(["device"]),
     });
+    const defaultIssued = yield* registry.issue({
+      threadId: ThreadId.make("thread-default"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    });
+    expect(defaultIssued.config.browserToolsAvailable).toBe(false);
     const capabilitiesOf = (issued: typeof withPreview) =>
       registry
         .resolve(issued.config.authorizationHeader.replace(/^Bearer\s+/, ""))
         .pipe(Effect.map((scope) => [...(scope?.capabilities ?? [])].sort()));
+
+    expect(yield* capabilitiesOf(defaultIssued)).toEqual([
+      "orchestration",
+      "pull-requests",
+      "worktree",
+    ]);
 
     expect(yield* capabilitiesOf(withPreview)).toEqual([
       "orchestration",

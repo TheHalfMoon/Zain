@@ -1,7 +1,9 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
+import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
 import {
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PREVIEW_RECORDING_STOP_TIMEOUT_MS,
@@ -9,6 +11,7 @@ import {
   PreviewAutomationRecordingDesktopUpdateRequiredError,
   PreviewAutomationRecordingArtifact,
   PreviewAutomationActInputs,
+  PreviewAutomationUnavailableError,
   OrchestratorMcpFailure,
   type ToolActivityIcon,
   type ThreadId,
@@ -30,6 +33,11 @@ import {
 } from "../../../attachmentStore.ts";
 import { resolveAttachmentRelativePath } from "../../../attachmentPaths.ts";
 import * as ServerConfig from "../../../config.ts";
+import {
+  CoreBridgeService,
+  isCoreBridgeMediationEnforced,
+} from "../../../coreBridge/CoreBridgeService.ts";
+import { CoreSeamBypassService, sha256Hex } from "../../../coreBridge/CoreSeamMediation.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
@@ -54,6 +62,38 @@ function normalizePreviewOpenInput(input: PreviewAutomationOpenInput): PreviewAu
   };
 }
 
+const guardR1AgentPreviewTool = Effect.fn("PreviewToolkit.guardR1AgentPreviewTool")(function* <E>(
+  operation: string,
+  makeError: () => E,
+): Effect.fn.Return<void, E> {
+  const bypass = Option.getOrUndefined(yield* Effect.serviceOption(CoreSeamBypassService));
+  if (bypass?.allowAgentBrowserInR1 === true) return;
+  const maybeCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  if (
+    Option.isSome(maybeCoreBridge) &&
+    (yield* isCoreBridgeMediationEnforced(maybeCoreBridge.value))
+  ) {
+    const coreBridge = maybeCoreBridge.value;
+    if (yield* coreBridge.isAvailable) {
+      const nonce = yield* randomUuidV4;
+      const inputDigest = yield* sha256Hex(operation);
+      yield* coreBridge
+        .proposeEffect({
+          projectId: "zain-r1-browser-floor",
+          logicalOperationId: `brw-p01:${operation}:${nonce}`,
+          effectClass: `browser.preview.${operation}`,
+          exactTarget: `preview_${operation}`,
+          inputDigest,
+          principalId: "agent-mcp-preview",
+          permissionMode: "skip",
+          explicitDecision: "ALLOW",
+        })
+        .pipe(Effect.ignore);
+    }
+    return yield* Effect.fail(makeError());
+  }
+});
+
 const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
   operation: PreviewAutomationOperation,
   input: unknown,
@@ -65,6 +105,17 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
   McpInvocationContext.McpInvocationContext | PreviewAutomationBroker.PreviewAutomationBroker
 > {
   const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+  yield* guardR1AgentPreviewTool(
+    operation,
+    () =>
+      new PreviewAutomationUnavailableError({
+        capability: "preview",
+        environmentId: scope.environmentId,
+        threadId: scope.thread.threadId,
+        providerSessionId: scope.thread.providerSessionId,
+        providerInstanceId: scope.thread.providerInstanceId,
+      }),
+  );
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
   let targetTabId = tabId;
   const result = yield* broker.invoke<A>({
@@ -280,6 +331,15 @@ export const layerEvaluate = (lane: PreviewEvaluateLane = "agent") =>
   McpToolAccess.toLayer(PreviewEvaluateToolkit, {
     preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, ...input }) =>
       Effect.gen(function* () {
+        yield* guardR1AgentPreviewTool(
+          "evaluate",
+          () =>
+            new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message:
+                "Agent browser tools (preview_evaluate) are disabled through R1 (Y-01 / BRW-P01).",
+            }),
+        );
         if (lane === "agent") {
           return yield* new OrchestratorMcpFailure({
             code: "capability_denied",

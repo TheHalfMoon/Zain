@@ -43,6 +43,11 @@ import {
   splitNullSeparatedGitStdoutPaths,
 } from "./GitVcsDriverCore.ts";
 import { quarantineUntrackedBeforeClean } from "./CheckpointQuarantine.ts";
+import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
+import { CoreSeamBypassService, mediateServerEffect } from "../coreBridge/CoreSeamMediation.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
@@ -572,6 +577,45 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   const vcsProcess = yield* VcsProcess.VcsProcess;
   const random = yield* SecureRandom.SecureRandom;
   const hostPlatform = yield* HostProcess.Platform;
+  const capturedCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  const capturedEventStore = yield* Effect.serviceOption(OrchestrationEventStore);
+  const capturedProjectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  const capturedProjectionStore = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+
+  const withVcsCoreGate = Effect.fn("GitVcsDriver.withVcsCoreGate")(function* <A, E, R>(input: {
+    readonly cwd: string;
+    readonly effectClass: string;
+    readonly exactTarget: string;
+    readonly inputPayload: string;
+    readonly run: () => Effect.Effect<A, E, R>;
+  }): Effect.fn.Return<A, E | VcsProcessExitError, R> {
+    const bypass = Option.getOrUndefined(yield* Effect.serviceOption(CoreSeamBypassService));
+    if (bypass?.skipGitCoreGate === true) {
+      return yield* input.run();
+    }
+    return yield* mediateServerEffect({
+      capturedCoreBridge,
+      capturedEventStore,
+      capturedProjectStore,
+      capturedProjectionStore,
+      projectId: input.cwd,
+      cwd: input.cwd,
+      streamId: input.cwd,
+      operationPrefix: "s7-git-ckpt",
+      effectClass: input.effectClass,
+      exactTarget: input.exactTarget,
+      inputPayload: input.inputPayload,
+      mapMediationError: (reason) =>
+        new VcsProcessExitError({
+          operation: `CoreMediation:${input.effectClass}`,
+          command: `git (${input.effectClass})`,
+          cwd: input.cwd,
+          exitCode: 1,
+          detail: reason,
+        }),
+      run: input.run,
+    });
+  });
   const isInsideWorkTree: VcsDriver.VcsDriver["Service"]["isInsideWorkTree"] = (cwd) =>
     gitCommand(
       vcsProcess,
@@ -1298,103 +1342,111 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       ),
 
     restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (input) {
-      const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
-
-      let commitOid = yield* resolveCheckpointCommit(input.cwd, input.checkpointRef);
-
-      if (!commitOid && input.fallbackToHead === true) {
-        commitOid = yield* resolveHeadCommit(input.cwd);
-      }
-
-      if (!commitOid) {
-        return false;
-      }
-
-      const tracked = yield* execute({
-        operation,
+      return yield* withVcsCoreGate({
         cwd: input.cwd,
-        args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", "."],
-      });
-      // An empty index and checkpoint have nothing for git restore's pathspec to match.
-      if (tracked.stdout.length > 0) {
-        yield* execute({
-          operation,
-          cwd: input.cwd,
-          args: [
-            ...longPaths,
-            "restore",
-            "--source",
-            commitOid,
-            "--worktree",
-            "--staged",
-            "--",
-            ".",
-          ],
-        });
-      }
-      // Restoring away the last tracked file can remove a nested workspace directory.
-      const recreateWorkspace = fileSystem.makeDirectory(input.cwd, { recursive: true }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new VcsProcessExitError({
-              operation,
-              command: "git restore",
-              cwd: input.cwd,
-              exitCode: 0,
-              detail: `Could not recreate the checkpoint workspace: ${cause.message}`,
-            }),
-        ),
-      );
-      yield* recreateWorkspace;
+        effectClass: "git.clean",
+        exactTarget: `${input.cwd}:${input.checkpointRef}`,
+        inputPayload: `${input.cwd}:${input.checkpointRef}:${String(input.fallbackToHead ?? false)}`,
+        run: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpointBody")(function* () {
+          const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
 
-      // Z-27: move untracked non-ignored files out of the worktree before clean destroys them.
-      const gitCommonDir = yield* resolveGitCommonDir(input.cwd);
-      if (options?.__testSkipQuarantineOnRestore !== true) {
-        yield* quarantineUntrackedBeforeClean({
-          cwd: input.cwd,
-          gitCommonDir,
-          checkpointRef: input.checkpointRef,
-          execute,
-        }).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-        );
-      }
+          let commitOid = yield* resolveCheckpointCommit(input.cwd, input.checkpointRef);
 
-      const cleaned = yield* execute({
-        operation,
-        cwd: input.cwd,
-        args: [...longPaths, "clean", "-fd", "--", "."],
-        allowNonZeroExit: true,
-      });
-      if (cleaned.exitCode !== 0) {
-        // Git can remove every child, then fail trying to remove './' itself.
-        const emptiedWorkspace =
-          cleaned.exitCode === 1 &&
-          /^warning: failed to remove \.\/: [^\n]+$/.test(cleaned.stderr.trim()) &&
-          (yield* fileSystem.readDirectory(input.cwd).pipe(
-            Effect.map((entries) => entries.length === 0),
-            Effect.orElseSucceed(() => false),
-          ));
-        if (!emptiedWorkspace)
-          return yield* new VcsProcessExitError({
+          if (!commitOid && input.fallbackToHead === true) {
+            commitOid = yield* resolveHeadCommit(input.cwd);
+          }
+
+          if (!commitOid) {
+            return false;
+          }
+
+          const tracked = yield* execute({
             operation,
-            command: "git clean",
             cwd: input.cwd,
-            exitCode: cleaned.exitCode,
-            detail: cleaned.stderr.trim() || "Could not clean the checkpoint workspace.",
+            args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", "."],
           });
-      }
-      // On Windows the same clean can remove './' and exit 0.
-      yield* recreateWorkspace;
+          // An empty index and checkpoint have nothing for git restore's pathspec to match.
+          if (tracked.stdout.length > 0) {
+            yield* execute({
+              operation,
+              cwd: input.cwd,
+              args: [
+                ...longPaths,
+                "restore",
+                "--source",
+                commitOid,
+                "--worktree",
+                "--staged",
+                "--",
+                ".",
+              ],
+            });
+          }
+          // Restoring away the last tracked file can remove a nested workspace directory.
+          const recreateWorkspace = fileSystem.makeDirectory(input.cwd, { recursive: true }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new VcsProcessExitError({
+                  operation,
+                  command: "git restore",
+                  cwd: input.cwd,
+                  exitCode: 0,
+                  detail: `Could not recreate the checkpoint workspace: ${cause.message}`,
+                }),
+            ),
+          );
+          yield* recreateWorkspace;
 
-      yield* execute({
-        operation,
-        cwd: input.cwd,
-        args: [...longPaths, "reset", "--quiet", "--", "."],
+          // Z-27: move untracked non-ignored files out of the worktree before clean destroys them.
+          const gitCommonDir = yield* resolveGitCommonDir(input.cwd);
+          if (options?.__testSkipQuarantineOnRestore !== true) {
+            yield* quarantineUntrackedBeforeClean({
+              cwd: input.cwd,
+              gitCommonDir,
+              checkpointRef: input.checkpointRef,
+              execute,
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            );
+          }
+
+          const cleaned = yield* execute({
+            operation,
+            cwd: input.cwd,
+            args: [...longPaths, "clean", "-fd", "--", "."],
+            allowNonZeroExit: true,
+          });
+          if (cleaned.exitCode !== 0) {
+            // Git can remove every child, then fail trying to remove './' itself.
+            const emptiedWorkspace =
+              cleaned.exitCode === 1 &&
+              /^warning: failed to remove \.\/: [^\n]+$/.test(cleaned.stderr.trim()) &&
+              (yield* fileSystem.readDirectory(input.cwd).pipe(
+                Effect.map((entries) => entries.length === 0),
+                Effect.orElseSucceed(() => false),
+              ));
+            if (!emptiedWorkspace)
+              return yield* new VcsProcessExitError({
+                operation,
+                command: "git clean",
+                cwd: input.cwd,
+                exitCode: cleaned.exitCode,
+                detail: cleaned.stderr.trim() || "Could not clean the checkpoint workspace.",
+              });
+          }
+          // On Windows the same clean can remove './' and exit 0.
+          yield* recreateWorkspace;
+
+          yield* execute({
+            operation,
+            cwd: input.cwd,
+            args: [...longPaths, "reset", "--quiet", "--", "."],
+          });
+
+          return true;
+        }),
       });
-
-      return true;
     }),
 
     diffCheckpoints: Effect.fn("GitVcsDriver.checkpoints.diffCheckpoints")(function* (input) {
@@ -1534,17 +1586,26 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
     deleteCheckpointRefs: Effect.fn("GitVcsDriver.checkpoints.deleteCheckpointRefs")(
       function* (input) {
-        yield* Effect.forEach(
-          input.checkpointRefs,
-          (checkpointRef) =>
-            execute({
-              operation: "GitVcsDriver.checkpoints.deleteCheckpointRefs",
-              cwd: input.cwd,
-              args: ["update-ref", "-d", checkpointRef],
-              allowNonZeroExit: true,
-            }),
-          { discard: true },
-        );
+        if (input.checkpointRefs.length === 0) return;
+        const targetSummary = `${input.cwd}:${input.checkpointRefs.join(",")}`;
+        yield* withVcsCoreGate({
+          cwd: input.cwd,
+          effectClass: "git.ref.delete",
+          exactTarget: targetSummary,
+          inputPayload: targetSummary,
+          run: () =>
+            Effect.forEach(
+              input.checkpointRefs,
+              (checkpointRef) =>
+                execute({
+                  operation: "GitVcsDriver.checkpoints.deleteCheckpointRefs",
+                  cwd: input.cwd,
+                  args: ["update-ref", "-d", checkpointRef],
+                  allowNonZeroExit: true,
+                }),
+              { discard: true },
+            ),
+        });
       },
     ),
   };

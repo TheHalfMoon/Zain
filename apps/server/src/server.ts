@@ -370,11 +370,27 @@ const layerPlatformServices = DocumentText.layer.pipe(
 
 const layerPersistence = Layer.empty.pipe(Layer.provideMerge(SqlitePersistence.layerConfig));
 
-const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer));
+const layerCoreEventInfrastructure = RuntimeLayer.layerEventInfrastructure.pipe(
+  Layer.provide(layerPersistence),
+);
+
+const layerCoreSeamServices = Layer.mergeAll(
+  CoreBridgeService.layer,
+  ProcessHost.layer,
+  layerCoreEventInfrastructure,
+  Layer.merge(ProjectionStoreV2.layer, ProjectStore.layer).pipe(Layer.provide(layerPersistence)),
+);
+
+const layerGitVcsDriver = GitVcsDriver.layer.pipe(Layer.provide(layerCoreSeamServices));
+
+const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(
+  Layer.provide(VcsProjectConfig.layer),
+  Layer.provide(layerCoreSeamServices),
+);
 
 const layerSourceControlProviderRegistry = SourceControlProviderRegistry.layer.pipe(
   Layer.provideMerge(SourceControlBuiltInDrivers.layer),
-  Layer.provideMerge(GitVcsDriver.layer),
+  Layer.provideMerge(layerGitVcsDriver),
   Layer.provideMerge(layerVcsDriverRegistry),
 );
 
@@ -406,20 +422,22 @@ const layerPullRequestService = PullRequestService.layer.pipe(
   Layer.provide(PullRequestReadCache.layer),
   Layer.provide(layerSourceControlProviderRegistry),
   Layer.provide(SourceControlRateLimit.layer),
+  Layer.provide(layerCoreSeamServices),
 );
 
 const layerGitManager = GitManager.layer.pipe(
   Layer.provide(Layer.merge(ProjectionStoreV2.layer, ProjectStore.layer)),
   Layer.provideMerge(RuntimeLayer.layerProjectSetupScriptRunner),
   Layer.provideMerge(WorktreeSetupTracker.layer),
-  Layer.provideMerge(GitVcsDriver.layer),
+  Layer.provideMerge(layerGitVcsDriver),
   Layer.provideMerge(layerSourceControlProviderRegistry),
   Layer.provideMerge(TextGeneration.layer.pipe(Layer.provide(layerSourceControlProviderRegistry))),
+  Layer.provide(layerCoreSeamServices),
 );
 
 const layerGit = Layer.empty.pipe(
   Layer.provideMerge(layerGitManager),
-  Layer.provideMerge(GitVcsDriver.layer),
+  Layer.provideMerge(layerGitVcsDriver),
 );
 
 const layerGitWorkflow = GitWorkflowService.layer.pipe(
@@ -428,7 +446,7 @@ const layerGitWorkflow = GitWorkflowService.layer.pipe(
 );
 
 const layerSourceControlRepositoryService = SourceControlRepositoryService.layer.pipe(
-  Layer.provideMerge(GitVcsDriver.layer),
+  Layer.provideMerge(layerGitVcsDriver),
   Layer.provideMerge(layerSourceControlProviderRegistry),
 );
 
@@ -438,12 +456,12 @@ const layerProjectCloneTracker = ProjectCloneTracker.layer.pipe(
 
 const layerKnownWorkspaces = KnownWorkspaces.layer.pipe(
   Layer.provide(ProjectStore.layer),
-  Layer.provide(GitVcsDriver.layer),
+  Layer.provide(layerGitVcsDriver),
 );
 
 const layerReview = ReviewService.layer.pipe(
   Layer.provideMerge(layerKnownWorkspaces),
-  Layer.provideMerge(GitVcsDriver.layer),
+  Layer.provideMerge(layerGitVcsDriver),
   Layer.provideMerge(layerVcsDriverRegistry),
 );
 
@@ -480,6 +498,7 @@ const layerTerminal = TerminalManager.layer.pipe(
   Layer.provide(layerPtyAdapter),
   Layer.provide(layerPortScanner),
   Layer.provide(layerNativeTelemetry),
+  Layer.provide(layerCoreSeamServices),
 );
 
 const layerPreview = Layer.empty.pipe(
@@ -686,10 +705,9 @@ const layerAcpCorePep = AcpCorePepLive.layer.pipe(
       CoreBridgeService.layer,
       ProcessHost.layer,
       layerFsGate,
-      RuntimeLayer.layerEventInfrastructure,
+      layerCoreEventInfrastructure,
     ),
   ),
-  Layer.provide(layerPersistence),
 );
 
 const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
@@ -744,7 +762,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provideMerge(layerBackground),
   Layer.provideMerge(layerResourceDiagnostics),
   Layer.provideMerge(TraceDiagnostics.layer),
-  Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
+  Layer.provideMerge(TriageService.layer.pipe(Layer.provide(layerGitVcsDriver))),
   Layer.provideMerge(ManagedPolicy.layer),
   Layer.provideMerge(ExternalLauncher.layer),
   Layer.provideMerge(RemoteOpenTargets.layer),
@@ -786,6 +804,8 @@ const layerMakeRoutes = Layer.mergeAll(
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+    Layer.provide(ProjectionStoreV2.layer),
+    Layer.provide(ProjectStore.layer),
   ),
   // Follows delegated tasks running in linked environments, including after a restart.
   Layer.effectDiscard(

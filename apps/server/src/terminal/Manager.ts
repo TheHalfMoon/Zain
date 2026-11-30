@@ -63,6 +63,19 @@ import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as ServerConfig from "../config.ts";
+import {
+  CoreBridgeService,
+  isCoreBridgeMediationEnforced,
+} from "../coreBridge/CoreBridgeService.ts";
+import {
+  CoreCallerAuthority,
+  CoreSeamBypassService,
+  mediateServerEffect,
+} from "../coreBridge/CoreSeamMediation.ts";
+import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { ProcessHost } from "../process/ProcessHost.ts";
 import { mergeProviderInstanceEnvironment } from "@thehalfmoon/provider-core/server/instanceEnvironment";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { makeClaudeEnvironment } from "../provider/Drivers/ClaudeHome.ts";
@@ -1522,6 +1535,11 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const baseEnv = options.env ?? process.env;
   const shellResolver = options.shellResolver ?? (() => defaultShellResolver(platform, baseEnv));
   const processRunner = yield* ProcessRunner.ProcessRunner;
+  const capturedCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  const capturedProcessHost = yield* Effect.serviceOption(ProcessHost);
+  const capturedEventStore = yield* Effect.serviceOption(OrchestrationEventStore);
+  const capturedProjectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  const capturedProjectionStore = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const resolveLaunchInputEnvironment = Effect.fn("terminal.resolveLaunchInputEnvironment")(
     function* <Input extends TerminalOpenInput | TerminalAttachInput>(
       input: Input,
@@ -2370,15 +2388,80 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       env: spawnEnv,
       survivesRestart: true,
     });
+    const bypass = Option.getOrUndefined(yield* Effect.serviceOption(CoreSeamBypassService));
+    const authority = yield* Effect.serviceOption(CoreCallerAuthority);
+    const maybeRuntimeCore = yield* Effect.serviceOption(CoreBridgeService);
+    const effectiveCoreBridge = Option.isSome(maybeRuntimeCore)
+      ? maybeRuntimeCore
+      : capturedCoreBridge;
+    const maybeRuntimeProcessHost = yield* Effect.serviceOption(ProcessHost);
+    const effectiveProcessHost = Option.isSome(maybeRuntimeProcessHost)
+      ? maybeRuntimeProcessHost
+      : capturedProcessHost;
+    const coreEnforced =
+      bypass?.skipTerminalCoreGate !== true &&
+      Option.isSome(effectiveCoreBridge) &&
+      (yield* isCoreBridgeMediationEnforced(effectiveCoreBridge.value));
+    if (coreEnforced && Option.isNone(effectiveProcessHost)) {
+      return yield* new PtyAdapter.PtySpawnError({
+        adapter: "terminal-manager",
+        attemptedShells: [formatShellCandidate(candidate)],
+        cause: new Error("PH-05 containment unavailable: ProcessHost is not configured"),
+      });
+    }
+    const escapeRisk =
+      coreEnforced && Option.isSome(effectiveProcessHost)
+        ? yield* effectiveProcessHost.value
+            .classifyEscapeRisk(launch.command, [...launch.args])
+            .pipe(Effect.orElseSucceed(() => "process_host_unavailable"))
+        : null;
+    if (escapeRisk !== null) {
+      return yield* new PtyAdapter.PtySpawnError({
+        adapter: "terminal-manager",
+        attemptedShells: [formatShellCandidate(candidate)],
+        cause: new Error(`PH-05 blocked terminal escape primitive: ${escapeRisk}`),
+      });
+    }
+    const spawnInput = {
+      shell: launch.command,
+      ...(launch.args.length > 0 ? { args: [...launch.args] } : {}),
+      cwd: session.cwd,
+      cols: session.cols,
+      rows: session.rows,
+      env: spawnEnv,
+    };
+    const spawnProjectId =
+      Option.isSome(authority) && authority.value.kind !== "outside-mcp"
+        ? (authority.value.projectId ?? session.cwd)
+        : session.cwd;
+    let coreMediationDenied = false;
     const attempt = yield* Effect.result(
-      options.ptyAdapter.spawn({
-        shell: launch.command,
-        ...(launch.args.length > 0 ? { args: [...launch.args] } : {}),
-        cwd: session.cwd,
-        cols: session.cols,
-        rows: session.rows,
-        env: spawnEnv,
-      }),
+      coreEnforced
+        ? mediateServerEffect({
+            capturedCoreBridge: effectiveCoreBridge,
+            capturedEventStore,
+            capturedProjectStore,
+            capturedProjectionStore,
+            projectId: spawnProjectId,
+            cwd: session.cwd,
+            threadId: session.threadId,
+            streamId: session.threadId,
+            operationPrefix: "s8-process-spawn",
+            effectClass: "process.spawn",
+            exactTarget: launch.command,
+            inputPayload: `${session.threadId}:${session.terminalId}:${launch.command} ${launch.args.join(" ")}`,
+            opaqueNever: true,
+            mapMediationError: (reason, cause) => {
+              coreMediationDenied = true;
+              return new PtyAdapter.PtySpawnError({
+                adapter: "terminal-manager",
+                attemptedShells: [formatShellCandidate(candidate)],
+                cause: cause ?? new Error(reason),
+              });
+            },
+            run: () => options.ptyAdapter.spawn(spawnInput),
+          })
+        : options.ptyAdapter.spawn(spawnInput),
     );
 
     if (attempt._tag === "Success") {
@@ -2390,7 +2473,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }
 
     const spawnError = attempt.failure;
-    if (!isRetryableShellSpawnError(spawnError)) {
+    if (coreMediationDenied || !isRetryableShellSpawnError(spawnError)) {
       return yield* spawnError;
     }
 
@@ -3323,17 +3406,88 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         terminalId,
       });
     }
-    session.inputCount += 1;
-    yield* Effect.try({
-      try: () => process.write(input.data),
-      catch: (cause) =>
-        new TerminalWriteError({
+    const authority = yield* Effect.serviceOption(CoreCallerAuthority);
+    const bypass = Option.getOrUndefined(yield* Effect.serviceOption(CoreSeamBypassService));
+    const performWrite = () => {
+      session.inputCount += 1;
+      return Effect.try({
+        try: () => process.write(input.data),
+        catch: (cause) =>
+          new TerminalWriteError({
+            threadId: input.threadId,
+            terminalId,
+            terminalPid: process.pid,
+            cause,
+          }),
+      });
+    };
+    if (
+      bypass?.skipTerminalCoreGate !== true &&
+      Option.isSome(authority) &&
+      authority.value.kind !== "user"
+    ) {
+      const maybeRuntimeCore = yield* Effect.serviceOption(CoreBridgeService);
+      const effectiveCoreBridge = Option.isSome(maybeRuntimeCore)
+        ? maybeRuntimeCore
+        : capturedCoreBridge;
+      const maybeRuntimeProcessHost = yield* Effect.serviceOption(ProcessHost);
+      const effectiveProcessHost = Option.isSome(maybeRuntimeProcessHost)
+        ? maybeRuntimeProcessHost
+        : capturedProcessHost;
+      const coreEnforced =
+        Option.isSome(effectiveCoreBridge) &&
+        (yield* isCoreBridgeMediationEnforced(effectiveCoreBridge.value));
+      if (coreEnforced && Option.isNone(effectiveProcessHost)) {
+        return yield* new TerminalWriteError({
           threadId: input.threadId,
           terminalId,
           terminalPid: process.pid,
-          cause,
-        }),
-    });
+          cause: new Error("PH-05 containment unavailable: ProcessHost is not configured"),
+        });
+      }
+      if (coreEnforced && Option.isSome(effectiveProcessHost)) {
+        const escapeRisk = yield* effectiveProcessHost.value
+          .classifyEscapeRisk("terminal-input", [input.data])
+          .pipe(Effect.orElseSucceed(() => "process_host_unavailable"));
+        if (escapeRisk !== null) {
+          return yield* new TerminalWriteError({
+            threadId: input.threadId,
+            terminalId,
+            terminalPid: process.pid,
+            cause: new Error(`PH-05 blocked terminal escape channel: ${escapeRisk}`),
+          });
+        }
+      }
+      const writeProjectId =
+        authority.value.kind === "outside-mcp"
+          ? session.cwd
+          : (authority.value.projectId ?? session.cwd);
+      yield* mediateServerEffect({
+        capturedCoreBridge: effectiveCoreBridge,
+        capturedEventStore,
+        capturedProjectStore,
+        capturedProjectionStore,
+        projectId: writeProjectId,
+        cwd: session.cwd,
+        threadId: input.threadId,
+        streamId: input.threadId,
+        operationPrefix: "s8-terminal-input",
+        effectClass: "terminal.input",
+        exactTarget: `${input.threadId}:${terminalId}`,
+        inputPayload: input.data,
+        opaqueNever: true,
+        mapMediationError: (reason, cause) =>
+          new TerminalWriteError({
+            threadId: input.threadId,
+            terminalId,
+            terminalPid: process.pid,
+            cause: cause ?? new Error(reason),
+          }),
+        run: performWrite,
+      });
+      return;
+    }
+    yield* performWrite();
   });
 
   const resizeLocked = Effect.fn("terminal.resize")(function* (
