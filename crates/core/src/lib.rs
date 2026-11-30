@@ -8,12 +8,23 @@ pub mod effect_spike;
 pub mod effect_spike_rpc;
 pub mod evidence_store;
 pub mod fencing_epoch_store;
+pub mod fs_gate;
 pub mod git_topology;
+pub mod host_cli;
 pub mod identity;
 pub mod ledger;
 pub mod policy;
+pub mod process_host;
 pub mod project;
+pub mod reconcile_contracts;
 pub mod state;
+
+pub use fs_gate::{FileObjectId, FsGateError, FsGateRoot, FsGateWriteReceipt};
+pub use process_host::{
+    JobContainedChild, ProcessHostError, ProcessIdentity, ProcessWaitHandle, QuiescenceStatus,
+    SpawnContainedOptions, attest_quiescence, classify_escape_risk, spawn_parent_death_watchdog,
+};
+pub use reconcile_contracts::{ReconciliationEvaluation, evaluate_reconciliation_contract};
 
 pub use effect_spike::{
     DecisionKind, DispatchRequest, DispatchResult, EFFECT_CLASS_ACP_FS_WRITE,

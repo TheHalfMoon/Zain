@@ -38,6 +38,7 @@ export const PROCESS_HOST_IMPORT_ALLOWLIST: ReadonlySet<string> = new Set([
   "apps/server/src/device/deviceToolMaintenance.ts",
   "apps/server/src/device/sshDeviceScript.ts",
   "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+  "apps/server/src/process/ProcessHost.ts",
   "apps/server/src/provider/DocumentText.ts",
   "apps/server/src/serviceLauncher.ts",
   "apps/server/src/terminal/NodePtyAdapter.ts",

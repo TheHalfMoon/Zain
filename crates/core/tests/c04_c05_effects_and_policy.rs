@@ -796,6 +796,7 @@ fn reconciliation_rules_r1_r2_r3_and_live_kill_process_loss_recovery() {
             staged_unconsumed_and_preimage_intact: Some(false),
             content_observation: Some("CONTENT_EQUIVALENT".to_string()),
             postcondition_digest: Some("8".repeat(64)),
+            ..Default::default()
         },
         "desktop_host",
     )
@@ -849,6 +850,7 @@ fn reconciliation_rules_r1_r2_r3_and_live_kill_process_loss_recovery() {
             staged_unconsumed_and_preimage_intact: Some(false),
             content_observation: None,
             postcondition_digest: None,
+            ..Default::default()
         },
         "desktop_host",
     )
@@ -1037,8 +1039,12 @@ fn reconciliation_rules_r1_r2_r3_and_live_kill_process_loss_recovery() {
             EffectReconcileRequestPayload {
                 mode: "observation".to_string(),
                 dispatch_id: Some(dispatch_id.clone()),
-                has_operation_receipt: Some(true),
                 content_observation: Some("CONTENT_EQUIVALENT".to_string()),
+                evidence: Some(zain_contracts::ReconcileObservationEvidenceWire {
+                    recorded_staged_object_id: Some("vol1:staged-p2".to_string()),
+                    current_target_object_id: Some("vol1:staged-p2".to_string()),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         )),

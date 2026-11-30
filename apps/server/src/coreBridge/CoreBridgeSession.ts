@@ -107,6 +107,39 @@ export type CoreEffectReportResult = {
   readonly contentObservation?: string;
 };
 
+export type CoreReconcileEvidenceInput = {
+  readonly observed_after_dispatch?: boolean;
+  readonly provider_fresh?: boolean;
+  readonly recorded_staged_object_id?: string;
+  readonly recorded_preimage_object_id?: string;
+  readonly current_target_object_id?: string;
+  readonly staged_object_present?: boolean;
+  readonly executor_quiescent?: boolean;
+  readonly staging_consumed_in_journal?: boolean;
+  readonly expected_old_oid?: string;
+  readonly expected_new_oid?: string;
+  readonly current_ref_oid?: string;
+  readonly reflog_has_op_marker?: boolean;
+  readonly reflog_intact_since_dispatch?: boolean;
+  readonly push_response_recorded?: boolean;
+  readonly remote_ref_oid?: string;
+  readonly pr_response_recorded?: boolean;
+  readonly pr_found_with_op_marker?: boolean;
+  readonly merge_response_recorded?: boolean;
+  readonly terminal_failure_response?: boolean;
+  readonly pinned_head_sha?: string;
+  readonly current_pr_head_sha?: string;
+  readonly pr_merged?: boolean;
+  readonly merged_by_matches_credential?: boolean;
+  readonly merge_event_after_dispatch?: boolean;
+  readonly idempotency_key_result?: string;
+  readonly response_recorded?: boolean;
+  readonly quarantine_file_recorded?: boolean;
+  readonly download_session_closed_without_file?: boolean;
+  readonly continuation_receipt_present?: boolean;
+  readonly server_confirmed_no_receipt_and_epoch_current?: boolean;
+};
+
 export type CoreEffectReconcileInput = {
   readonly mode: "process_loss" | "observation";
   readonly projectId?: string;
@@ -116,6 +149,7 @@ export type CoreEffectReconcileInput = {
   readonly stagedUnconsumedAndPreimageIntact?: boolean;
   readonly contentObservation?: "CONTENT_EQUIVALENT" | "CONTENT_DIFFERENT" | "NOT_OBSERVED";
   readonly postconditionDigest?: string;
+  readonly evidence?: CoreReconcileEvidenceInput;
 };
 
 export type CoreReconciledDispatchOutcome = {
@@ -532,6 +566,7 @@ export class CoreBridgeSession {
       ...(input.postconditionDigest !== undefined
         ? { postcondition_digest: input.postconditionDigest }
         : {}),
+      ...(input.evidence !== undefined ? { evidence: input.evidence } : {}),
     });
     if (!isRecord(frame.payload) || !Array.isArray(frame.payload.reconciled)) {
       throw new CoreBridgeError(

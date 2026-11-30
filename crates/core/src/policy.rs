@@ -237,7 +237,11 @@ fn lexical_normalize_path(raw: &str) -> String {
     let lower = slash_replaced.to_ascii_lowercase();
     let stripped = if let Some(rest) = lower.strip_prefix("//?/unc/") {
         format!("//{rest}")
+    } else if let Some(rest) = lower.strip_prefix("/??/unc/") {
+        format!("//{rest}")
     } else if let Some(rest) = lower.strip_prefix("//?/") {
+        rest.to_string()
+    } else if let Some(rest) = lower.strip_prefix("/??/") {
         rest.to_string()
     } else if let Some(rest) = lower.strip_prefix("//./") {
         rest.to_string()
@@ -333,8 +337,18 @@ fn targets_data_root_impl(
             return true;
         }
         if !skip_lexical_norm {
-            let norm_segs: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
-            if norm_segs.first() == Some(&"..") {
+            let norm_bytes = normalized.as_bytes();
+            let is_drive_relative = norm_bytes.len() >= 2
+                && norm_bytes[0].is_ascii_alphabetic()
+                && norm_bytes[1] == b':'
+                && !norm_bytes.get(2).is_some_and(|b| *b == b'/');
+            let path_part = if is_drive_relative {
+                &normalized[2..]
+            } else {
+                normalized.as_str()
+            };
+            let norm_segs: Vec<&str> = path_part.split('/').filter(|s| !s.is_empty()).collect();
+            if norm_segs.first() == Some(&"..") || is_drive_relative {
                 let rest: Vec<&str> = norm_segs
                     .into_iter()
                     .skip_while(|s| *s == "..")
@@ -537,11 +551,27 @@ mod tests {
             &[],
             Some(Path::new(r"\\server\share\core-data")),
         ));
+        assert!(targets_data_root(
+            r"c:..\AppData\core-data\custom.db",
+            &[],
+            Some(root),
+        ));
+        assert!(targets_data_root(
+            r"c:core-data\custom.db",
+            &[],
+            Some(root),
+        ));
+        assert!(targets_data_root(
+            r"\??\C:\Users\Dev\AppData\core-data\custom.db",
+            &[],
+            Some(root),
+        ));
         assert!(!targets_data_root(
             r"C:\Users\Dev\workspace\src\lib.rs",
             &[],
             Some(root),
         ));
+        assert!(!targets_data_root(r"c:src\lib.rs", &[], Some(root)));
     }
 
     #[test]
@@ -556,6 +586,10 @@ mod tests {
         assert!(
             !targets_data_root_impl("../core-data/custom.sqlite", &[], Some(root), true),
             "mutation control: disabling lexical normalization must expose relative escape"
+        );
+        assert!(
+            !targets_data_root_impl(r"c:..\AppData\core-data\custom.db", &[], Some(root), true),
+            "mutation control: disabling lexical normalization must expose drive-relative escape"
         );
     }
 }

@@ -52,7 +52,10 @@ impl ReplayClass {
                 | "git.commit"
                 | "git.ref.update"
                 | "git.pr.merge"
+                | "api.idempotent"
+                | "api.keyed"
                 | "browser.download"
+                | "continuation.fire"
         ) {
             Self::Reconcilable
         } else {
@@ -381,7 +384,10 @@ fn require_nonempty<'a>(name: &str, value: &'a str) -> Result<&'a str, EffectErr
     }
 }
 
-fn compute_retry_safety(replay_class: ReplayClass, outcome: ExecutionOutcome) -> &'static str {
+pub(crate) fn compute_retry_safety(
+    replay_class: ReplayClass,
+    outcome: ExecutionOutcome,
+) -> &'static str {
     match (replay_class, outcome) {
         (_, ExecutionOutcome::Applied) => "ALREADY_APPLIED",
         (ReplayClass::Never, _) => "DO_NOT_RETRY_UNSAFE",
@@ -843,6 +849,15 @@ pub fn report_effect(
             "dispatch `{dispatch_id}` is already reported"
         )));
     }
+    if crate::reconcile_contracts::is_opaque_never_class(&dispatch.effect_class)
+        && outcome != ExecutionOutcome::Unknown
+    {
+        return Err(EffectError::InvalidInput(format!(
+            "opaque effect class `{}` cannot report outcome `{}`; must remain UNKNOWN",
+            dispatch.effect_class,
+            outcome.canonical_str()
+        )));
+    }
 
     let replay_class = ReplayClass::parse(&dispatch.replay_class);
     let retry_safety = compute_retry_safety(replay_class, outcome);
@@ -919,6 +934,26 @@ pub fn reconcile_effects(
     if let Some(digest) = &payload.postcondition_digest {
         validate_no_raw_secrets(&[("postcondition_digest", digest)], &[])?;
     }
+    if let Some(ev) = &payload.evidence {
+        let mut fields: Vec<(&str, &str)> = Vec::new();
+        for (name, opt) in [
+            ("recorded_staged_object_id", ev.recorded_staged_object_id.as_deref()),
+            ("recorded_preimage_object_id", ev.recorded_preimage_object_id.as_deref()),
+            ("current_target_object_id", ev.current_target_object_id.as_deref()),
+            ("expected_old_oid", ev.expected_old_oid.as_deref()),
+            ("expected_new_oid", ev.expected_new_oid.as_deref()),
+            ("current_ref_oid", ev.current_ref_oid.as_deref()),
+            ("remote_ref_oid", ev.remote_ref_oid.as_deref()),
+            ("pinned_head_sha", ev.pinned_head_sha.as_deref()),
+            ("current_pr_head_sha", ev.current_pr_head_sha.as_deref()),
+            ("idempotency_key_result", ev.idempotency_key_result.as_deref()),
+        ] {
+            if let Some(val) = opt {
+                fields.push((name, val));
+            }
+        }
+        validate_no_raw_secrets(&fields, &[])?;
+    }
     let content_obs = match payload.content_observation.as_deref() {
         Some(raw) => ContentObservation::parse(raw).map_err(EffectError::InvalidInput)?,
         None => ContentObservation::NotObserved,
@@ -987,23 +1022,26 @@ pub fn reconcile_effects(
                     "dispatch `{dispatch_id}` is already reconciled/reported"
                 )));
             }
-            // 17 §1 R-1..R-3: Content equivalence NEVER upgrades execution outcome to APPLIED!
-            let outcome = if payload.has_operation_receipt == Some(true) {
-                ExecutionOutcome::Applied
-            } else if payload.staged_unconsumed_and_preimage_intact == Some(true)
-                && payload.executor_quiescent == Some(true)
-            {
-                ExecutionOutcome::NotApplied
-            } else {
-                ExecutionOutcome::Unknown
-            };
             let replay_class = ReplayClass::parse(&dispatch.replay_class);
-            let retry_safety = compute_retry_safety(replay_class, outcome);
+            // 17 §1 R-1..R-3: ALL observation reconciliation routes strictly through C-26 contracts.
+            let default_ev = zain_contracts::ReconcileObservationEvidenceWire::default();
+            let evidence = payload.evidence.as_ref().unwrap_or(&default_ev);
+            let evaluated = crate::reconcile_contracts::evaluate_reconciliation_contract(
+                &dispatch.effect_class,
+                replay_class,
+                evidence,
+                content_obs,
+            );
+            let (outcome, effective_content_obs, retry_safety) = (
+                evaluated.outcome,
+                evaluated.content_observation,
+                evaluated.retry_safety,
+            );
             let event_payload = serde_json::json!({
                 "dispatch_id": dispatch_id,
                 "logical_operation_id": dispatch.logical_operation_id,
                 "outcome": outcome.canonical_str(),
-                "content_observation": content_obs.as_str(),
+                "content_observation": effective_content_obs.as_str(),
                 "retry_safety": retry_safety,
                 "postcondition_digest": payload.postcondition_digest,
             })
@@ -1023,7 +1061,7 @@ pub fn reconcile_effects(
                     effect_class: dispatch.effect_class,
                     replay_class: dispatch.replay_class,
                     outcome: outcome.canonical_str().to_string(),
-                    content_observation: content_obs.as_str().to_string(),
+                    content_observation: effective_content_obs.as_str().to_string(),
                     retry_safety: retry_safety.to_string(),
                     ledger_seq,
                     ledger_hash,

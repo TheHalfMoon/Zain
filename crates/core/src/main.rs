@@ -711,6 +711,50 @@ fn main() -> ::std::process::ExitCode {
             };
             ::zain_core::effect_spike_rpc::run_effect_spike_rpc(PathBuf::from(root))
         }
+        Some("--fs-gate") => {
+            let Some(root) = args.next() else {
+                let _ = ::std::writeln!(
+                    ::std::io::stderr(),
+                    "usage: zain-core --fs-gate <root>"
+                );
+                return ::std::process::ExitCode::from(2);
+            };
+            ::zain_core::host_cli::run_fs_gate(PathBuf::from(root))
+        }
+        Some("--process-host") => {
+            let mut parent_pid: Option<u32> = None;
+            while let Some(flag) = args.next() {
+                match flag.as_str() {
+                    "--parent-pid" => {
+                        let Some(raw) = args.next() else {
+                            let _ = ::std::writeln!(
+                                ::std::io::stderr(),
+                                "usage: zain-core --process-host [--parent-pid <pid>]"
+                            );
+                            return ::std::process::ExitCode::from(2);
+                        };
+                        match raw.parse::<u32>() {
+                            Ok(pid) if pid > 0 => parent_pid = Some(pid),
+                            _ => {
+                                let _ = ::std::writeln!(
+                                    ::std::io::stderr(),
+                                    "invalid --parent-pid value `{raw}`"
+                                );
+                                return ::std::process::ExitCode::from(2);
+                            }
+                        }
+                    }
+                    other => {
+                        let _ = ::std::writeln!(
+                            ::std::io::stderr(),
+                            "unknown --process-host flag `{other}`"
+                        );
+                        return ::std::process::ExitCode::from(2);
+                    }
+                }
+            }
+            ::zain_core::host_cli::run_process_host(parent_pid)
+        }
         Some("--data-root") => {
             let Some(root) = args.next() else {
                 let _ = ::std::writeln!(
@@ -730,7 +774,7 @@ fn main() -> ::std::process::ExitCode {
         Some(other) => {
             let _ = ::std::writeln!(
                 ::std::io::stderr(),
-                "unknown argument `{other}`; use framed stdin protocol, --data-root <path>, or --effect-spike <root>"
+                "unknown argument `{other}`; use framed stdin protocol, --data-root <path>, --effect-spike <root>, --fs-gate <root>, or --process-host"
             );
             ::std::process::ExitCode::from(2)
         }

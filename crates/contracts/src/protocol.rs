@@ -1063,6 +1063,71 @@ pub struct EffectReportResponsePayload {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ReconcileObservationEvidenceWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_after_dispatch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_fresh: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_staged_object_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_preimage_object_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_target_object_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_object_present: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor_quiescent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staging_consumed_in_journal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_old_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_new_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_ref_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reflog_has_op_marker: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reflog_intact_since_dispatch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_response_recorded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_ref_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_response_recorded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_found_with_op_marker: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_response_recorded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_failure_response: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_head_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_pr_head_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_merged: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_by_matches_credential: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_event_after_dispatch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key_result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_recorded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_file_recorded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_session_closed_without_file: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation_receipt_present: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_confirmed_no_receipt_and_epoch_current: Option<bool>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EffectReconcileRequestPayload {
     /// `"process_loss"` or `"observation"`.
     pub mode: String,
@@ -1080,6 +1145,8 @@ pub struct EffectReconcileRequestPayload {
     pub content_observation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub postcondition_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<ReconcileObservationEvidenceWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

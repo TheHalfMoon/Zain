@@ -136,6 +136,8 @@ import * as ReplayMarkers from "./auth/replayMarkers.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts";
 import { CoreBridgeService } from "./coreBridge/CoreBridgeService.ts";
+import { FsGate } from "./fsGate/FsGate.ts";
+import { ProcessHost } from "./process/ProcessHost.ts";
 import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
 import * as RelayDeliveryProof from "./scheduledTasks/RelayDeliveryProof.ts";
 import * as HeldHooksWaker from "./relay/HeldHooksWaker.ts";
@@ -705,6 +707,8 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerRepositoryIdentityResolver),
   Layer.provideMerge(CodexManagedTokenBroker.layer),
   Layer.provideMerge(CoreBridgeService.layer),
+  Layer.provideMerge(ProcessHost.layer),
+  Layer.provideMerge(FsGate.layer.pipe(Layer.provide(ProcessHost.layer))),
   Layer.provideMerge(layerServerEnvironment),
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(ServerSecretStore.layer),
