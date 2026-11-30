@@ -729,9 +729,30 @@ impl EffectSpikeCore {
                 let input_digest = required_field(line, "input_digest")?;
                 let execution_identity = required_field(line, "execution_identity")?;
                 let replay_class = parse_replay_class(&required_field(line, "replay_class")?)?;
-                if let Some(grant) = self.grants_by_operation.get_mut(&logical_operation_id) {
-                    grant.dispatched = true;
+                let grant = self
+                    .grants_by_operation
+                    .get_mut(&logical_operation_id)
+                    .ok_or_else(|| SpikeError::CorruptReceipt {
+                        detail: format!(
+                            "dispatch {dispatch_id} references unknown operation {logical_operation_id}"
+                        ),
+                    })?;
+                if grant.grant_id != grant_id {
+                    return Err(SpikeError::CorruptReceipt {
+                        detail: format!(
+                            "dispatch {dispatch_id} grant_id {grant_id} mismatches {0}",
+                            grant.grant_id
+                        ),
+                    });
                 }
+                if grant.decision != DecisionKind::Allow {
+                    return Err(SpikeError::CorruptReceipt {
+                        detail: format!(
+                            "dispatch {dispatch_id} references non-ALLOW grant {grant_id}"
+                        ),
+                    });
+                }
+                grant.dispatched = true;
                 self.dispatches_by_id.insert(
                     dispatch_id.clone(),
                     DispatchRecord {

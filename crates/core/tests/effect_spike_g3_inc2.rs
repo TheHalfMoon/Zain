@@ -280,3 +280,50 @@ fn codex_exec_denial_persists_deny_receipt_and_blocks_dispatch() {
     assert!(receipts.contains("\"decision\":\"DENY\""));
     assert!(!receipts.contains("\"decision\":\"ALLOW\""));
 }
+
+#[test]
+fn replay_rejects_dispatch_referencing_deny_grant() {
+    let root = temp_root("corrupt-deny-dispatch");
+    let receipts = format!(
+        "{}\n{}\n",
+        r#"{"schema":"c01-g3-inc1-v1","seq":1,"kind":"effect.propose","ts_ms":1,"effect_class":"codex.approval.exec_command","logical_operation_id":"op-deny","exact_target":"rm -rf /","input_digest":"abc","principal":"codex_adapter","decision":"DENY","grant_id":"deny-1","replay_class":"NEVER"}"#,
+        r#"{"schema":"c01-g3-inc1-v1","seq":2,"kind":"effect.dispatch","ts_ms":2,"effect_class":"codex.approval.exec_command","dispatch_id":"dispatch-2","grant_id":"deny-1","logical_operation_id":"op-deny","exact_target":"rm -rf /","input_digest":"abc","execution_identity":"exec-2","replay_class":"NEVER"}"#
+    );
+    fs::write(root.join(RECEIPTS_FILE), receipts).expect("write corrupt receipts");
+    let err = EffectSpikeCore::open(&root).expect_err("dispatch of DENY grant must fail closed");
+    assert!(matches!(err, SpikeError::CorruptReceipt { .. }));
+}
+
+#[test]
+fn rpc_propose_codex_exec_approval_fails_closed_when_approved_omitted() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let root = temp_root("rpc-missing-approved");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zain-core"))
+        .args(["--effect-spike", root.to_str().expect("utf8 root")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zain-core --effect-spike");
+
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        writeln!(
+            stdin,
+            r#"{{"op":"propose_codex_exec_approval","logical_operation_id":"op-no-approved","exact_target":"echo hi","input_digest":"d1","principal":"codex_adapter"}}"#
+        )
+        .expect("write rpc line");
+        stdin.flush().expect("flush");
+    }
+    drop(child.stdin.take());
+
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("read rpc response");
+    let status = child.wait().expect("wait");
+    assert!(status.success());
+    assert!(line.contains(r#""ok":false"#), "got: {line}");
+    assert!(line.contains("missing boolean field"), "got: {line}");
+}

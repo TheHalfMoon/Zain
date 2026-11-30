@@ -1,0 +1,1284 @@
+#![forbid(unsafe_code)]
+
+//! C-04 unified effect engine backed by [`LedgerStore`] and [`crate::policy`].
+//!
+//! Enforces:
+//! - `17 §6` logical operation identity + `OPID-01` input-digest conflict detection
+//! - `T6` secret-handle boundary (raw credentials rejected before ledger write)
+//! - `EFF-01` & `T13` grant validity, expiry, single dispatch, and dispatch-time policy revalidation
+//! - `17 §1` R-1/R-2/R-3 reconciliation + process-loss UNKNOWN transition
+
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
+use zain_contracts::{
+    EffectDispatchRequestPayload, EffectDispatchResponsePayload, EffectProposeRequestPayload,
+    EffectProposeResponsePayload, EffectReconcileRequestPayload, EffectReconcileResponsePayload,
+    EffectReportRequestPayload, EffectReportResponsePayload, FencingEpoch, OpenDispatchWire,
+    OpenDispatchesRequestPayload, OpenDispatchesResponsePayload, PolicyRuleWire,
+    PolicySetRequestPayload, PolicySetResponsePayload, ProtocolErrorCode, ProtocolVersion,
+    ReconciledDispatchOutcomeWire,
+};
+
+use crate::ledger::{LedgerStore, LedgerStoreError, StoredDispatch, StoredPolicy};
+use crate::policy::{
+    ExplicitDecision, PermissionMode, PolicyDecision, PolicyEvalInput, PolicyRule, ProjectPolicy,
+    evaluate_policy,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayClass {
+    Safe,
+    Reconcilable,
+    Never,
+}
+
+impl ReplayClass {
+    pub fn classify(effect_class: &str) -> Self {
+        if matches!(
+            effect_class,
+            "ledger.verify" | "fs.read" | "acp.fs.read_text_file" | "git.status"
+        ) || effect_class.starts_with("read.")
+        {
+            Self::Safe
+        } else if matches!(
+            effect_class,
+            "acp.fs.write"
+                | "fs.write"
+                | "fs.edit"
+                | "fs.move"
+                | "fs.delete"
+                | "git.commit"
+                | "git.ref.update"
+                | "git.pr.merge"
+                | "browser.download"
+        ) {
+            Self::Reconcilable
+        } else {
+            Self::Never
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "SAFE" => Self::Safe,
+            "RECONCILABLE" => Self::Reconcilable,
+            _ => Self::Never,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Safe => "SAFE",
+            Self::Reconcilable => "RECONCILABLE",
+            Self::Never => "NEVER",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionOutcome {
+    Applied,
+    NotApplied,
+    Unknown,
+}
+
+impl ExecutionOutcome {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "APPLIED" | "CONFIRMED_APPLIED" => Ok(Self::Applied),
+            "NOT_APPLIED" | "CONFIRMED_NOT_APPLIED" => Ok(Self::NotApplied),
+            "UNKNOWN" | "EFFECT_OUTCOME_UNKNOWN" | "FAILED_WITHOUT_EFFECT_PROVEN" => {
+                Ok(Self::Unknown)
+            }
+            other => Err(format!("unknown execution outcome `{other}`")),
+        }
+    }
+
+    pub const fn canonical_str(self) -> &'static str {
+        match self {
+            Self::Applied => "APPLIED",
+            Self::NotApplied => "NOT_APPLIED",
+            Self::Unknown => "UNKNOWN",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentObservation {
+    ContentEquivalent,
+    ContentDifferent,
+    NotObserved,
+}
+
+impl ContentObservation {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "CONTENT_EQUIVALENT" => Ok(Self::ContentEquivalent),
+            "CONTENT_DIFFERENT" => Ok(Self::ContentDifferent),
+            "NOT_OBSERVED" => Ok(Self::NotObserved),
+            other => Err(format!("unknown content_observation `{other}`")),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ContentEquivalent => "CONTENT_EQUIVALENT",
+            Self::ContentDifferent => "CONTENT_DIFFERENT",
+            Self::NotObserved => "NOT_OBSERVED",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum EffectError {
+    InvalidInput(String),
+    SecretBoundaryViolation(String),
+    OperationInputConflict {
+        logical_operation_id: String,
+    },
+    InvalidGrant(String),
+    InvalidDispatch(String),
+    PolicyDenied(String),
+    Ledger(LedgerStoreError),
+}
+
+impl EffectError {
+    pub const fn protocol_code(&self) -> ProtocolErrorCode {
+        match self {
+            Self::InvalidInput(_) => ProtocolErrorCode::MalformedMessage,
+            Self::SecretBoundaryViolation(_) => ProtocolErrorCode::SecretBoundaryViolation,
+            Self::OperationInputConflict { .. } => ProtocolErrorCode::OperationInputConflict,
+            Self::InvalidGrant(_) => ProtocolErrorCode::InvalidGrant,
+            Self::InvalidDispatch(_) => ProtocolErrorCode::InvalidDispatch,
+            Self::PolicyDenied(_) => ProtocolErrorCode::PolicyDenied,
+            Self::Ledger(_) => ProtocolErrorCode::LedgerError,
+        }
+    }
+}
+
+impl std::fmt::Display for EffectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidInput(msg) => write!(f, "invalid effect input: {msg}"),
+            Self::SecretBoundaryViolation(msg) => {
+                write!(f, "SECRET_BOUNDARY_VIOLATION: {msg}")
+            }
+            Self::OperationInputConflict {
+                logical_operation_id,
+            } => write!(
+                f,
+                "OPERATION_INPUT_CONFLICT for logical_operation_id={logical_operation_id}"
+            ),
+            Self::InvalidGrant(msg) => write!(f, "INVALID_GRANT: {msg}"),
+            Self::InvalidDispatch(msg) => write!(f, "INVALID_DISPATCH: {msg}"),
+            Self::PolicyDenied(msg) => write!(f, "POLICY_DENIED: {msg}"),
+            Self::Ledger(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl From<LedgerStoreError> for EffectError {
+    fn from(value: LedgerStoreError) -> Self {
+        Self::Ledger(value)
+    }
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn contains_raw_secret(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    for needle in [
+        "sk-ant-",
+        "sk-proj-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "bearer ",
+        "api_key=",
+        "apikey=",
+        "secret_key=",
+        "password=",
+        "-----begin ",
+    ] {
+        if lower.contains(needle) {
+            return true;
+        }
+    }
+    if let Some(pos) = value.find("AIza") {
+        let rest = &value[pos + 4..];
+        let key_len = rest
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            .count();
+        if key_len >= 16 {
+            return true;
+        }
+    }
+    if let Some(pos) = value.find("AKIA") {
+        let rest = &value[pos + 4..];
+        let alnum_len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric()).count();
+        if alnum_len >= 12 {
+            return true;
+        }
+    }
+    if lower.starts_with("sk-") && value.len() >= 20 {
+        return true;
+    }
+    if let Some(scheme_pos) = lower.find("://") {
+        let rest = &lower[scheme_pos + 3..];
+        let host_part = rest.split('/').next().unwrap_or("");
+        if host_part.contains('@') && host_part.split('@').next().is_some_and(|u| u.contains(':')) {
+            return true;
+        }
+    }
+    false
+}
+
+fn validate_secret_handle(handle: &str) -> Result<(), EffectError> {
+    if contains_raw_secret(handle) {
+        return Err(EffectError::SecretBoundaryViolation(
+            "secret_handles entry resembles a raw credential".to_string(),
+        ));
+    }
+    let Some((prefix, suffix)) = handle.split_once(':') else {
+        return Err(EffectError::SecretBoundaryViolation(
+            "secret_handles must use `keyring:<id>` or `handle:<id>` references".to_string(),
+        ));
+    };
+    if !matches!(prefix, "keyring" | "handle")
+        || suffix.is_empty()
+        || !suffix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b':'))
+    {
+        return Err(EffectError::SecretBoundaryViolation(format!(
+            "invalid secret handle format `{prefix}`"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_no_raw_secrets(fields: &[(&str, &str)], handles: &[String]) -> Result<(), EffectError> {
+    for (name, val) in fields {
+        if contains_raw_secret(val) {
+            return Err(EffectError::SecretBoundaryViolation(format!(
+                "raw credential material rejected in `{name}` before ledger write"
+            )));
+        }
+    }
+    for handle in handles {
+        validate_secret_handle(handle)?;
+    }
+    Ok(())
+}
+
+fn load_project_policy(
+    store: &LedgerStore,
+    project_id: &str,
+) -> Result<ProjectPolicy, EffectError> {
+    match store.get_project_policy(project_id)? {
+        Some(StoredPolicy {
+            project_id,
+            mode,
+            rules_json,
+            critical_scopes_json,
+            ..
+        }) => {
+            let parsed_mode = PermissionMode::parse(&mode).unwrap_or(PermissionMode::Manual);
+            let wire_rules: Vec<PolicyRuleWire> =
+                serde_json::from_str(&rules_json).unwrap_or_default();
+            let rules: Vec<PolicyRule> = wire_rules
+                .iter()
+                .filter_map(|wire| PolicyRule::from_wire(wire).ok())
+                .collect();
+            let extra_scopes: Vec<String> =
+                serde_json::from_str(&critical_scopes_json).unwrap_or_default();
+            Ok(ProjectPolicy {
+                project_id,
+                mode: parsed_mode,
+                rules,
+                critical_scopes: ProjectPolicy::merge_critical_scopes(&extra_scopes),
+                has_explicit_store_entry: true,
+            })
+        }
+        None => Ok(ProjectPolicy::default_for_project(
+            project_id,
+            PermissionMode::Manual,
+        )),
+    }
+}
+
+fn resolve_logical_operation_id(
+    payload: &EffectProposeRequestPayload,
+    principal_label: &str,
+) -> Result<String, EffectError> {
+    let trimmed = payload.logical_operation_id.trim();
+    if !trimmed.is_empty() {
+        return Ok(trimmed.to_string());
+    }
+    let principal_id = payload
+        .principal_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(principal_label);
+    let mission_id = payload
+        .mission_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            EffectError::InvalidInput(
+                "logical_operation_id or (mission_id + client_operation_key) is required"
+                    .to_string(),
+            )
+        })?;
+    let client_key = payload
+        .client_operation_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            EffectError::InvalidInput(
+                "logical_operation_id or (mission_id + client_operation_key) is required"
+                    .to_string(),
+            )
+        })?;
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"zain-op-id-v1\0");
+    hasher.update(principal_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(mission_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(client_key.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(format!("op-{hex}"))
+}
+
+fn require_nonempty<'a>(name: &str, value: &'a str) -> Result<&'a str, EffectError> {
+    if value.trim().is_empty() {
+        Err(EffectError::InvalidInput(format!(
+            "field `{name}` must be non-empty"
+        )))
+    } else {
+        Ok(value)
+    }
+}
+
+fn compute_retry_safety(replay_class: ReplayClass, outcome: ExecutionOutcome) -> &'static str {
+    match (replay_class, outcome) {
+        (_, ExecutionOutcome::Applied) => "ALREADY_APPLIED",
+        (ReplayClass::Never, _) => "DO_NOT_RETRY_UNSAFE",
+        (ReplayClass::Safe, _) => "SAFE_TO_RETRY",
+        (ReplayClass::Reconcilable, ExecutionOutcome::NotApplied) => "SAFE_TO_RETRY",
+        (ReplayClass::Reconcilable, ExecutionOutcome::Unknown) => "BLOCKED_PENDING_INBOX",
+    }
+}
+
+pub fn set_project_policy(
+    store: &mut LedgerStore,
+    payload: &PolicySetRequestPayload,
+    principal: &str,
+) -> Result<PolicySetResponsePayload, EffectError> {
+    let project_id = require_nonempty("project_id", &payload.project_id)?;
+    let mode = PermissionMode::parse(&payload.mode).ok_or_else(|| {
+        EffectError::InvalidInput(format!("unknown permission mode `{}`", payload.mode))
+    })?;
+    let mut rules = Vec::with_capacity(payload.rules.len());
+    for wire_rule in &payload.rules {
+        rules.push(PolicyRule::from_wire(wire_rule).map_err(EffectError::InvalidInput)?);
+    }
+    let rule_wires: Vec<PolicyRuleWire> = rules.iter().map(PolicyRule::to_wire).collect();
+    let critical_scopes = ProjectPolicy::merge_critical_scopes(&payload.extra_critical_scopes);
+    let event_payload = serde_json::json!({
+        "project_id": project_id,
+        "mode": mode.as_str(),
+        "rules": rule_wires,
+        "critical_scopes": critical_scopes,
+    })
+    .to_string();
+    let (ledger_seq, ledger_hash) = store.append_event(
+        "policy.updated",
+        project_id,
+        project_id,
+        principal,
+        event_payload,
+        now_millis(),
+    )?;
+    Ok(PolicySetResponsePayload {
+        project_id: project_id.to_string(),
+        mode: mode.as_str().to_string(),
+        critical_scopes,
+        ledger_seq,
+        ledger_hash,
+    })
+}
+
+pub fn propose_effect(
+    store: &mut LedgerStore,
+    protocol_version: ProtocolVersion,
+    fencing_epoch: FencingEpoch,
+    payload: &EffectProposeRequestPayload,
+    principal_wire: &str,
+    data_root: Option<&Path>,
+) -> Result<EffectProposeResponsePayload, EffectError> {
+    propose_effect_impl(
+        store,
+        protocol_version,
+        fencing_epoch,
+        payload,
+        principal_wire,
+        data_root,
+        true,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn propose_effect_impl(
+    store: &mut LedgerStore,
+    protocol_version: ProtocolVersion,
+    fencing_epoch: FencingEpoch,
+    payload: &EffectProposeRequestPayload,
+    principal_wire: &str,
+    data_root: Option<&Path>,
+    enforce_secret_guard: bool,
+    enforce_opid_conflict_guard: bool,
+) -> Result<EffectProposeResponsePayload, EffectError> {
+    let project_id = require_nonempty("project_id", &payload.project_id)?;
+    let effect_class = require_nonempty("effect_class", &payload.effect_class)?;
+    let exact_target = require_nonempty("exact_target", &payload.exact_target)?;
+    let input_digest = require_nonempty("input_digest", &payload.input_digest)?;
+    let scopes = payload.scopes.clone().unwrap_or_default();
+    let handles = payload.secret_handles.clone().unwrap_or_default();
+
+    let mut check_fields: Vec<(&str, &str)> = vec![
+        ("logical_operation_id", &payload.logical_operation_id),
+        ("effect_class", effect_class),
+        ("exact_target", exact_target),
+        ("input_digest", input_digest),
+        ("project_id", project_id),
+    ];
+    if let Some(val) = payload.principal_id.as_deref() {
+        check_fields.push(("principal_id", val));
+    }
+    if let Some(val) = payload.mission_id.as_deref() {
+        check_fields.push(("mission_id", val));
+    }
+    if let Some(val) = payload.client_operation_key.as_deref() {
+        check_fields.push(("client_operation_key", val));
+    }
+    if let Some(val) = payload.attempt_id.as_deref() {
+        check_fields.push(("attempt_id", val));
+    }
+    if let Some(val) = payload.mediation.as_deref() {
+        check_fields.push(("mediation", val));
+    }
+    for s in &scopes {
+        check_fields.push(("scopes", s));
+    }
+    if enforce_secret_guard {
+        validate_no_raw_secrets(&check_fields, &handles)?;
+    }
+
+    let requested_mode = match payload.permission_mode.as_deref() {
+        Some(raw) => Some(
+            PermissionMode::parse(raw)
+                .ok_or_else(|| EffectError::InvalidInput(format!("unknown permission_mode `{raw}`")))?,
+        ),
+        None => None,
+    };
+    let explicit_decision = match payload.explicit_decision.as_deref() {
+        Some(raw) => Some(ExplicitDecision::parse(raw).map_err(EffectError::InvalidInput)?),
+        None => None,
+    };
+
+    let logical_operation_id = resolve_logical_operation_id(payload, principal_wire)?;
+
+    // OPID-01 / 17 §6: check existing grant for logical_operation_id before evaluating or writing.
+    if let Some(existing) = store.get_grant_by_operation(&logical_operation_id)? {
+        let existing_scopes: Vec<String> =
+            serde_json::from_str(&existing.scopes_json).unwrap_or_default();
+        let existing_handles: Vec<String> =
+            serde_json::from_str(&existing.secret_handles_json).unwrap_or_default();
+        if enforce_opid_conflict_guard
+            && (existing.project_id != project_id
+                || existing.effect_class != effect_class
+                || existing.exact_target != exact_target
+                || existing.input_digest != input_digest
+                || existing_scopes != scopes
+                || existing_handles != handles)
+        {
+            return Err(EffectError::OperationInputConflict {
+                logical_operation_id,
+            });
+        }
+        if !(existing.decision == "REQUIRE_APPROVAL" && explicit_decision.is_some()) {
+            if enforce_opid_conflict_guard
+                && existing.explicit_decision.as_deref()
+                    != explicit_decision.map(ExplicitDecision::as_str)
+            {
+                return Err(EffectError::OperationInputConflict {
+                    logical_operation_id,
+                });
+            }
+            return Ok(EffectProposeResponsePayload {
+                decision: existing.decision,
+                grant_id: if existing.grant_id.starts_with("nonallow-") {
+                    String::new()
+                } else {
+                    existing.grant_id
+                },
+                replay_class: existing.replay_class,
+                ledger_seq: existing.created_seq,
+                ledger_hash: existing.created_hash,
+                logical_operation_id: Some(existing.logical_operation_id),
+                policy_reason: Some(existing.policy_reason),
+            });
+        }
+    }
+
+    let policy = load_project_policy(store, project_id)?;
+    let decision = evaluate_policy(
+        &policy,
+        &PolicyEvalInput {
+            protocol_version,
+            effect_class,
+            exact_target,
+            scopes: &scopes,
+            requested_mode,
+            explicit_decision,
+            data_root,
+        },
+    );
+
+    let (decision_str, policy_reason) = match &decision {
+        PolicyDecision::Allow { reason } => ("ALLOW", reason.clone()),
+        PolicyDecision::RequireApproval { reason } => ("REQUIRE_APPROVAL", reason.clone()),
+        PolicyDecision::Deny { reason, .. } => ("DENY", reason.clone()),
+    };
+
+    let replay_class = ReplayClass::classify(effect_class);
+    let ts_ms = now_millis();
+    let expires_at_ms = payload.ttl_ms.map(|ttl| ts_ms.saturating_add(ttl));
+    let mediation = payload.mediation.as_deref().unwrap_or("MEDIATED");
+    let principal_id = payload.principal_id.as_deref().unwrap_or(principal_wire);
+    let mission_id = payload.mission_id.as_deref().unwrap_or("");
+
+    // Deterministic grant id on ALLOW (empty on non-ALLOW so callers cannot dispatch).
+    let pre_grant_id = if decision_str == "ALLOW" {
+        let mut h = Sha256::new();
+        h.update(b"zain-grant-v1\0");
+        h.update(logical_operation_id.as_bytes());
+        h.update(b"\0");
+        h.update(project_id.as_bytes());
+        h.update(b"\0");
+        h.update(input_digest.as_bytes());
+        let dig = h.finalize();
+        let mut hex = String::with_capacity(24);
+        for b in &dig[..12] {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{b:02x}");
+        }
+        format!("grant-{hex}")
+    } else {
+        String::new()
+    };
+
+    let event_payload = serde_json::json!({
+        "logical_operation_id": logical_operation_id,
+        "effect_class": effect_class,
+        "exact_target": exact_target,
+        "input_digest": input_digest,
+        "principal_id": principal_id,
+        "mission_id": mission_id,
+        "attempt_id": payload.attempt_id,
+        "mediation": mediation,
+        "scopes": scopes,
+        "secret_handles": handles,
+        "permission_mode": requested_mode.map(PermissionMode::as_str),
+        "explicit_decision": explicit_decision.map(ExplicitDecision::as_str),
+        "decision": decision_str,
+        "grant_id": pre_grant_id,
+        "replay_class": replay_class.as_str(),
+        "policy_reason": policy_reason,
+        "fencing_epoch": fencing_epoch.get(),
+        "expires_at_ms": expires_at_ms,
+    })
+    .to_string();
+
+    let (ledger_seq, ledger_hash) = store.append_event(
+        "effect.propose",
+        project_id,
+        &logical_operation_id,
+        principal_wire,
+        event_payload,
+        ts_ms,
+    )?;
+
+    Ok(EffectProposeResponsePayload {
+        decision: decision_str.to_string(),
+        grant_id: pre_grant_id,
+        replay_class: replay_class.as_str().to_string(),
+        ledger_seq,
+        ledger_hash,
+        logical_operation_id: Some(logical_operation_id),
+        policy_reason: Some(policy_reason),
+    })
+}
+
+pub fn dispatch_effect(
+    store: &mut LedgerStore,
+    protocol_version: ProtocolVersion,
+    fencing_epoch: FencingEpoch,
+    payload: &EffectDispatchRequestPayload,
+    principal_wire: &str,
+    data_root: Option<&Path>,
+) -> Result<EffectDispatchResponsePayload, EffectError> {
+    dispatch_effect_impl(
+        store,
+        protocol_version,
+        fencing_epoch,
+        payload,
+        principal_wire,
+        data_root,
+        true,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_effect_impl(
+    store: &mut LedgerStore,
+    protocol_version: ProtocolVersion,
+    fencing_epoch: FencingEpoch,
+    payload: &EffectDispatchRequestPayload,
+    principal_wire: &str,
+    data_root: Option<&Path>,
+    enforce_grant_guard: bool,
+    enforce_policy_revalidation: bool,
+) -> Result<EffectDispatchResponsePayload, EffectError> {
+    let grant_id = require_nonempty("grant_id", &payload.grant_id)?;
+    let execution_identity = require_nonempty("execution_identity", &payload.execution_identity)?;
+    let project_id = require_nonempty("project_id", &payload.project_id)?;
+
+    validate_no_raw_secrets(&[("execution_identity", execution_identity)], &[])?;
+
+    // EFF-01: must match a stored ALLOW grant for this project that has not yet been dispatched.
+    let grant = store
+        .get_grant_by_id(grant_id)?
+        .ok_or_else(|| EffectError::InvalidGrant(format!("unknown grant_id `{grant_id}`")))?;
+
+    if grant.project_id != project_id {
+        return Err(EffectError::InvalidGrant(format!(
+            "grant `{grant_id}` does not belong to project `{project_id}`"
+        )));
+    }
+    if enforce_grant_guard {
+        if grant.decision != "ALLOW" {
+            return Err(EffectError::InvalidGrant(format!(
+                "grant `{grant_id}` decision is `{}`, not ALLOW",
+                grant.decision
+            )));
+        }
+        if grant.dispatched_count > 0 {
+            return Err(EffectError::InvalidDispatch(format!(
+                "grant `{grant_id}` has already been dispatched"
+            )));
+        }
+    }
+
+    let now = now_millis();
+    if let Some(expires) = grant.expires_at_ms
+        && now > expires
+    {
+        return Err(EffectError::InvalidGrant(format!(
+            "grant `{grant_id}` expired"
+        )));
+    }
+
+    // T13: revalidate against current project policy before emitting dispatch_id.
+    if enforce_policy_revalidation {
+        let current_policy = load_project_policy(store, project_id)?;
+        let scopes: Vec<String> = serde_json::from_str(&grant.scopes_json).unwrap_or_default();
+        let explicit = grant
+            .explicit_decision
+            .as_deref()
+            .and_then(|s| ExplicitDecision::parse(s).ok());
+        let grant_requested_mode = store
+            .get_event_payload_json(grant.created_seq)?
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|value| {
+                value
+                    .get("permission_mode")
+                    .and_then(|v| v.as_str())
+                    .and_then(PermissionMode::parse)
+            });
+        let revalidated = evaluate_policy(
+            &current_policy,
+            &PolicyEvalInput {
+                protocol_version,
+                effect_class: &grant.effect_class,
+                exact_target: &grant.exact_target,
+                scopes: &scopes,
+                requested_mode: grant_requested_mode,
+                explicit_decision: explicit,
+                data_root,
+            },
+        );
+        if !matches!(revalidated, PolicyDecision::Allow { .. }) {
+            let reason = match revalidated {
+                PolicyDecision::Deny { reason, .. } => reason,
+                PolicyDecision::RequireApproval { reason } => reason,
+                PolicyDecision::Allow { .. } => unreachable!(),
+            };
+            let deny_payload = serde_json::json!({
+                "grant_id": grant_id,
+                "execution_identity": execution_identity,
+                "reason": reason,
+            })
+            .to_string();
+            let _ = store.append_event(
+                "effect.dispatch_denied",
+                project_id,
+                grant_id,
+                principal_wire,
+                deny_payload,
+                now,
+            );
+            return Err(EffectError::PolicyDenied(format!(
+                "dispatch-time policy revalidation refused grant `{grant_id}`: {reason}"
+            )));
+        }
+    }
+
+    let mut h = Sha256::new();
+    h.update(b"zain-dispatch-v1\0");
+    h.update(grant_id.as_bytes());
+    h.update(b"\0");
+    h.update(execution_identity.as_bytes());
+    h.update(b"\0");
+    h.update(fencing_epoch.get().to_be_bytes());
+    let dig = h.finalize();
+    let mut hex = String::with_capacity(24);
+    for b in &dig[..12] {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    let dispatch_id = format!("dispatch-{hex}");
+
+    let event_payload = serde_json::json!({
+        "dispatch_id": dispatch_id,
+        "grant_id": grant.grant_id,
+        "logical_operation_id": grant.logical_operation_id,
+        "effect_class": grant.effect_class,
+        "exact_target": grant.exact_target,
+        "input_digest": grant.input_digest,
+        "execution_identity": execution_identity,
+        "replay_class": grant.replay_class,
+        "fencing_epoch": fencing_epoch.get(),
+    })
+    .to_string();
+
+    let (ledger_seq, ledger_hash) = store.append_event(
+        "effect.dispatch",
+        project_id,
+        &grant.grant_id,
+        principal_wire,
+        event_payload,
+        now,
+    )?;
+
+    Ok(EffectDispatchResponsePayload {
+        dispatch_id,
+        ledger_seq,
+        ledger_hash,
+    })
+}
+
+pub fn report_effect(
+    store: &mut LedgerStore,
+    protocol_version: ProtocolVersion,
+    payload: &EffectReportRequestPayload,
+    principal_wire: &str,
+) -> Result<EffectReportResponsePayload, EffectError> {
+    let dispatch_id = require_nonempty("dispatch_id", &payload.dispatch_id)?;
+    let project_id = require_nonempty("project_id", &payload.project_id)?;
+    let outcome = ExecutionOutcome::parse(&payload.outcome).map_err(EffectError::InvalidInput)?;
+    let content_obs = match payload.content_observation.as_deref() {
+        Some(raw) => ContentObservation::parse(raw).map_err(EffectError::InvalidInput)?,
+        None => ContentObservation::NotObserved,
+    };
+
+    if let Some(digest) = &payload.postcondition_digest {
+        validate_no_raw_secrets(&[("postcondition_digest", digest)], &[])?;
+    }
+
+    let dispatch = store
+        .get_dispatch(dispatch_id)?
+        .ok_or_else(|| EffectError::InvalidDispatch(format!("unknown dispatch_id `{dispatch_id}`")))?;
+    if dispatch.project_id != project_id {
+        return Err(EffectError::InvalidDispatch(format!(
+            "dispatch `{dispatch_id}` does not belong to project `{project_id}`"
+        )));
+    }
+    if dispatch.reported_seq.is_some() {
+        return Err(EffectError::InvalidDispatch(format!(
+            "dispatch `{dispatch_id}` is already reported"
+        )));
+    }
+
+    let replay_class = ReplayClass::parse(&dispatch.replay_class);
+    let retry_safety = compute_retry_safety(replay_class, outcome);
+    let stored_outcome = outcome.canonical_str();
+
+    let event_payload = serde_json::json!({
+        "dispatch_id": dispatch_id,
+        "logical_operation_id": dispatch.logical_operation_id,
+        "outcome": stored_outcome,
+        "content_observation": content_obs.as_str(),
+        "retry_safety": retry_safety,
+        "postcondition_digest": payload.postcondition_digest,
+    })
+    .to_string();
+
+    let (ledger_seq, ledger_hash) = store.append_event(
+        "effect.report",
+        project_id,
+        dispatch_id,
+        principal_wire,
+        event_payload,
+        now_millis(),
+    )?;
+
+    let wire_outcome = if protocol_version == ProtocolVersion::V1 {
+        payload.outcome.clone()
+    } else {
+        stored_outcome.to_string()
+    };
+
+    Ok(EffectReportResponsePayload {
+        outcome: wire_outcome,
+        ledger_seq,
+        ledger_hash,
+        content_observation: Some(content_obs.as_str().to_string()),
+    })
+}
+
+pub fn list_open_dispatches(
+    store: &LedgerStore,
+    payload: &OpenDispatchesRequestPayload,
+) -> Result<OpenDispatchesResponsePayload, EffectError> {
+    let filter_project = payload
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let rows = store.list_open_dispatches(filter_project)?;
+    let dispatches = rows.into_iter().map(dispatch_to_wire).collect();
+    Ok(OpenDispatchesResponsePayload { dispatches })
+}
+
+fn dispatch_to_wire(row: StoredDispatch) -> OpenDispatchWire {
+    OpenDispatchWire {
+        dispatch_id: row.dispatch_id,
+        grant_id: row.grant_id,
+        logical_operation_id: row.logical_operation_id,
+        project_id: row.project_id,
+        effect_class: row.effect_class,
+        exact_target: row.exact_target,
+        input_digest: row.input_digest,
+        execution_identity: row.execution_identity,
+        replay_class: row.replay_class,
+        fencing_epoch: row.fencing_epoch,
+    }
+}
+
+/// `17 §1` R-1 / R-2 / R-3 + crash recovery reconciliation.
+pub fn reconcile_effects(
+    store: &mut LedgerStore,
+    payload: &EffectReconcileRequestPayload,
+    principal_wire: &str,
+) -> Result<EffectReconcileResponsePayload, EffectError> {
+    if let Some(digest) = &payload.postcondition_digest {
+        validate_no_raw_secrets(&[("postcondition_digest", digest)], &[])?;
+    }
+    let content_obs = match payload.content_observation.as_deref() {
+        Some(raw) => ContentObservation::parse(raw).map_err(EffectError::InvalidInput)?,
+        None => ContentObservation::NotObserved,
+    };
+    let ts = now_millis();
+
+    match payload.mode.as_str() {
+        "process_loss" => {
+            let filter_project = payload
+                .project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let open = store.list_open_dispatches(filter_project)?;
+            let mut reconciled = Vec::with_capacity(open.len());
+            for row in open {
+                let replay_class = ReplayClass::parse(&row.replay_class);
+                let retry_safety = compute_retry_safety(replay_class, ExecutionOutcome::Unknown);
+                let event_payload = serde_json::json!({
+                    "dispatch_id": row.dispatch_id,
+                    "logical_operation_id": row.logical_operation_id,
+                    "outcome": ExecutionOutcome::Unknown.canonical_str(),
+                    "content_observation": ContentObservation::NotObserved.as_str(),
+                    "retry_safety": retry_safety,
+                    "reason": "process_loss_reconcile",
+                })
+                .to_string();
+                let (ledger_seq, ledger_hash) = store.append_event(
+                    "effect.reconcile",
+                    &row.project_id,
+                    &row.dispatch_id,
+                    principal_wire,
+                    event_payload,
+                    ts,
+                )?;
+                reconciled.push(ReconciledDispatchOutcomeWire {
+                    dispatch_id: row.dispatch_id,
+                    logical_operation_id: row.logical_operation_id,
+                    effect_class: row.effect_class,
+                    replay_class: row.replay_class,
+                    outcome: ExecutionOutcome::Unknown.canonical_str().to_string(),
+                    content_observation: ContentObservation::NotObserved.as_str().to_string(),
+                    retry_safety: retry_safety.to_string(),
+                    ledger_seq,
+                    ledger_hash,
+                });
+            }
+            Ok(EffectReconcileResponsePayload { reconciled })
+        }
+        "observation" => {
+            let dispatch_id = payload
+                .dispatch_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    EffectError::InvalidInput(
+                        "observation reconcile requires `dispatch_id`".to_string(),
+                    )
+                })?;
+            let dispatch = store.get_dispatch(dispatch_id)?.ok_or_else(|| {
+                EffectError::InvalidDispatch(format!("unknown dispatch_id `{dispatch_id}`"))
+            })?;
+            if dispatch.reported_seq.is_some() && dispatch.outcome.as_deref() != Some("UNKNOWN") {
+                return Err(EffectError::InvalidDispatch(format!(
+                    "dispatch `{dispatch_id}` is already reconciled/reported"
+                )));
+            }
+            // 17 §1 R-1..R-3: Content equivalence NEVER upgrades execution outcome to APPLIED!
+            let outcome = if payload.has_operation_receipt == Some(true) {
+                ExecutionOutcome::Applied
+            } else if payload.staged_unconsumed_and_preimage_intact == Some(true)
+                && payload.executor_quiescent == Some(true)
+            {
+                ExecutionOutcome::NotApplied
+            } else {
+                ExecutionOutcome::Unknown
+            };
+            let replay_class = ReplayClass::parse(&dispatch.replay_class);
+            let retry_safety = compute_retry_safety(replay_class, outcome);
+            let event_payload = serde_json::json!({
+                "dispatch_id": dispatch_id,
+                "logical_operation_id": dispatch.logical_operation_id,
+                "outcome": outcome.canonical_str(),
+                "content_observation": content_obs.as_str(),
+                "retry_safety": retry_safety,
+                "postcondition_digest": payload.postcondition_digest,
+            })
+            .to_string();
+            let (ledger_seq, ledger_hash) = store.append_event(
+                "effect.reconcile",
+                &dispatch.project_id,
+                dispatch_id,
+                principal_wire,
+                event_payload,
+                ts,
+            )?;
+            Ok(EffectReconcileResponsePayload {
+                reconciled: vec![ReconciledDispatchOutcomeWire {
+                    dispatch_id: dispatch.dispatch_id,
+                    logical_operation_id: dispatch.logical_operation_id,
+                    effect_class: dispatch.effect_class,
+                    replay_class: dispatch.replay_class,
+                    outcome: outcome.canonical_str().to_string(),
+                    content_observation: content_obs.as_str().to_string(),
+                    retry_safety: retry_safety.to_string(),
+                    ledger_seq,
+                    ledger_hash,
+                }],
+            })
+        }
+        other => Err(EffectError::InvalidInput(format!(
+            "unknown reconcile mode `{other}`"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let id = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "zain-effect-unit-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn set_mode(store: &mut LedgerStore, project_id: &str, mode: &str) {
+        set_project_policy(
+            store,
+            &PolicySetRequestPayload {
+                project_id: project_id.to_string(),
+                mode: mode.to_string(),
+                rules: vec![],
+                extra_critical_scopes: vec![],
+            },
+            "desktop_host",
+        )
+        .expect("set_project_policy");
+    }
+
+    fn base_propose(op_id: &str, target: &str) -> EffectProposeRequestPayload {
+        EffectProposeRequestPayload {
+            logical_operation_id: op_id.to_string(),
+            effect_class: "acp.fs.write".to_string(),
+            exact_target: target.to_string(),
+            input_digest: "sha256:1111".to_string(),
+            project_id: "proj-unit".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn t6_mutation_control_secret_guard_and_aiza_precision() {
+        let dir = temp_dir("t6");
+        let mut store = LedgerStore::open(&dir).expect("open ledger");
+        set_mode(&mut store, "proj-unit", "auto");
+        let epoch = FencingEpoch::new(1);
+
+        let safe = base_propose("op-faiza", "src/faiza.ts");
+        let ok = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &safe,
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect("legitimate filename faiza.ts must not false-positive");
+        assert_eq!(ok.decision, "ALLOW");
+
+        let mut leaky = base_propose("op-secret-mission", "src/main.ts");
+        leaky.mission_id = Some("AIzaSyDaB1234567890abcdefg".to_string());
+        let blocked = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &leaky,
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect_err("raw secret in mission_id must be rejected");
+        assert!(matches!(blocked, EffectError::SecretBoundaryViolation(_)));
+
+        let bypassed = propose_effect_impl(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &leaky,
+            "desktop_host",
+            Some(&dir),
+            false,
+            true,
+        )
+        .expect("mutation control: disabling secret guard allows raw secret write");
+        assert_eq!(bypassed.decision, "ALLOW");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opid01_mutation_control_conflict_guard() {
+        let dir = temp_dir("opid01");
+        let mut store = LedgerStore::open(&dir).expect("open ledger");
+        set_mode(&mut store, "proj-unit", "auto");
+        let epoch = FencingEpoch::new(1);
+
+        let mut first = base_propose("op-conflict", "src/a.ts");
+        first.scopes = Some(vec!["workspace_write".to_string()]);
+        let r1 = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &first,
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect("initial propose");
+        assert_eq!(r1.decision, "ALLOW");
+
+        let mut changed_scope = first.clone();
+        changed_scope.scopes = Some(vec!["other_scope".to_string()]);
+        let conflict = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &changed_scope,
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect_err("changed scopes must trigger OPID-01 conflict");
+        assert!(matches!(conflict, EffectError::OperationInputConflict { .. }));
+
+        let bypassed = propose_effect_impl(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &changed_scope,
+            "desktop_host",
+            Some(&dir),
+            true,
+            false,
+        )
+        .expect("mutation control: disabling OPID-01 guard skips conflict error");
+        assert_eq!(bypassed.grant_id, r1.grant_id);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn eff01_and_t13_mutation_controls_grant_and_revalidation_guards() {
+        let dir = temp_dir("eff01-t13");
+        let mut store = LedgerStore::open(&dir).expect("open ledger");
+        set_mode(&mut store, "proj-unit", "auto");
+        let epoch = FencingEpoch::new(1);
+
+        let p1 = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &base_propose("op-eff1", "src/one.ts"),
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect("propose 1");
+        let first_req = EffectDispatchRequestPayload {
+            grant_id: p1.grant_id.clone(),
+            execution_identity: "exec-1".to_string(),
+            project_id: "proj-unit".to_string(),
+        };
+        dispatch_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &first_req,
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect("first dispatch succeeds");
+
+        let second_req = EffectDispatchRequestPayload {
+            grant_id: p1.grant_id,
+            execution_identity: "exec-2".to_string(),
+            project_id: "proj-unit".to_string(),
+        };
+        let dup_err = dispatch_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &second_req,
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect_err("double dispatch must fail closed under EFF-01");
+        assert!(matches!(dup_err, EffectError::InvalidDispatch(_)));
+
+        dispatch_effect_impl(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &second_req,
+            "desktop_host",
+            Some(&dir),
+            false,
+            true,
+        )
+        .expect("mutation control: disabling EFF-01 grant guard allows double dispatch");
+
+        // T13 mutation control: grant proposed under Auto, tightened to Manual before dispatch.
+        let p2 = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &base_propose("op-t13", "src/two.ts"),
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect("propose 2");
+        set_mode(&mut store, "proj-unit", "manual");
+
+        let t13_req = EffectDispatchRequestPayload {
+            grant_id: p2.grant_id,
+            execution_identity: "exec-3".to_string(),
+            project_id: "proj-unit".to_string(),
+        };
+        let t13_err = dispatch_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &t13_req,
+            "desktop_host",
+            Some(&dir),
+        )
+        .expect_err("tightened Manual policy must block dispatch under T13");
+        assert!(matches!(t13_err, EffectError::PolicyDenied(_)));
+
+        dispatch_effect_impl(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &t13_req,
+            "desktop_host",
+            Some(&dir),
+            true,
+            false,
+        )
+        .expect("mutation control: disabling T13 revalidation allows stale grant dispatch");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

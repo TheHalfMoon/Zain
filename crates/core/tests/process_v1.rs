@@ -42,6 +42,7 @@ fn request_fields<P>(request_id: u64, payload: P) -> RequestFields<P> {
         protocol_version: ProtocolVersion::V1,
         principal: Principal::DesktopHost,
         launch_id: LAUNCH_ID,
+        fencing_epoch: None,
         request_id,
         payload,
     }
@@ -180,6 +181,7 @@ fn observe_health_can_be_cancelled_and_recancel_is_terminal_noop() {
             protocol_version: ProtocolVersion::V1,
             principal: Principal::DesktopHost,
             launch_id: LAUNCH_ID,
+            fencing_epoch: None,
             request_id: 2,
             target_request_id: 1,
         }),
@@ -197,6 +199,7 @@ fn observe_health_can_be_cancelled_and_recancel_is_terminal_noop() {
             protocol_version: ProtocolVersion::V1,
             principal: Principal::DesktopHost,
             launch_id: LAUNCH_ID,
+            fencing_epoch: None,
             request_id: 3,
             target_request_id: 1,
         }),
@@ -239,6 +242,7 @@ fn stale_launch_exits_fail_closed() {
         protocol_version: ProtocolVersion::V1,
         principal: Principal::DesktopHost,
         launch_id: LAUNCH_ID + 1,
+        fencing_epoch: None,
         request_id: 2,
         payload: HealthRequestPayload {},
     }));
@@ -309,6 +313,7 @@ fn effect_propose_dispatch_report_chain_under_data_root() {
                 exact_target: "file.txt".to_string(),
                 input_digest: "a".repeat(64),
                 project_id: "proj".to_string(),
+                ..Default::default()
             },
         ))),
     );
@@ -347,6 +352,7 @@ fn effect_propose_dispatch_report_chain_under_data_root() {
                 outcome: "CONFIRMED_APPLIED".to_string(),
                 project_id: "proj".to_string(),
                 postcondition_digest: Some("b".repeat(64)),
+                content_observation: None,
             },
         ))),
     );

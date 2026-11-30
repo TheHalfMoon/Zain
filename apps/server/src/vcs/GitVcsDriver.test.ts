@@ -1234,6 +1234,37 @@ it.effect("quarantines untracked non-ignored files instead of destroying them on
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect(
+  "Z-27 mutation control: disabling quarantine causes untracked restore preservation to fail",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const unguardedDriver = yield* GitVcsDriver.makeVcsDriverShape({
+        __testSkipQuarantineOnRestore: true,
+      });
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "zain-quarantine-mutant-" });
+      yield* runGit(root, ["init"]);
+      yield* runGit(root, ["config", "user.email", "test@test.com"]);
+      yield* runGit(root, ["config", "user.name", "Test"]);
+      yield* runGit(root, ["commit", "--allow-empty", "-m", "initial"]);
+      const checkpointRef = CheckpointRef.make("refs/zain/checkpoints/quarantine-mutant");
+      yield* unguardedDriver.checkpoints.captureCheckpoint({ cwd: root, checkpointRef });
+
+      yield* fileSystem.writeFileString(path.join(root, "keep-me.txt"), "user work\n");
+      assert.isTrue(
+        yield* unguardedDriver.checkpoints.restoreCheckpoint({
+          cwd: root,
+          checkpointRef,
+          fallbackToHead: false,
+        }),
+      );
+      assert.isFalse(yield* fileSystem.exists(path.join(root, "keep-me.txt")));
+      const listed = yield* CheckpointQuarantine.listCheckpointQuarantines(path.join(root, ".git"));
+      assert.deepStrictEqual(listed, []);
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("restores a checkpoint before the first commit without staging its files", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

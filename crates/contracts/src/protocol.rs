@@ -1,5 +1,6 @@
-use serde::de::{self, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 pub const PROTOCOL_VERSION_V1: u8 = 1;
@@ -7,6 +8,8 @@ pub const PROTOCOL_VERSION_V1: u8 = 1;
 pub const PROTOCOL_VERSION_V2: u8 = 2;
 pub const MAX_CAPABILITY_ITEMS: usize = 64;
 pub const MAX_PROTOCOL_ERROR_TEXT_BYTES: usize = 1_024;
+pub const MAX_REASSEMBLED_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_CONCURRENT_CHUNK_STREAMS: usize = 16;
 
 /// Server→Core command id space (07 §3). Strictly increasing; replay-checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -139,6 +142,7 @@ pub struct ChunkFrame {
 pub enum ChunkReassemblyError {
     UnexpectedSeq { stream_id: u64, expected: u32, got: u32 },
     Oversized { stream_id: u64, bytes: usize, max: usize },
+    TooManyStreams { active: usize, max: usize },
     EmptyFinalChunk { stream_id: u64 },
     InvalidBase64,
 }
@@ -162,12 +166,41 @@ impl fmt::Display for ChunkReassemblyError {
                 formatter,
                 "chunk stream {stream_id}: reassembled {bytes} bytes exceeds max {max}"
             ),
+            Self::TooManyStreams { active, max } => write!(
+                formatter,
+                "chunk reassembler active streams {active} exceeds max {max}"
+            ),
             Self::EmptyFinalChunk { stream_id } => {
                 write!(formatter, "chunk stream {stream_id}: empty final payload")
             }
             Self::InvalidBase64 => write!(formatter, "chunk bytes are not valid base64"),
         }
     }
+}
+
+/// Encode bytes as standard base64 for chunk wire payloads.
+pub fn encode_chunk_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map(u32::from).unwrap_or(0);
+        let b2 = chunk.get(2).copied().map(u32::from).unwrap_or(0);
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 /// Reassembles decoded chunk payloads for one connection (07 §3 soft 60 KiB / hard 64 KiB).
@@ -202,9 +235,17 @@ pub fn decode_chunk_base64(input: &str) -> Result<Vec<u8>, ChunkReassemblyError>
     if filtered.len() % 4 != 0 {
         return Err(ChunkReassemblyError::InvalidBase64);
     }
-    let mut out = Vec::with_capacity(filtered.len() / 4 * 3);
-    for chunk in filtered.chunks_exact(4) {
+    let quartet_count = filtered.len() / 4;
+    let mut out = Vec::with_capacity(quartet_count * 3);
+    for (idx, chunk) in filtered.chunks_exact(4).enumerate() {
         let (a, b, c, d) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+        if c == b'=' && d != b'=' {
+            return Err(ChunkReassemblyError::InvalidBase64);
+        }
+        let is_last = idx + 1 == quartet_count;
+        if !is_last && (c == b'=' || d == b'=') {
+            return Err(ChunkReassemblyError::InvalidBase64);
+        }
         let pad = usize::from(c == b'=') + usize::from(d == b'=');
         let av = value(a).ok_or(ChunkReassemblyError::InvalidBase64)?;
         let bv = value(b).ok_or(ChunkReassemblyError::InvalidBase64)?;
@@ -248,21 +289,41 @@ impl ChunkReassembler {
         last: bool,
         bytes: &[u8],
     ) -> Result<Option<Vec<u8>>, ChunkReassemblyError> {
-        let entry = self.streams.entry(stream_id).or_default();
-        if seq != entry.next_seq {
-            return Err(ChunkReassemblyError::UnexpectedSeq {
-                stream_id,
-                expected: entry.next_seq,
-                got: seq,
-            });
-        }
+        let entry = match self.streams.get_mut(&stream_id) {
+            Some(existing) => {
+                if seq != existing.next_seq {
+                    return Err(ChunkReassemblyError::UnexpectedSeq {
+                        stream_id,
+                        expected: existing.next_seq,
+                        got: seq,
+                    });
+                }
+                existing
+            }
+            None => {
+                if seq != 0 {
+                    return Err(ChunkReassemblyError::UnexpectedSeq {
+                        stream_id,
+                        expected: 0,
+                        got: seq,
+                    });
+                }
+                if self.streams.len() >= MAX_CONCURRENT_CHUNK_STREAMS {
+                    return Err(ChunkReassemblyError::TooManyStreams {
+                        active: self.streams.len(),
+                        max: MAX_CONCURRENT_CHUNK_STREAMS,
+                    });
+                }
+                self.streams.entry(stream_id).or_default()
+            }
+        };
         let next_len = entry.parts.len().saturating_add(bytes.len());
-        if next_len > crate::MAX_PAYLOAD_BYTES {
+        if next_len > MAX_REASSEMBLED_CHUNK_BYTES {
             self.streams.remove(&stream_id);
             return Err(ChunkReassemblyError::Oversized {
                 stream_id,
                 bytes: next_len,
-                max: crate::MAX_PAYLOAD_BYTES,
+                max: MAX_REASSEMBLED_CHUNK_BYTES,
             });
         }
         entry.parts.extend_from_slice(bytes);
@@ -372,6 +433,11 @@ pub enum Capability {
     EffectPropose,
     EffectDispatch,
     EffectReport,
+    EffectReconcile,
+    CoreOpenDispatches,
+    PolicyManage,
+    LedgerVerify,
+    LedgerExport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -564,38 +630,336 @@ pub enum CancellationOutcome {
     UnknownTarget,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+fn set_unique_field<T, E: de::Error>(
+    slot: &mut Option<T>,
+    field: &'static str,
+    value: T,
+) -> Result<(), E> {
+    if slot.is_some() {
+        return Err(E::duplicate_field(field));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+fn take_direction_id<E: de::Error>(
+    request_id: Option<u64>,
+    cmd_id: Option<u64>,
+    core_req_id: Option<u64>,
+) -> Result<u64, E> {
+    match (request_id, cmd_id, core_req_id) {
+        (Some(id), None, None) | (None, Some(id), None) | (None, None, Some(id)) => Ok(id),
+        (None, None, None) => Err(E::missing_field("request_id")),
+        _ => Err(E::custom("conflicting direction-tagged id fields")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestFields<P> {
     pub protocol_version: ProtocolVersion,
     pub principal: Principal,
     pub launch_id: u64,
-    /// Wire name remains `request_id` for v1; `cmd_id` accepted as alias (07 §3 / C-02).
-    #[serde(alias = "cmd_id")]
+    pub fencing_epoch: Option<FencingEpoch>,
+    /// Wire name is `request_id` for v1 and `cmd_id` for v2 (07 §3 / C-02).
     pub request_id: u64,
     pub payload: P,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+impl<P: Serialize> Serialize for RequestFields<P> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let len = 5 + usize::from(self.fencing_epoch.is_some());
+        let mut state = serializer.serialize_struct("RequestFields", len)?;
+        state.serialize_field("protocol_version", &self.protocol_version)?;
+        state.serialize_field("principal", &self.principal)?;
+        state.serialize_field("launch_id", &self.launch_id)?;
+        if let Some(epoch) = &self.fencing_epoch {
+            state.serialize_field("fencing_epoch", epoch)?;
+        }
+        let id_key = if self.protocol_version == ProtocolVersion::V2 {
+            "cmd_id"
+        } else {
+            "request_id"
+        };
+        state.serialize_field(id_key, &self.request_id)?;
+        state.serialize_field("payload", &self.payload)?;
+        state.end()
+    }
+}
+
+impl<'de, P: Deserialize<'de>> Deserialize<'de> for RequestFields<P> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct RequestFieldsVisitor<P>(std::marker::PhantomData<P>);
+
+        impl<'de, P: Deserialize<'de>> Visitor<'de> for RequestFieldsVisitor<P> {
+            type Value = RequestFields<P>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("struct RequestFields")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                const FIELDS: &[&str] = &[
+                    "protocol_version",
+                    "principal",
+                    "launch_id",
+                    "fencing_epoch",
+                    "request_id",
+                    "cmd_id",
+                    "payload",
+                ];
+                let mut protocol_version = None;
+                let mut principal = None;
+                let mut launch_id = None;
+                let mut fencing_epoch = None;
+                let mut request_id = None;
+                let mut cmd_id = None;
+                let mut payload = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "protocol_version" => {
+                            set_unique_field(&mut protocol_version, "protocol_version", map.next_value()?)?
+                        }
+                        "principal" => set_unique_field(&mut principal, "principal", map.next_value()?)?,
+                        "launch_id" => set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?,
+                        "fencing_epoch" => {
+                            set_unique_field(&mut fencing_epoch, "fencing_epoch", map.next_value()?)?
+                        }
+                        "request_id" => {
+                            set_unique_field(&mut request_id, "request_id", map.next_value()?)?
+                        }
+                        "cmd_id" => set_unique_field(&mut cmd_id, "cmd_id", map.next_value()?)?,
+                        "payload" => set_unique_field(&mut payload, "payload", map.next_value()?)?,
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(RequestFields {
+                    protocol_version: protocol_version
+                        .ok_or_else(|| de::Error::missing_field("protocol_version"))?,
+                    principal: principal.ok_or_else(|| de::Error::missing_field("principal"))?,
+                    launch_id: launch_id.ok_or_else(|| de::Error::missing_field("launch_id"))?,
+                    fencing_epoch: fencing_epoch.flatten(),
+                    request_id: take_direction_id(request_id, cmd_id, None)?,
+                    payload: payload.ok_or_else(|| de::Error::missing_field("payload"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(RequestFieldsVisitor(std::marker::PhantomData))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponseFields<P> {
     pub protocol_version: ProtocolVersion,
     pub principal: Principal,
     pub launch_id: u64,
-    #[serde(alias = "cmd_id")]
+    /// Wire name is `request_id` for v1 and `cmd_id` for v2 (07 §3 / C-02).
     pub request_id: u64,
     pub payload: P,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+impl<P: Serialize> Serialize for ResponseFields<P> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut state = serializer.serialize_struct("ResponseFields", 5)?;
+        state.serialize_field("protocol_version", &self.protocol_version)?;
+        state.serialize_field("principal", &self.principal)?;
+        state.serialize_field("launch_id", &self.launch_id)?;
+        let id_key = if self.protocol_version == ProtocolVersion::V2 {
+            "cmd_id"
+        } else {
+            "request_id"
+        };
+        state.serialize_field(id_key, &self.request_id)?;
+        state.serialize_field("payload", &self.payload)?;
+        state.end()
+    }
+}
+
+impl<'de, P: Deserialize<'de>> Deserialize<'de> for ResponseFields<P> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ResponseFieldsVisitor<P>(std::marker::PhantomData<P>);
+
+        impl<'de, P: Deserialize<'de>> Visitor<'de> for ResponseFieldsVisitor<P> {
+            type Value = ResponseFields<P>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("struct ResponseFields")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                const FIELDS: &[&str] =
+                    &["protocol_version", "principal", "launch_id", "request_id", "cmd_id", "payload"];
+                let mut protocol_version = None;
+                let mut principal = None;
+                let mut launch_id = None;
+                let mut request_id = None;
+                let mut cmd_id = None;
+                let mut payload = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "protocol_version" => {
+                            set_unique_field(&mut protocol_version, "protocol_version", map.next_value()?)?
+                        }
+                        "principal" => set_unique_field(&mut principal, "principal", map.next_value()?)?,
+                        "launch_id" => set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?,
+                        "request_id" => {
+                            set_unique_field(&mut request_id, "request_id", map.next_value()?)?
+                        }
+                        "cmd_id" => set_unique_field(&mut cmd_id, "cmd_id", map.next_value()?)?,
+                        "payload" => set_unique_field(&mut payload, "payload", map.next_value()?)?,
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(ResponseFields {
+                    protocol_version: protocol_version
+                        .ok_or_else(|| de::Error::missing_field("protocol_version"))?,
+                    principal: principal.ok_or_else(|| de::Error::missing_field("principal"))?,
+                    launch_id: launch_id.ok_or_else(|| de::Error::missing_field("launch_id"))?,
+                    request_id: take_direction_id(request_id, cmd_id, None)?,
+                    payload: payload.ok_or_else(|| de::Error::missing_field("payload"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ResponseFieldsVisitor(std::marker::PhantomData))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventFields<P> {
     pub protocol_version: ProtocolVersion,
     pub principal: Principal,
     pub launch_id: u64,
-    #[serde(alias = "cmd_id")]
+    /// Wire name is `request_id` for v1 and `core_req_id` for v2 (07 §3 / C-02).
     pub request_id: u64,
     pub payload: P,
+}
+
+impl<P: Serialize> Serialize for EventFields<P> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut state = serializer.serialize_struct("EventFields", 5)?;
+        state.serialize_field("protocol_version", &self.protocol_version)?;
+        state.serialize_field("principal", &self.principal)?;
+        state.serialize_field("launch_id", &self.launch_id)?;
+        let id_key = if self.protocol_version == ProtocolVersion::V2 {
+            "core_req_id"
+        } else {
+            "request_id"
+        };
+        state.serialize_field(id_key, &self.request_id)?;
+        state.serialize_field("payload", &self.payload)?;
+        state.end()
+    }
+}
+
+impl<'de, P: Deserialize<'de>> Deserialize<'de> for EventFields<P> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct EventFieldsVisitor<P>(std::marker::PhantomData<P>);
+
+        impl<'de, P: Deserialize<'de>> Visitor<'de> for EventFieldsVisitor<P> {
+            type Value = EventFields<P>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("struct EventFields")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                const FIELDS: &[&str] = &[
+                    "protocol_version",
+                    "principal",
+                    "launch_id",
+                    "request_id",
+                    "core_req_id",
+                    "payload",
+                ];
+                let mut protocol_version = None;
+                let mut principal = None;
+                let mut launch_id = None;
+                let mut request_id = None;
+                let mut core_req_id = None;
+                let mut payload = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "protocol_version" => {
+                            set_unique_field(&mut protocol_version, "protocol_version", map.next_value()?)?
+                        }
+                        "principal" => set_unique_field(&mut principal, "principal", map.next_value()?)?,
+                        "launch_id" => set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?,
+                        "request_id" => {
+                            set_unique_field(&mut request_id, "request_id", map.next_value()?)?
+                        }
+                        "core_req_id" => {
+                            set_unique_field(&mut core_req_id, "core_req_id", map.next_value()?)?
+                        }
+                        "payload" => set_unique_field(&mut payload, "payload", map.next_value()?)?,
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                let pv = protocol_version
+                    .ok_or_else(|| de::Error::missing_field("protocol_version"))?;
+                let direction_id = match (pv, request_id, core_req_id) {
+                    (ProtocolVersion::V1, Some(id), None)
+                    | (ProtocolVersion::V2, None, Some(id)) => id,
+                    (ProtocolVersion::V1, _, Some(_)) => {
+                        return Err(de::Error::custom("core_req_id is invalid on protocol_version 1"));
+                    }
+                    (ProtocolVersion::V2, Some(_), _) => {
+                        return Err(de::Error::custom("request_id is invalid on protocol_version 2 events; use core_req_id"));
+                    }
+                    (ProtocolVersion::V1, None, None) => {
+                        return Err(de::Error::missing_field("request_id"));
+                    }
+                    (ProtocolVersion::V2, None, None) => {
+                        return Err(de::Error::missing_field("core_req_id"));
+                    }
+                    _ => return Err(de::Error::custom("unsupported protocol version")),
+                };
+
+                Ok(EventFields {
+                    protocol_version: pv,
+                    principal: principal.ok_or_else(|| de::Error::missing_field("principal"))?,
+                    launch_id: launch_id.ok_or_else(|| de::Error::missing_field("launch_id"))?,
+                    request_id: direction_id,
+                    payload: payload.ok_or_else(|| de::Error::missing_field("payload"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(EventFieldsVisitor(std::marker::PhantomData))
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -614,8 +978,8 @@ pub struct CapabilitiesRequestPayload {}
 #[serde(deny_unknown_fields)]
 pub struct ObserveHealthRequestPayload {}
 
-/// Framed `effect.propose` (C-02/C-04 entry). Thin product path onto the ledger.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Framed `effect.propose` (C-02/C-04). Routes through Policy + Effect engines onto LedgerStore.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectProposeRequestPayload {
     pub logical_operation_id: String,
@@ -623,6 +987,26 @@ pub struct EffectProposeRequestPayload {
     pub exact_target: String,
     pub input_digest: String,
     pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mission_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_operation_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mediation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -633,6 +1017,10 @@ pub struct EffectProposeResponsePayload {
     pub replay_class: String,
     pub ledger_seq: u64,
     pub ledger_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -651,7 +1039,7 @@ pub struct EffectDispatchResponsePayload {
     pub ledger_hash: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectReportRequestPayload {
     pub dispatch_id: String,
@@ -659,6 +1047,8 @@ pub struct EffectReportRequestPayload {
     pub project_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub postcondition_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_observation: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -667,6 +1057,139 @@ pub struct EffectReportResponsePayload {
     pub outcome: String,
     pub ledger_seq: u64,
     pub ledger_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_observation: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectReconcileRequestPayload {
+    /// `"process_loss"` or `"observation"`.
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_operation_receipt: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor_quiescent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_unconsumed_and_preimage_intact: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_observation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postcondition_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReconciledDispatchOutcomeWire {
+    pub dispatch_id: String,
+    pub logical_operation_id: String,
+    pub effect_class: String,
+    pub replay_class: String,
+    pub outcome: String,
+    pub content_observation: String,
+    pub retry_safety: String,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectReconcileResponsePayload {
+    pub reconciled: Vec<ReconciledDispatchOutcomeWire>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenDispatchesRequestPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenDispatchWire {
+    pub dispatch_id: String,
+    pub grant_id: String,
+    pub logical_operation_id: String,
+    pub project_id: String,
+    pub effect_class: String,
+    pub exact_target: String,
+    pub input_digest: String,
+    pub execution_identity: String,
+    pub replay_class: String,
+    pub fencing_epoch: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenDispatchesResponsePayload {
+    pub dispatches: Vec<OpenDispatchWire>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyRuleWire {
+    pub id: String,
+    pub effect_class_prefix: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_contains: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    pub effect: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicySetRequestPayload {
+    pub project_id: String,
+    pub mode: String,
+    #[serde(default)]
+    pub rules: Vec<PolicyRuleWire>,
+    #[serde(default)]
+    pub extra_critical_scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicySetResponsePayload {
+    pub project_id: String,
+    pub mode: String,
+    pub critical_scopes: Vec<String>,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerVerifyRequestPayload {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerVerifyResponsePayload {
+    pub valid: bool,
+    pub event_count: u64,
+    pub head_seq: u64,
+    pub head_hash: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerExportRequestPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerExportResponsePayload {
+    pub jsonl: String,
+    pub first_seq: u64,
+    pub last_seq: u64,
+    pub head_hash: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -721,6 +1244,16 @@ pub enum RequestEnvelope {
     EffectDispatch(RequestFields<EffectDispatchRequestPayload>),
     #[serde(rename = "effect.report")]
     EffectReport(RequestFields<EffectReportRequestPayload>),
+    #[serde(rename = "effect.reconcile")]
+    EffectReconcile(RequestFields<EffectReconcileRequestPayload>),
+    #[serde(rename = "core.open_dispatches")]
+    CoreOpenDispatches(RequestFields<OpenDispatchesRequestPayload>),
+    #[serde(rename = "policy.set")]
+    PolicySet(RequestFields<PolicySetRequestPayload>),
+    #[serde(rename = "ledger.verify")]
+    LedgerVerify(RequestFields<LedgerVerifyRequestPayload>),
+    #[serde(rename = "ledger.export")]
+    LedgerExport(RequestFields<LedgerExportRequestPayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -737,6 +1270,16 @@ pub enum ResponseEnvelope {
     EffectDispatch(ResponseFields<EffectDispatchResponsePayload>),
     #[serde(rename = "effect.report")]
     EffectReport(ResponseFields<EffectReportResponsePayload>),
+    #[serde(rename = "effect.reconcile")]
+    EffectReconcile(ResponseFields<EffectReconcileResponsePayload>),
+    #[serde(rename = "core.open_dispatches")]
+    CoreOpenDispatches(ResponseFields<OpenDispatchesResponsePayload>),
+    #[serde(rename = "policy.set")]
+    PolicySet(ResponseFields<PolicySetResponsePayload>),
+    #[serde(rename = "ledger.verify")]
+    LedgerVerify(ResponseFields<LedgerVerifyResponsePayload>),
+    #[serde(rename = "ledger.export")]
+    LedgerExport(ResponseFields<LedgerExportResponsePayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -745,16 +1288,121 @@ pub enum EventEnvelope {
     ObserveHealth(EventFields<HealthObservationEventPayload>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CancelEnvelope {
     pub protocol_version: ProtocolVersion,
     pub principal: Principal,
     pub launch_id: u64,
-    #[serde(alias = "cmd_id")]
+    pub fencing_epoch: Option<FencingEpoch>,
     pub request_id: u64,
-    #[serde(alias = "target_cmd_id")]
     pub target_request_id: u64,
+}
+
+impl Serialize for CancelEnvelope {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let len = 5 + usize::from(self.fencing_epoch.is_some());
+        let mut state = serializer.serialize_struct("CancelEnvelope", len)?;
+        state.serialize_field("protocol_version", &self.protocol_version)?;
+        state.serialize_field("principal", &self.principal)?;
+        state.serialize_field("launch_id", &self.launch_id)?;
+        if let Some(epoch) = &self.fencing_epoch {
+            state.serialize_field("fencing_epoch", epoch)?;
+        }
+        let (id_key, target_key) = if self.protocol_version == ProtocolVersion::V2 {
+            ("cmd_id", "target_cmd_id")
+        } else {
+            ("request_id", "target_request_id")
+        };
+        state.serialize_field(id_key, &self.request_id)?;
+        state.serialize_field(target_key, &self.target_request_id)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for CancelEnvelope {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct CancelVisitor;
+
+        impl<'de> Visitor<'de> for CancelVisitor {
+            type Value = CancelEnvelope;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("struct CancelEnvelope")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                const FIELDS: &[&str] = &[
+                    "protocol_version",
+                    "principal",
+                    "launch_id",
+                    "fencing_epoch",
+                    "request_id",
+                    "cmd_id",
+                    "target_request_id",
+                    "target_cmd_id",
+                ];
+                let mut protocol_version = None;
+                let mut principal = None;
+                let mut launch_id = None;
+                let mut fencing_epoch = None;
+                let mut request_id = None;
+                let mut cmd_id = None;
+                let mut target_request_id = None;
+                let mut target_cmd_id = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "protocol_version" => {
+                            set_unique_field(&mut protocol_version, "protocol_version", map.next_value()?)?
+                        }
+                        "principal" => set_unique_field(&mut principal, "principal", map.next_value()?)?,
+                        "launch_id" => set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?,
+                        "fencing_epoch" => {
+                            set_unique_field(&mut fencing_epoch, "fencing_epoch", map.next_value()?)?
+                        }
+                        "request_id" => {
+                            set_unique_field(&mut request_id, "request_id", map.next_value()?)?
+                        }
+                        "cmd_id" => set_unique_field(&mut cmd_id, "cmd_id", map.next_value()?)?,
+                        "target_request_id" => set_unique_field(
+                            &mut target_request_id,
+                            "target_request_id",
+                            map.next_value()?,
+                        )?,
+                        "target_cmd_id" => {
+                            set_unique_field(&mut target_cmd_id, "target_cmd_id", map.next_value()?)?
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(CancelEnvelope {
+                    protocol_version: protocol_version
+                        .ok_or_else(|| de::Error::missing_field("protocol_version"))?,
+                    principal: principal.ok_or_else(|| de::Error::missing_field("principal"))?,
+                    launch_id: launch_id.ok_or_else(|| de::Error::missing_field("launch_id"))?,
+                    fencing_epoch: fencing_epoch.flatten(),
+                    request_id: take_direction_id(request_id, cmd_id, None)?,
+                    target_request_id: take_direction_id(
+                        target_request_id,
+                        target_cmd_id,
+                        None,
+                    )?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(CancelVisitor)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -765,6 +1413,15 @@ pub enum ProtocolErrorCode {
     UnauthorizedPrincipal,
     UnsupportedOperation,
     InvalidCorrelation,
+    StaleFencingEpoch,
+    MissingFencingEpoch,
+    OperationInputConflict,
+    InvalidGrant,
+    InvalidDispatch,
+    PolicyDenied,
+    SecretBoundaryViolation,
+    LedgerError,
+    ChunkError,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -774,15 +1431,110 @@ pub struct ProtocolErrorPayload {
     pub message: ProtocolErrorText,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProtocolErrorEnvelope {
     pub protocol_version: ProtocolVersion,
     pub principal: Principal,
     pub launch_id: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<u64>,
     pub payload: ProtocolErrorPayload,
+}
+
+impl Serialize for ProtocolErrorEnvelope {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let len = 4 + usize::from(self.request_id.is_some());
+        let mut state = serializer.serialize_struct("ProtocolErrorEnvelope", len)?;
+        state.serialize_field("protocol_version", &self.protocol_version)?;
+        state.serialize_field("principal", &self.principal)?;
+        state.serialize_field("launch_id", &self.launch_id)?;
+        if let Some(id) = &self.request_id {
+            let id_key = if self.protocol_version == ProtocolVersion::V2 {
+                "cmd_id"
+            } else {
+                "request_id"
+            };
+            state.serialize_field(id_key, id)?;
+        }
+        state.serialize_field("payload", &self.payload)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ProtocolErrorEnvelope {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ProtocolErrorVisitor;
+
+        impl<'de> Visitor<'de> for ProtocolErrorVisitor {
+            type Value = ProtocolErrorEnvelope;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("struct ProtocolErrorEnvelope")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                const FIELDS: &[&str] = &[
+                    "protocol_version",
+                    "principal",
+                    "launch_id",
+                    "request_id",
+                    "cmd_id",
+                    "payload",
+                ];
+                let mut protocol_version = None;
+                let mut principal = None;
+                let mut launch_id = None;
+                let mut request_id: Option<u64> = None;
+                let mut cmd_id: Option<u64> = None;
+                let mut payload = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "protocol_version" => set_unique_field(
+                            &mut protocol_version,
+                            "protocol_version",
+                            map.next_value()?,
+                        )?,
+                        "principal" => set_unique_field(&mut principal, "principal", map.next_value()?)?,
+                        "launch_id" => set_unique_field(&mut launch_id, "launch_id", map.next_value()?)?,
+                        "request_id" => {
+                            set_unique_field(&mut request_id, "request_id", map.next_value()?)?
+                        }
+                        "cmd_id" => set_unique_field(&mut cmd_id, "cmd_id", map.next_value()?)?,
+                        "payload" => set_unique_field(&mut payload, "payload", map.next_value()?)?,
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                let merged_id = match (request_id, cmd_id) {
+                    (Some(id), None) | (None, Some(id)) => Some(id),
+                    (None, None) => None,
+                    (Some(_), Some(_)) => {
+                        return Err(de::Error::custom("conflicting request_id and cmd_id"));
+                    }
+                };
+
+                Ok(ProtocolErrorEnvelope {
+                    protocol_version: protocol_version
+                        .ok_or_else(|| de::Error::missing_field("protocol_version"))?,
+                    principal: principal.ok_or_else(|| de::Error::missing_field("principal"))?,
+                    launch_id: launch_id.ok_or_else(|| de::Error::missing_field("launch_id"))?,
+                    request_id: merged_id,
+                    payload: payload.ok_or_else(|| de::Error::missing_field("payload"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ProtocolErrorVisitor)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -854,5 +1606,132 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn decode_chunk_base64_rejects_non_final_and_malformed_padding() {
+        assert_eq!(decode_chunk_base64("AA==").expect("valid padding"), vec![0]);
+        assert_eq!(
+            decode_chunk_base64("AAA=").expect("valid single padding"),
+            vec![0, 0]
+        );
+        assert!(decode_chunk_base64("AA=A").is_err());
+        assert!(decode_chunk_base64("A=AA").is_err());
+        assert!(decode_chunk_base64("AA=B").is_err());
+        assert!(decode_chunk_base64("AA==AAAA").is_err());
+        assert!(decode_chunk_base64("AAA=AAAA").is_err());
+    }
+
+    #[test]
+    fn chunk_reassembler_does_not_leak_stream_slot_on_nonzero_initial_seq() {
+        let mut reassembler = ChunkReassembler::new();
+        for stream_id in 1..=(MAX_CONCURRENT_CHUNK_STREAMS as u64 + 4) {
+            let err = reassembler
+                .push(stream_id, 1, false, b"late")
+                .expect_err("initial chunk with seq != 0 must fail");
+            assert!(matches!(
+                err,
+                ChunkReassemblyError::UnexpectedSeq { expected: 0, .. }
+            ));
+            assert!(
+                reassembler.streams.is_empty(),
+                "rejected seq != 0 chunk must not allocate a stream slot"
+            );
+        }
+
+        let assembled = reassembler
+            .push(999, 0, true, b"hello")
+            .expect("slot budget remains free for valid seq=0 chunk");
+        assert_eq!(assembled.as_deref(), Some(b"hello".as_slice()));
+    }
+
+    #[test]
+    fn event_fields_v2_rejects_cmd_id_and_requires_core_req_id() {
+        let v2_event = EventFields {
+            protocol_version: ProtocolVersion::V2,
+            principal: Principal::DesktopHost,
+            launch_id: 42,
+            request_id: 7,
+            payload: HealthResponsePayload {
+                status: HealthStatus::Healthy,
+            },
+        };
+        let encoded = serde_json::to_value(&v2_event).expect("serialize v2 event");
+        assert_eq!(encoded.get("core_req_id").and_then(|v| v.as_u64()), Some(7));
+        assert!(encoded.get("request_id").is_none());
+        assert!(encoded.get("cmd_id").is_none());
+
+        let roundtrip: EventFields<HealthResponsePayload> =
+            serde_json::from_value(encoded.clone()).expect("deserialize v2 core_req_id");
+        assert_eq!(roundtrip.request_id, 7);
+
+        let mut with_cmd_id = encoded.clone();
+        let obj = with_cmd_id.as_object_mut().expect("event json object");
+        obj.remove("core_req_id");
+        obj.insert("cmd_id".to_string(), serde_json::json!(7));
+        assert!(
+            serde_json::from_value::<EventFields<HealthResponsePayload>>(with_cmd_id).is_err(),
+            "v2 event must reject cmd_id"
+        );
+
+        let mut with_req_id = encoded;
+        let obj = with_req_id.as_object_mut().expect("event json object");
+        obj.remove("core_req_id");
+        obj.insert("request_id".to_string(), serde_json::json!(7));
+        assert!(
+            serde_json::from_value::<EventFields<HealthResponsePayload>>(with_req_id).is_err(),
+            "v2 event must reject legacy request_id"
+        );
+
+        let v1_event = EventFields {
+            protocol_version: ProtocolVersion::V1,
+            principal: Principal::DesktopHost,
+            launch_id: 42,
+            request_id: 5,
+            payload: HealthResponsePayload {
+                status: HealthStatus::Healthy,
+            },
+        };
+        let mut v1_json = serde_json::to_value(&v1_event).expect("serialize v1 event");
+        assert_eq!(v1_json.get("request_id").and_then(|v| v.as_u64()), Some(5));
+        assert!(v1_json.get("core_req_id").is_none());
+        let obj = v1_json.as_object_mut().expect("event json object");
+        obj.remove("request_id");
+        obj.insert("core_req_id".to_string(), serde_json::json!(5));
+        assert!(
+            serde_json::from_value::<EventFields<HealthResponsePayload>>(v1_json).is_err(),
+            "v1 event must reject core_req_id"
+        );
+    }
+
+    #[test]
+    fn protocol_error_envelope_uses_cmd_id_on_v2_and_request_id_on_v1() {
+        let v2_err = ProtocolErrorEnvelope {
+            protocol_version: ProtocolVersion::V2,
+            principal: Principal::DesktopHost,
+            launch_id: 1,
+            request_id: Some(9),
+            payload: ProtocolErrorPayload {
+                code: ProtocolErrorCode::ChunkError,
+                message: ProtocolErrorText::try_from("bad chunk").expect("error text fits"),
+            },
+        };
+        let v2_json = serde_json::to_value(&v2_err).expect("serialize v2 error");
+        assert_eq!(v2_json.get("cmd_id").and_then(|v| v.as_u64()), Some(9));
+        assert!(v2_json.get("request_id").is_none());
+        let v2_roundtrip: ProtocolErrorEnvelope =
+            serde_json::from_value(v2_json).expect("deserialize v2 error");
+        assert_eq!(v2_roundtrip.request_id, Some(9));
+
+        let v1_err = ProtocolErrorEnvelope {
+            protocol_version: ProtocolVersion::V1,
+            ..v2_err
+        };
+        let v1_json = serde_json::to_value(&v1_err).expect("serialize v1 error");
+        assert_eq!(v1_json.get("request_id").and_then(|v| v.as_u64()), Some(9));
+        assert!(v1_json.get("cmd_id").is_none());
+        let v1_roundtrip: ProtocolErrorEnvelope =
+            serde_json::from_value(v1_json).expect("deserialize v1 error");
+        assert_eq!(v1_roundtrip.request_id, Some(9));
     }
 }

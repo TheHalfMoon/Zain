@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod data_root_lock;
 pub mod doctor;
+pub mod effect_engine;
 pub mod effect_spike;
 pub mod effect_spike_rpc;
 pub mod evidence_store;
@@ -10,6 +11,7 @@ pub mod fencing_epoch_store;
 pub mod git_topology;
 pub mod identity;
 pub mod ledger;
+pub mod policy;
 pub mod project;
 pub mod state;
 
@@ -39,15 +41,25 @@ pub use project::{
     machine_path_from_path, observe_non_git_project_root, observe_path_metadata,
     observe_project_locator, platform_data_root,
 };
+pub use effect_engine::{
+    ContentObservation, EffectError, ExecutionOutcome, ReplayClass as EffectReplayClass,
+    dispatch_effect, list_open_dispatches, propose_effect, reconcile_effects, report_effect,
+    set_project_policy,
+};
 pub use fencing_epoch_store::{
     EPOCH_FILE_NAME, FencingEpochStoreError, load_fencing_epoch, mint_fencing_epoch,
 };
 pub use ledger::{
-    HashHex, LEDGER_DB_FILE_NAME, LEDGER_ENVELOPE_VERSION, LEDGER_SCHEMA_VERSION, LedgerEnvelope,
-    LedgerHashError, LedgerStore, LedgerStoreError, envelope_hash, genesis_prev_hash,
-    payload_digest, verify_envelope_hash,
+    HashHex, LEDGER_DB_FILE_NAME, LEDGER_ENVELOPE_VERSION, LEDGER_SCHEMA_VERSION,
+    LedgerChainSummary, LedgerEnvelope, LedgerExportBundle, LedgerHashError, LedgerStore,
+    LedgerStoreError, StoredDispatch, StoredGrant, StoredPolicy, envelope_hash,
+    genesis_prev_hash, payload_digest, verify_envelope_hash,
+};
+pub use policy::{
+    ExplicitDecision, MANDATORY_CRITICAL_SCOPES, PermissionMode, PolicyDecision, PolicyEvalInput,
+    PolicyRule, ProjectPolicy, RuleEffect, evaluate_policy,
 };
 pub use state::{
     CoreProfile, HandshakeState, MAX_HEALTH_WATCHES, MAX_IN_FLIGHT_REQUESTS, MAX_TERMINAL_RESULTS,
-    PendingRequest, StateError,
+    PendingPayload, PendingRequest, StateError,
 };

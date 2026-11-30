@@ -86,7 +86,7 @@ fn handle_command(
         }
         "propose_codex_exec_approval" => {
             let approved = match command.get("approved") {
-                None => true,
+                None => return Err(RpcError::BadJson("missing boolean field `approved`".to_string())),
                 Some(value) => value.as_bool().ok_or_else(|| {
                     RpcError::BadJson("field `approved` must be a boolean".to_string())
                 })?,

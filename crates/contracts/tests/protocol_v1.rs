@@ -9,6 +9,7 @@ fn health_request() -> ProtocolEnvelope {
         protocol_version: ProtocolVersion::V1,
         principal: Principal::DesktopHost,
         launch_id: 7,
+        fencing_epoch: None,
         request_id: 11,
         payload: HealthRequestPayload {},
     }))
@@ -123,6 +124,7 @@ fn all_envelope_families_round_trip() {
             protocol_version: ProtocolVersion::V1,
             principal: Principal::DesktopHost,
             launch_id: 7,
+            fencing_epoch: None,
             request_id: 15,
             target_request_id: 14,
         }),

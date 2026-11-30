@@ -1,8 +1,8 @@
 # Z-22 — Unsigned-build trust posture, clean uninstall, tester install instructions
 
-DATE = 2026-11-21  
+DATE = 2026-11-30  
 BRANCH = `build/first-working`  
-STATUS = **DONE_UNREVIEWED** (posture + instructions + uninstall/protocol proven on Half Moon publisher NSIS `7A479DF9…`)
+STATUS = **DONE** (posture + instructions + SHA-256 `28E3EAD79D61BB750A0FBD7D1854052E58898379F855D3109CFCF8D11FB7CFE2` + `Z22_UNINSTALL_DIFF=PASS`)
 
 ## Trust posture (no signed / verified claim)
 

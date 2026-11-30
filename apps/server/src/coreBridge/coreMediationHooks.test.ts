@@ -9,8 +9,10 @@ import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 
 import { CoreBridgeError } from "./CoreBridge.ts";
+import { CoreBridgeService } from "./CoreBridgeService.ts";
 import { afterCodexApprovalDecision } from "./codexCoreMediation.ts";
 import { recordAcpFsWriteThroughCore } from "./recordAcpFsWriteThroughCore.ts";
+import { recordCodexApprovalThroughCore } from "./recordCodexApprovalThroughCore.ts";
 
 const debugCorePath = "D:\\zain-build\\cargo-target\\debug\\zain-core.exe";
 const hostPlatform = HostProcess.Platform.defaultValue();
@@ -265,6 +267,71 @@ describe("coreBridge/coreMediationHooks", () => {
   );
 
   it.live(
+    "recordAcpFsWriteThroughCore stays inactive and writes no receipts without ZAIN_CORE_MEDIATION_SPIKE or REQUIRE flags",
+    () =>
+      Effect.gen(function* () {
+        const tmpRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zain-acp-off-"));
+        try {
+          const dummyCore = NodePath.join(tmpRoot, "dummy-core.exe");
+          NodeFS.writeFileSync(dummyCore, "dummy", "utf8");
+          const dataRoot = NodePath.join(tmpRoot, "data-root");
+          const receiptsRoot = NodePath.join(tmpRoot, "receipts");
+          const targetFile = NodePath.join(tmpRoot, "out.txt");
+          let wrote = false;
+          const result = yield* withHostProcess(
+            recordAcpFsWriteThroughCore({
+              logicalOperationId: "acp-write-default-off",
+              exactTarget: targetFile,
+              contents: "default off",
+              principal: "antigravity-acp-test",
+              receiptsRoot,
+              performWrite: () =>
+                Effect.sync(() => {
+                  wrote = true;
+                  NodeFS.writeFileSync(targetFile, "default off", "utf8");
+                }),
+            }),
+            {
+              ZAIN_CORE_PATH: dummyCore,
+              ZAIN_CORE_DATA_ROOT: dataRoot,
+            },
+            tmpRoot,
+          );
+          expect(result).toEqual({ mediated: false });
+          expect(wrote).toBe(true);
+          expect(NodeFS.existsSync(receiptsRoot)).toBe(false);
+
+          if (!NodeFS.existsSync(debugCorePath)) {
+            return;
+          }
+          const targetLiveFile = NodePath.join(tmpRoot, "out-live.txt");
+          const liveResult = yield* withHostProcess(
+            recordAcpFsWriteThroughCore({
+              logicalOperationId: "acp-write-default-off-live-bin",
+              exactTarget: targetLiveFile,
+              contents: "default off live",
+              principal: "antigravity-acp-test",
+              receiptsRoot,
+              performWrite: () =>
+                Effect.sync(() => {
+                  NodeFS.writeFileSync(targetLiveFile, "default off live", "utf8");
+                }),
+            }),
+            {
+              ZAIN_CORE_PATH: debugCorePath,
+              ZAIN_CORE_DATA_ROOT: dataRoot,
+            },
+            tmpRoot,
+          );
+          expect(liveResult).toEqual({ mediated: false });
+          expect(NodeFS.existsSync(receiptsRoot)).toBe(false);
+        } finally {
+          NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.live(
     "recordAcpFsWriteThroughCore soft-skips and executes performWrite when Core is missing and REQUIRE is unset",
     () =>
       Effect.gen(function* () {
@@ -288,6 +355,7 @@ describe("coreBridge/coreMediationHooks", () => {
             {
               ZAIN_CORE_PATH: missingCore,
               ZAIN_CORE_DATA_ROOT: NodePath.join(tmpRoot, "data-root"),
+              ZAIN_CORE_MEDIATION_SPIKE: "1",
             },
             tmpRoot,
           );
@@ -382,6 +450,67 @@ describe("coreBridge/coreMediationHooks", () => {
           const receiptsFile = NodePath.join(receiptsRoot, "effect_receipts.jsonl");
           expect(NodeFS.existsSync(receiptsFile)).toBe(true);
           expect(NodeFS.readFileSync(receiptsFile, "utf8")).toContain("acp-write-live-mediated");
+        } finally {
+          NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.live(
+    "routes ACP write and Codex approval onto framed SQLite ledger via CoreBridgeService when receiptsRoot is omitted",
+    () =>
+      Effect.gen(function* () {
+        if (!NodeFS.existsSync(debugCorePath)) {
+          return;
+        }
+        const tmpRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zain-framed-hooks-"));
+        try {
+          const dataRoot = NodePath.join(tmpRoot, "data-root");
+          const targetFile = NodePath.join(tmpRoot, "framed.txt");
+          const outcome = yield* withHostProcess(
+            Effect.gen(function* () {
+              const bridge = yield* CoreBridgeService;
+              const acpRes = yield* recordAcpFsWriteThroughCore({
+                logicalOperationId: "framed-acp-op-1",
+                exactTarget: targetFile,
+                contents: "framed sql content",
+                principal: "acp-test",
+                performWrite: () =>
+                  Effect.sync(() => {
+                    NodeFS.writeFileSync(targetFile, "framed sql content", "utf8");
+                  }),
+              });
+              const codexRes = yield* recordCodexApprovalThroughCore({
+                logicalOperationId: "framed-codex-item-1",
+                command: ["git", "status"],
+                approved: true,
+              });
+              yield* afterCodexApprovalDecision({
+                logicalOperationId: "framed-codex-deny-1",
+                command: ["git", "push"],
+                approved: false,
+              });
+              const verification = yield* bridge.verifyLedger;
+              const exported = yield* bridge.exportLedgerJsonl();
+              return { acpRes, codexRes, verification, exported };
+            }).pipe(Effect.provide(CoreBridgeService.layer)),
+            {
+              ZAIN_CORE_PATH: debugCorePath,
+              ZAIN_CORE_DATA_ROOT: dataRoot,
+              ZAIN_REQUIRE_CORE_MEDIATION: "1",
+            },
+            tmpRoot,
+          );
+          expect(outcome.acpRes).toEqual({ mediated: true });
+          expect(outcome.codexRes.mediated).toBe(true);
+          expect(outcome.codexRes.decision).toBe("ALLOW");
+          expect(NodeFS.readFileSync(targetFile, "utf8")).toBe("framed sql content");
+          expect(NodeFS.existsSync(NodePath.join(dataRoot, "zain-ledger.sqlite3"))).toBe(true);
+          expect(outcome.verification.valid).toBe(true);
+          expect(outcome.verification.eventCount).toBeGreaterThanOrEqual(7);
+          expect(outcome.exported.jsonl).toContain("framed-acp-op-1");
+          expect(outcome.exported.jsonl).toContain("framed-codex-item-1");
+          expect(outcome.exported.jsonl).toContain("framed-codex-deny-1");
         } finally {
           NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
         }

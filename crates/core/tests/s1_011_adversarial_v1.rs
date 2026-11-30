@@ -33,6 +33,7 @@ fn request_fields<P>(request_id: u64, payload: P) -> RequestFields<P> {
         protocol_version: ProtocolVersion::V1,
         principal: Principal::DesktopHost,
         launch_id: LAUNCH_ID,
+        fencing_epoch: None,
         request_id,
         payload,
     }
@@ -57,6 +58,7 @@ fn cancel_request(request_id: u64, target_request_id: u64) -> ProtocolEnvelope {
         protocol_version: ProtocolVersion::V1,
         principal: Principal::DesktopHost,
         launch_id: LAUNCH_ID,
+        fencing_epoch: None,
         request_id,
         target_request_id,
     })
@@ -256,6 +258,7 @@ fn replay_non_monotonic_and_stale_launch_fail_closed() {
             protocol_version: ProtocolVersion::V1,
             principal: Principal::DesktopHost,
             launch_id: LAUNCH_ID + 1,
+            fencing_epoch: None,
             request_id: 2,
             payload: HealthRequestPayload {},
         }));

@@ -40,6 +40,7 @@ fn health_request(launch_id: u64, request_id: u64) -> RequestEnvelope {
         protocol_version: ProtocolVersion::V1,
         principal: Principal::DesktopHost,
         launch_id,
+        fencing_epoch: None,
         request_id,
         payload: HealthRequestPayload {},
     })
@@ -50,6 +51,7 @@ fn version_request(launch_id: u64, request_id: u64) -> RequestEnvelope {
         protocol_version: ProtocolVersion::V1,
         principal: Principal::DesktopHost,
         launch_id,
+        fencing_epoch: None,
         request_id,
         payload: VersionRequestPayload {},
     })
@@ -60,6 +62,7 @@ fn capabilities_request(launch_id: u64, request_id: u64) -> RequestEnvelope {
         protocol_version: ProtocolVersion::V1,
         principal: Principal::DesktopHost,
         launch_id,
+        fencing_epoch: None,
         request_id,
         payload: CapabilitiesRequestPayload {},
     })
@@ -70,6 +73,7 @@ fn observe_request(launch_id: u64, request_id: u64) -> RequestEnvelope {
         protocol_version: ProtocolVersion::V1,
         principal: Principal::DesktopHost,
         launch_id,
+        fencing_epoch: None,
         request_id,
         payload: ObserveHealthRequestPayload {},
     })
@@ -80,6 +84,7 @@ fn cancellation(launch_id: u64, request_id: u64, target_request_id: u64) -> Canc
         protocol_version: ProtocolVersion::V1,
         principal: Principal::DesktopHost,
         launch_id,
+        fencing_epoch: None,
         request_id,
         target_request_id,
     }

@@ -27,7 +27,46 @@ export type CoreBridgeFailureReason =
   | "malformed_response"
   | "unsupported_protocol"
   | "unauthorized_operation"
-  | "unexpected_response";
+  | "unexpected_response"
+  | "stale_epoch"
+  | "missing_epoch"
+  | "operation_conflict"
+  | "invalid_grant"
+  | "invalid_dispatch"
+  | "policy_denied"
+  | "secret_boundary"
+  | "ledger_error"
+  | "chunk_error";
+
+export const mapProtocolErrorCodeToReason = (code: string): CoreBridgeFailureReason => {
+  switch (code) {
+    case "unsupported_protocol":
+      return "unsupported_protocol";
+    case "unauthorized_principal":
+    case "unsupported_operation":
+      return "unauthorized_operation";
+    case "stale_fencing_epoch":
+      return "stale_epoch";
+    case "missing_fencing_epoch":
+      return "missing_epoch";
+    case "operation_input_conflict":
+      return "operation_conflict";
+    case "invalid_grant":
+      return "invalid_grant";
+    case "invalid_dispatch":
+      return "invalid_dispatch";
+    case "policy_denied":
+      return "policy_denied";
+    case "secret_boundary_violation":
+      return "secret_boundary";
+    case "ledger_error":
+      return "ledger_error";
+    case "chunk_error":
+      return "chunk_error";
+    default:
+      return "malformed_response";
+  }
+};
 
 export class CoreBridgeError extends Error {
   readonly reason: CoreBridgeFailureReason;
@@ -138,6 +177,46 @@ export const probeCoreHealth = async (
   return await new Promise<CoreBridgeHealthResult>((resolve, reject) => {
     let settled = false;
     let stdout: Buffer = Buffer.alloc(0);
+    let settledExit = false;
+    let exitFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    let resolveExit!: () => void;
+    const exitPromise = new Promise<void>((res) => {
+      resolveExit = () => {
+        if (!settledExit) {
+          settledExit = true;
+          if (exitFallbackTimer !== undefined) {
+            clearTimeout(exitFallbackTimer);
+            exitFallbackTimer = undefined;
+          }
+          res();
+        }
+      };
+    });
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolveExit();
+    } else {
+      child.once("close", resolveExit);
+      child.once("exit", () => {
+        exitFallbackTimer = setTimeout(resolveExit, 20);
+        exitFallbackTimer.unref();
+      });
+      child.once("error", resolveExit);
+    }
+    const awaitExit = (): Promise<void> => {
+      let waitTimer: ReturnType<typeof setTimeout> | undefined;
+      return Promise.race([
+        exitPromise,
+        new Promise<void>((res) => {
+          waitTimer = setTimeout(res, 1_000);
+          waitTimer.unref();
+        }),
+      ]).finally(() => {
+        if (waitTimer !== undefined) {
+          clearTimeout(waitTimer);
+        }
+      });
+    };
+
     const fail = (reason: CoreBridgeFailureReason, message: string, cause?: unknown) => {
       if (settled) {
         return;
@@ -145,11 +224,18 @@ export const probeCoreHealth = async (
       settled = true;
       clearTimeout(timer);
       try {
+        child.stdin?.end();
+      } catch {
+        // ignore
+      }
+      try {
         child.kill();
       } catch {
         // ignore
       }
-      reject(new CoreBridgeError(reason, message, cause));
+      void awaitExit().finally(() => {
+        reject(new CoreBridgeError(reason, message, cause));
+      });
     };
     const succeed = (result: CoreBridgeHealthResult) => {
       if (settled) {
@@ -167,7 +253,9 @@ export const probeCoreHealth = async (
       } catch {
         // ignore
       }
-      resolve(result);
+      void awaitExit().finally(() => {
+        resolve(result);
+      });
     };
 
     const timer = setTimeout(() => {
@@ -201,15 +289,7 @@ export const probeCoreHealth = async (
               isRecord(frame.payload) && typeof frame.payload.code === "string"
                 ? frame.payload.code
                 : "unknown";
-            if (code === "unsupported_protocol") {
-              fail("unsupported_protocol", "zain-core rejected protocol version");
-              return;
-            }
-            if (code === "unauthorized_principal" || code === "unsupported_operation") {
-              fail("unauthorized_operation", `zain-core protocol_error: ${code}`);
-              return;
-            }
-            fail("malformed_response", `zain-core protocol_error: ${code}`);
+            fail(mapProtocolErrorCodeToReason(code), `zain-core protocol_error: ${code}`);
             return;
           }
           if (frame.kind !== "response" || frame.operation !== "health") {

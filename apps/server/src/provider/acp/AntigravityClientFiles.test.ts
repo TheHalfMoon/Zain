@@ -7,6 +7,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
+import { CoreBridgeSession } from "../../coreBridge/CoreBridgeSession.ts";
 import { writeAntigravityClientTextFile } from "./AntigravityClientFiles.ts";
 
 const BUILT_CORE_CANDIDATES = [
@@ -63,19 +64,36 @@ describe("AntigravityClientFiles", () => {
       yield* performWrite("second write\n");
 
       expect(yield* fs.readFileString(target)).toBe("second write\n");
-      const receiptsPath = path.join(
-        env.ZAIN_HOME,
-        "core-data",
-        "zain-core-effect-spike",
-        "effect_receipts.jsonl",
-      );
-      const receipts = (yield* fs.readFileString(receiptsPath)).trim().split(/\r?\n/);
-      const proposes = receipts.filter((line) => line.includes('"kind":"effect.propose"'));
-      const dispatches = receipts.filter((line) => line.includes('"kind":"effect.dispatch"'));
-      const reports = receipts.filter((line) => line.includes('"kind":"effect.report"'));
-      expect(proposes).toHaveLength(2);
-      expect(dispatches).toHaveLength(2);
-      expect(reports).toHaveLength(2);
+      const ledger = yield* Effect.promise(async () => {
+        const session = new CoreBridgeSession({
+          env,
+          platform: HostProcess.Platform.defaultValue(),
+          dataRoot: path.join(env.ZAIN_HOME, "core-data"),
+          timeoutMs: 8_000,
+        });
+        await session.start();
+        try {
+          const verification = await session.verifyLedger();
+          const exported = await session.exportLedgerJsonl(undefined);
+          return { verification, exported };
+        } finally {
+          await session.stop();
+        }
+      });
+      expect(ledger.verification.valid).toBe(true);
+      expect(ledger.verification.eventCount).toBeGreaterThanOrEqual(6);
+      const kinds = ledger.exported.jsonl
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => {
+          const parsed: unknown = JSON.parse(line);
+          return typeof parsed === "object" && parsed !== null && "kind" in parsed
+            ? String(parsed.kind)
+            : "";
+        });
+      expect(kinds.filter((kind) => kind === "effect.propose")).toHaveLength(2);
+      expect(kinds.filter((kind) => kind === "effect.dispatch")).toHaveLength(2);
+      expect(kinds.filter((kind) => kind === "effect.report")).toHaveLength(2);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

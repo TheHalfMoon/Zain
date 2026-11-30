@@ -564,7 +564,9 @@ const gitCommand = Effect.fn("GitVcsDriver.gitCommand")(
     }),
 );
 
-export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* () {
+export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (options?: {
+  readonly __testSkipQuarantineOnRestore?: boolean;
+}) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const vcsProcess = yield* VcsProcess.VcsProcess;
@@ -1347,15 +1349,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
       // Z-27: move untracked non-ignored files out of the worktree before clean destroys them.
       const gitCommonDir = yield* resolveGitCommonDir(input.cwd);
-      yield* quarantineUntrackedBeforeClean({
-        cwd: input.cwd,
-        gitCommonDir,
-        checkpointRef: input.checkpointRef,
-        execute,
-      }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-      );
+      if (options?.__testSkipQuarantineOnRestore !== true) {
+        yield* quarantineUntrackedBeforeClean({
+          cwd: input.cwd,
+          gitCommonDir,
+          checkpointRef: input.checkpointRef,
+          execute,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+      }
 
       const cleaned = yield* execute({
         operation,

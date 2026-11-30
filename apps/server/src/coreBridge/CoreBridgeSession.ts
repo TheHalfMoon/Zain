@@ -2,13 +2,23 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
-import { CoreBridgeError, type CoreBridgeFailureReason } from "./CoreBridge.ts";
+import {
+  CoreBridgeError,
+  mapProtocolErrorCodeToReason,
+  type CoreBridgeFailureReason,
+} from "./CoreBridge.ts";
 import { encodeFrame, tryDecodeFrames, FrameCodecError } from "./frameCodec.ts";
 import {
   resolveZainCorePath,
   ZainCorePathError,
   type ResolveZainCorePathInput,
 } from "./resolveZainCorePath.ts";
+
+const CHUNK_SOFT_LIMIT_BYTES = 60 * 1024;
+const RAW_CHUNK_BYTES = 36 * 1024;
+const MAX_CONCURRENT_CHUNK_STREAMS = 16;
+const MAX_REASSEMBLED_CHUNK_BYTES = 4 * 1024 * 1024;
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 export type CoreBridgeSessionOptions = ResolveZainCorePathInput & {
   readonly dataRoot: string;
@@ -18,6 +28,140 @@ export type CoreBridgeSessionOptions = ResolveZainCorePathInput & {
 };
 
 export type CoreBridgeSessionState = "stopped" | "starting" | "running" | "restarting";
+
+export type CorePolicyRuleInput = {
+  readonly id: string;
+  readonly effect_class_prefix: string;
+  readonly target_contains?: string;
+  readonly scope?: string;
+  readonly effect: "allow" | "ask" | "blocked";
+};
+
+export type CorePolicySetInput = {
+  readonly projectId: string;
+  readonly mode: "manual" | "auto" | "skip";
+  readonly rules?: ReadonlyArray<CorePolicyRuleInput>;
+  readonly extraCriticalScopes?: ReadonlyArray<string>;
+};
+
+export type CorePolicySetResult = {
+  readonly projectId: string;
+  readonly mode: string;
+  readonly criticalScopes: ReadonlyArray<string>;
+  readonly ledgerSeq: number;
+  readonly ledgerHash: string;
+};
+
+export type CoreEffectProposeInput = {
+  readonly projectId: string;
+  readonly logicalOperationId: string;
+  readonly effectClass: string;
+  readonly exactTarget: string;
+  readonly inputDigest: string;
+  readonly principalId?: string;
+  readonly missionId?: string;
+  readonly clientOperationKey?: string;
+  readonly attemptId?: string;
+  readonly mediation?: "MEDIATED" | "UNMEDIATED";
+  readonly permissionMode?: "manual" | "auto" | "skip";
+  readonly scopes?: ReadonlyArray<string>;
+  readonly secretHandles?: ReadonlyArray<string>;
+  readonly explicitDecision?: "ALLOW" | "DENY";
+  readonly ttlMs?: number;
+};
+
+export type CoreEffectProposeResult = {
+  readonly decision: string;
+  readonly grantId: string;
+  readonly replayClass: string;
+  readonly ledgerSeq: number;
+  readonly ledgerHash: string;
+  readonly logicalOperationId?: string;
+  readonly policyReason?: string;
+};
+
+export type CoreEffectDispatchInput = {
+  readonly projectId: string;
+  readonly grantId: string;
+  readonly executionIdentity: string;
+};
+
+export type CoreEffectDispatchResult = {
+  readonly dispatchId: string;
+  readonly ledgerSeq: number;
+  readonly ledgerHash: string;
+};
+
+export type CoreEffectReportInput = {
+  readonly projectId: string;
+  readonly dispatchId: string;
+  readonly outcome: "APPLIED" | "NOT_APPLIED" | "UNKNOWN";
+  readonly postconditionDigest?: string;
+  readonly contentObservation?: "CONTENT_EQUIVALENT" | "CONTENT_DIFFERENT" | "NOT_OBSERVED";
+};
+
+export type CoreEffectReportResult = {
+  readonly outcome: string;
+  readonly ledgerSeq: number;
+  readonly ledgerHash: string;
+  readonly contentObservation?: string;
+};
+
+export type CoreEffectReconcileInput = {
+  readonly mode: "process_loss" | "observation";
+  readonly projectId?: string;
+  readonly dispatchId?: string;
+  readonly hasOperationReceipt?: boolean;
+  readonly executorQuiescent?: boolean;
+  readonly stagedUnconsumedAndPreimageIntact?: boolean;
+  readonly contentObservation?: "CONTENT_EQUIVALENT" | "CONTENT_DIFFERENT" | "NOT_OBSERVED";
+  readonly postconditionDigest?: string;
+};
+
+export type CoreReconciledDispatchOutcome = {
+  readonly dispatchId: string;
+  readonly logicalOperationId: string;
+  readonly effectClass: string;
+  readonly replayClass: string;
+  readonly outcome: string;
+  readonly contentObservation: string;
+  readonly retrySafety: string;
+  readonly ledgerSeq: number;
+  readonly ledgerHash: string;
+};
+
+export type CoreOpenDispatchRecord = {
+  readonly dispatchId: string;
+  readonly grantId: string;
+  readonly logicalOperationId: string;
+  readonly projectId: string;
+  readonly effectClass: string;
+  readonly exactTarget: string;
+  readonly inputDigest: string;
+  readonly executionIdentity: string;
+  readonly replayClass: string;
+  readonly fencingEpoch: number;
+};
+
+export type CoreLedgerVerifyResult = {
+  readonly valid: boolean;
+  readonly eventCount: number;
+  readonly headSeq: number;
+  readonly headHash: string;
+};
+
+export type CoreLedgerExportResult = {
+  readonly jsonl: string;
+  readonly firstSeq: number;
+  readonly lastSeq: number;
+  readonly headHash: string;
+};
+
+type ChunkAssemblyState = {
+  expectedSeq: number;
+  readonly chunks: Buffer[];
+  totalBytes: number;
+};
 
 type PendingRequest = {
   readonly launchId: number;
@@ -31,11 +175,38 @@ type PendingRequest = {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
+const readString = (obj: Record<string, unknown>, key: string, ctx: string): string => {
+  const val = obj[key];
+  if (typeof val !== "string") {
+    throw new CoreBridgeError("malformed_response", `${ctx} missing string \`${key}\``);
+  }
+  return val;
+};
+
+const readNumber = (obj: Record<string, unknown>, key: string, ctx: string): number => {
+  const val = obj[key];
+  if (typeof val !== "number") {
+    throw new CoreBridgeError("malformed_response", `${ctx} missing number \`${key}\``);
+  }
+  return val;
+};
+
+const readStringArray = (
+  obj: Record<string, unknown>,
+  key: string,
+  ctx: string,
+): ReadonlyArray<string> => {
+  const val = obj[key];
+  if (!Array.isArray(val) || !val.every((item) => typeof item === "string")) {
+    throw new CoreBridgeError("malformed_response", `${ctx} missing string[] \`${key}\``);
+  }
+  return val;
+};
+
 /**
- * C-06: long-lived framed Core process with spawn / health / restart / fail-closed.
- *
- * Holds the SEC-09 data-root lock for the session lifetime via `--data-root`.
- * Effect mediation remains on the JSONL effect-spike path until C-02 effect kinds land.
+ * C-02/C-06: long-lived Protocol V2 framed Core process with OS lock, fencing
+ * epoch capture, chunked framing, strict monotonicity (`PROTO-01`), and typed
+ * Policy / Effect / Ledger RPCs.
  */
 export class CoreBridgeSession {
   #options: CoreBridgeSessionOptions;
@@ -43,9 +214,15 @@ export class CoreBridgeSession {
   #child: NodeChildProcess.ChildProcess | null = null;
   #childExitPromise: Promise<void> | null = null;
   #stopPromise: Promise<void> | null = null;
+  #startPromise: Promise<void> | null = null;
   #stdout: Buffer = Buffer.alloc(0);
   #nextRequestId = 1;
   #launchId = 1;
+  #spawnCount = 0;
+  #fencingEpoch: number | null = null;
+  #lastCoreReqId = 0;
+  #nextStreamId = 1;
+  #chunkStreams = new Map<number, ChunkAssemblyState>();
   #pending = new Map<number, PendingRequest>();
   #corePath: string | null = null;
   /** Bumped on each spawn so stale exit handlers cannot poison a restarted child. */
@@ -63,22 +240,53 @@ export class CoreBridgeSession {
     return this.#corePath;
   }
 
+  get fencingEpoch(): number | null {
+    return this.#fencingEpoch;
+  }
+
+  /** Test-only helper for W1 crash-recovery fault injection without private field casts. */
+  killChildForTesting(): void {
+    const child = this.#child;
+    if (child !== null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore if already dead
+      }
+    }
+  }
+
   async start(): Promise<void> {
     while (this.#stopPromise !== null) {
       await this.#stopPromise;
     }
-    if (this.#state === "running" || this.#state === "starting") {
+    if (this.#state === "running") {
       return;
     }
-    this.#state = "starting";
-    try {
-      await this.#spawnChild();
-      await this.health();
-      this.#state = "running";
-    } catch (error) {
-      await this.stop();
-      throw error;
+    if (this.#startPromise !== null) {
+      return this.#startPromise;
     }
+    let settledSynchronously = false;
+    const promise: Promise<void> = (async () => {
+      this.#state = "starting";
+      try {
+        await this.#spawnChild();
+        await this.health();
+        const ver = await this.version();
+        this.#fencingEpoch = ver.fencingEpoch ?? null;
+        this.#state = "running";
+      } catch (error) {
+        await this.stop();
+        throw error;
+      } finally {
+        this.#startPromise = null;
+        settledSynchronously = true;
+      }
+    })();
+    if (!settledSynchronously) {
+      this.#startPromise = promise;
+    }
+    return promise;
   }
 
   stop(): Promise<void> {
@@ -86,7 +294,7 @@ export class CoreBridgeSession {
       return this.#stopPromise;
     }
     let settledSynchronously = false;
-    const promise = (async () => {
+    const promise: Promise<void> = (async () => {
       try {
         this.#rejectAllPending("ipc_disconnected", "CoreBridgeSession stopped");
         const child = this.#child;
@@ -118,6 +326,8 @@ export class CoreBridgeSession {
         this.#child = null;
         this.#childExitPromise = null;
         this.#stdout = Buffer.alloc(0);
+        this.#chunkStreams.clear();
+        this.#fencingEpoch = null;
         this.#state = "stopped";
         this.#stopPromise = null;
         settledSynchronously = true;
@@ -149,8 +359,6 @@ export class CoreBridgeSession {
   async restart(): Promise<void> {
     this.#state = "restarting";
     await this.stop();
-    this.#launchId += 1;
-    this.#nextRequestId = 1;
     await this.start();
   }
 
@@ -189,6 +397,227 @@ export class CoreBridgeSession {
       ...(typeof frame.payload.fencing_epoch === "number"
         ? { fencingEpoch: frame.payload.fencing_epoch }
         : {}),
+    };
+  }
+
+  async capabilities(): Promise<ReadonlyArray<string>> {
+    const frame = await this.#request("capabilities", {});
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "Capabilities response missing payload");
+    }
+    return readStringArray(frame.payload, "capabilities", "Capabilities response");
+  }
+
+  async setProjectPolicy(input: CorePolicySetInput): Promise<CorePolicySetResult> {
+    const frame = await this.#request("policy.set", {
+      project_id: input.projectId,
+      mode: input.mode,
+      rules: input.rules ?? [],
+      extra_critical_scopes: input.extraCriticalScopes ?? [],
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "policy.set response missing payload");
+    }
+    const p = frame.payload;
+    return {
+      projectId: readString(p, "project_id", "policy.set"),
+      mode: readString(p, "mode", "policy.set"),
+      criticalScopes: readStringArray(p, "critical_scopes", "policy.set"),
+      ledgerSeq: readNumber(p, "ledger_seq", "policy.set"),
+      ledgerHash: readString(p, "ledger_hash", "policy.set"),
+    };
+  }
+
+  async proposeEffect(input: CoreEffectProposeInput): Promise<CoreEffectProposeResult> {
+    const frame = await this.#request("effect.propose", {
+      project_id: input.projectId,
+      logical_operation_id: input.logicalOperationId,
+      effect_class: input.effectClass,
+      exact_target: input.exactTarget,
+      input_digest: input.inputDigest,
+      ...(input.principalId !== undefined ? { principal_id: input.principalId } : {}),
+      ...(input.missionId !== undefined ? { mission_id: input.missionId } : {}),
+      ...(input.clientOperationKey !== undefined
+        ? { client_operation_key: input.clientOperationKey }
+        : {}),
+      ...(input.attemptId !== undefined ? { attempt_id: input.attemptId } : {}),
+      ...(input.mediation !== undefined ? { mediation: input.mediation } : {}),
+      ...(input.permissionMode !== undefined ? { permission_mode: input.permissionMode } : {}),
+      ...(input.scopes !== undefined ? { scopes: input.scopes } : {}),
+      ...(input.secretHandles !== undefined ? { secret_handles: input.secretHandles } : {}),
+      ...(input.explicitDecision !== undefined
+        ? { explicit_decision: input.explicitDecision }
+        : {}),
+      ...(input.ttlMs !== undefined ? { ttl_ms: input.ttlMs } : {}),
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "effect.propose response missing payload");
+    }
+    const p = frame.payload;
+    return {
+      decision: readString(p, "decision", "effect.propose"),
+      grantId: readString(p, "grant_id", "effect.propose"),
+      replayClass: readString(p, "replay_class", "effect.propose"),
+      ledgerSeq: readNumber(p, "ledger_seq", "effect.propose"),
+      ledgerHash: readString(p, "ledger_hash", "effect.propose"),
+      ...(typeof p.logical_operation_id === "string"
+        ? { logicalOperationId: p.logical_operation_id }
+        : {}),
+      ...(typeof p.policy_reason === "string" ? { policyReason: p.policy_reason } : {}),
+    };
+  }
+
+  async dispatchEffect(input: CoreEffectDispatchInput): Promise<CoreEffectDispatchResult> {
+    const frame = await this.#request("effect.dispatch", {
+      project_id: input.projectId,
+      grant_id: input.grantId,
+      execution_identity: input.executionIdentity,
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "effect.dispatch response missing payload");
+    }
+    const p = frame.payload;
+    return {
+      dispatchId: readString(p, "dispatch_id", "effect.dispatch"),
+      ledgerSeq: readNumber(p, "ledger_seq", "effect.dispatch"),
+      ledgerHash: readString(p, "ledger_hash", "effect.dispatch"),
+    };
+  }
+
+  async reportEffect(input: CoreEffectReportInput): Promise<CoreEffectReportResult> {
+    const frame = await this.#request("effect.report", {
+      project_id: input.projectId,
+      dispatch_id: input.dispatchId,
+      outcome: input.outcome,
+      ...(input.postconditionDigest !== undefined
+        ? { postcondition_digest: input.postconditionDigest }
+        : {}),
+      ...(input.contentObservation !== undefined
+        ? { content_observation: input.contentObservation }
+        : {}),
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "effect.report response missing payload");
+    }
+    const p = frame.payload;
+    return {
+      outcome: readString(p, "outcome", "effect.report"),
+      ledgerSeq: readNumber(p, "ledger_seq", "effect.report"),
+      ledgerHash: readString(p, "ledger_hash", "effect.report"),
+      ...(typeof p.content_observation === "string"
+        ? { contentObservation: p.content_observation }
+        : {}),
+    };
+  }
+
+  async reconcileEffects(
+    input: CoreEffectReconcileInput,
+  ): Promise<ReadonlyArray<CoreReconciledDispatchOutcome>> {
+    const frame = await this.#request("effect.reconcile", {
+      mode: input.mode,
+      ...(input.projectId !== undefined ? { project_id: input.projectId } : {}),
+      ...(input.dispatchId !== undefined ? { dispatch_id: input.dispatchId } : {}),
+      ...(input.hasOperationReceipt !== undefined
+        ? { has_operation_receipt: input.hasOperationReceipt }
+        : {}),
+      ...(input.executorQuiescent !== undefined
+        ? { executor_quiescent: input.executorQuiescent }
+        : {}),
+      ...(input.stagedUnconsumedAndPreimageIntact !== undefined
+        ? { staged_unconsumed_and_preimage_intact: input.stagedUnconsumedAndPreimageIntact }
+        : {}),
+      ...(input.contentObservation !== undefined
+        ? { content_observation: input.contentObservation }
+        : {}),
+      ...(input.postconditionDigest !== undefined
+        ? { postcondition_digest: input.postconditionDigest }
+        : {}),
+    });
+    if (!isRecord(frame.payload) || !Array.isArray(frame.payload.reconciled)) {
+      throw new CoreBridgeError(
+        "malformed_response",
+        "effect.reconcile response missing reconciled array",
+      );
+    }
+    return frame.payload.reconciled.map((raw) => {
+      if (!isRecord(raw)) {
+        throw new CoreBridgeError("malformed_response", "reconciled item is not an object");
+      }
+      return {
+        dispatchId: readString(raw, "dispatch_id", "effect.reconcile"),
+        logicalOperationId: readString(raw, "logical_operation_id", "effect.reconcile"),
+        effectClass: readString(raw, "effect_class", "effect.reconcile"),
+        replayClass: readString(raw, "replay_class", "effect.reconcile"),
+        outcome: readString(raw, "outcome", "effect.reconcile"),
+        contentObservation: readString(raw, "content_observation", "effect.reconcile"),
+        retrySafety: readString(raw, "retry_safety", "effect.reconcile"),
+        ledgerSeq: readNumber(raw, "ledger_seq", "effect.reconcile"),
+        ledgerHash: readString(raw, "ledger_hash", "effect.reconcile"),
+      };
+    });
+  }
+
+  async openDispatches(projectId?: string): Promise<ReadonlyArray<CoreOpenDispatchRecord>> {
+    const frame = await this.#request(
+      "core.open_dispatches",
+      projectId !== undefined ? { project_id: projectId } : {},
+    );
+    if (!isRecord(frame.payload) || !Array.isArray(frame.payload.dispatches)) {
+      throw new CoreBridgeError(
+        "malformed_response",
+        "core.open_dispatches response missing dispatches array",
+      );
+    }
+    return frame.payload.dispatches.map((raw) => {
+      if (!isRecord(raw)) {
+        throw new CoreBridgeError("malformed_response", "open dispatch item is not an object");
+      }
+      return {
+        dispatchId: readString(raw, "dispatch_id", "core.open_dispatches"),
+        grantId: readString(raw, "grant_id", "core.open_dispatches"),
+        logicalOperationId: readString(raw, "logical_operation_id", "core.open_dispatches"),
+        projectId: readString(raw, "project_id", "core.open_dispatches"),
+        effectClass: readString(raw, "effect_class", "core.open_dispatches"),
+        exactTarget: readString(raw, "exact_target", "core.open_dispatches"),
+        inputDigest: readString(raw, "input_digest", "core.open_dispatches"),
+        executionIdentity: readString(raw, "execution_identity", "core.open_dispatches"),
+        replayClass: readString(raw, "replay_class", "core.open_dispatches"),
+        fencingEpoch: readNumber(raw, "fencing_epoch", "core.open_dispatches"),
+      };
+    });
+  }
+
+  async verifyLedger(): Promise<CoreLedgerVerifyResult> {
+    const frame = await this.#request("ledger.verify", {});
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "ledger.verify response missing payload");
+    }
+    const p = frame.payload;
+    if (typeof p.valid !== "boolean") {
+      throw new CoreBridgeError("malformed_response", "ledger.verify missing boolean `valid`");
+    }
+    return {
+      valid: p.valid,
+      eventCount: readNumber(p, "event_count", "ledger.verify"),
+      headSeq: readNumber(p, "head_seq", "ledger.verify"),
+      headHash: readString(p, "head_hash", "ledger.verify"),
+    };
+  }
+
+  async exportLedgerJsonl(projectId?: string): Promise<CoreLedgerExportResult> {
+    const frame = await this.#request(
+      "ledger.export",
+      projectId !== undefined ? { project_id: projectId } : {},
+    );
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "ledger.export response missing payload");
+    }
+    const p = frame.payload;
+    return {
+      jsonl: readString(p, "jsonl", "ledger.export"),
+      firstSeq: readNumber(p, "first_seq", "ledger.export"),
+      lastSeq: readNumber(p, "last_seq", "ledger.export"),
+      headHash: readString(p, "head_hash", "ledger.export"),
     };
   }
 
@@ -240,6 +669,14 @@ export class CoreBridgeSession {
       // Ignore EPIPE when child exits while stdin write/end is in flight; child exit/error handlers report failure.
     });
 
+    this.#spawnCount += 1;
+    if (this.#spawnCount > 1) {
+      this.#launchId += 1;
+    }
+    this.#nextRequestId = 1;
+    this.#fencingEpoch = null;
+    this.#lastCoreReqId = 0;
+    this.#chunkStreams.clear();
     this.#generation += 1;
     const generation = this.#generation;
     this.#child = child;
@@ -309,62 +746,10 @@ export class CoreBridgeSession {
       const { frames, rest } = tryDecodeFrames(this.#stdout);
       this.#stdout = rest;
       for (const frame of frames) {
-        if (!isRecord(frame)) {
-          this.#rejectAllPending("malformed_response", "Core frame is not an object");
-          continue;
-        }
-        if (frame.kind === "protocol_error") {
-          const code =
-            isRecord(frame.payload) && typeof frame.payload.code === "string"
-              ? frame.payload.code
-              : "unknown";
-          const requestId = typeof frame.request_id === "number" ? frame.request_id : undefined;
-          const reason: CoreBridgeFailureReason =
-            code === "unsupported_protocol"
-              ? "unsupported_protocol"
-              : code === "unauthorized_principal" || code === "unsupported_operation"
-                ? "unauthorized_operation"
-                : "malformed_response";
-          if (requestId !== undefined && this.#pending.has(requestId)) {
-            const pending = this.#pending.get(requestId)!;
-            clearTimeout(pending.timer);
-            this.#pending.delete(requestId);
-            pending.reject(new CoreBridgeError(reason, `zain-core protocol_error: ${code}`));
-          } else {
-            this.#rejectAllPending(reason, `zain-core protocol_error: ${code}`);
-          }
-          continue;
-        }
-        if (frame.kind !== "response" || typeof frame.request_id !== "number") {
-          continue;
-        }
-        const pending = this.#pending.get(frame.request_id);
-        if (!pending) {
-          continue;
-        }
-        clearTimeout(pending.timer);
-        this.#pending.delete(frame.request_id);
-        if (frame.launch_id !== pending.launchId) {
-          pending.reject(
-            new CoreBridgeError(
-              "malformed_response",
-              `launch_id mismatch (expected ${pending.launchId}, got ${String(frame.launch_id)})`,
-            ),
-          );
-          continue;
-        }
-        if (frame.operation !== pending.operation) {
-          pending.reject(
-            new CoreBridgeError(
-              "unexpected_response",
-              `expected ${pending.operation}, got ${String(frame.operation)}`,
-            ),
-          );
-          continue;
-        }
-        pending.resolve(frame);
+        this.#handleDecodedFrame(frame, 0);
       }
     } catch (error) {
+      this.#stdout = Buffer.alloc(0);
       if (error instanceof FrameCodecError) {
         this.#rejectAllPending("malformed_response", error.message, error);
         return;
@@ -373,9 +758,170 @@ export class CoreBridgeSession {
     }
   }
 
+  #handleDecodedFrame(frame: unknown, depth: number): void {
+    if (!isRecord(frame)) {
+      this.#rejectAllPending("malformed_response", "Core frame is not an object");
+      return;
+    }
+    if (frame.kind === "chunk") {
+      if (depth > 0) {
+        this.#rejectAllPending("chunk_error", "nested chunk frame rejected");
+        return;
+      }
+      if (
+        typeof frame.fencing_epoch === "number" &&
+        this.#fencingEpoch !== null &&
+        frame.fencing_epoch < this.#fencingEpoch
+      ) {
+        this.#rejectAllPending("stale_epoch", "stale fencing_epoch on inbound chunk frame");
+        return;
+      }
+      const streamId = frame.stream_id;
+      const seq = frame.seq;
+      const last = frame.last;
+      const bytesStr = frame.bytes;
+      if (
+        typeof streamId !== "number" ||
+        !Number.isInteger(streamId) ||
+        typeof seq !== "number" ||
+        !Number.isInteger(seq) ||
+        seq < 0 ||
+        typeof last !== "boolean" ||
+        typeof bytesStr !== "string" ||
+        !BASE64_PATTERN.test(bytesStr)
+      ) {
+        this.#rejectAllPending("chunk_error", "malformed chunk frame fields");
+        return;
+      }
+      const chunkBytes = Buffer.from(bytesStr, "base64");
+      let stream = this.#chunkStreams.get(streamId);
+      if (!stream) {
+        if (this.#chunkStreams.size >= MAX_CONCURRENT_CHUNK_STREAMS) {
+          this.#rejectAllPending("chunk_error", "too many concurrent chunk streams");
+          return;
+        }
+        stream = { expectedSeq: 0, chunks: [], totalBytes: 0 };
+        this.#chunkStreams.set(streamId, stream);
+      }
+      if (seq !== stream.expectedSeq) {
+        this.#chunkStreams.delete(streamId);
+        this.#rejectAllPending(
+          "chunk_error",
+          `unexpected chunk seq ${seq} (expected ${stream.expectedSeq})`,
+        );
+        return;
+      }
+      stream.expectedSeq += 1;
+      stream.totalBytes += chunkBytes.length;
+      if (stream.totalBytes > MAX_REASSEMBLED_CHUNK_BYTES) {
+        this.#chunkStreams.delete(streamId);
+        this.#rejectAllPending("chunk_error", "chunk stream exceeded 4 MiB reassembly limit");
+        return;
+      }
+      stream.chunks.push(chunkBytes);
+      if (last) {
+        this.#chunkStreams.delete(streamId);
+        if (stream.totalBytes === 0) {
+          this.#rejectAllPending("chunk_error", "empty final chunk payload");
+          return;
+        }
+        const raw = Buffer.concat(stream.chunks).toString("utf8");
+        try {
+          const inner: unknown = JSON.parse(raw);
+          this.#handleDecodedFrame(inner, depth + 1);
+        } catch (error) {
+          this.#rejectAllPending("malformed_response", "invalid JSON inside chunk stream", error);
+        }
+      }
+      return;
+    }
+
+    if (frame.kind === "event") {
+      const coreReqId =
+        typeof frame.core_req_id === "number"
+          ? frame.core_req_id
+          : typeof frame.request_id === "number"
+            ? frame.request_id
+            : null;
+      if (coreReqId === null || coreReqId <= this.#lastCoreReqId) {
+        this.#rejectAllPending(
+          "malformed_response",
+          `non-monotonic event core_req_id=${String(coreReqId)} (last=${this.#lastCoreReqId})`,
+        );
+        return;
+      }
+      this.#lastCoreReqId = coreReqId;
+      return;
+    }
+
+    if (frame.kind === "protocol_error") {
+      const code =
+        isRecord(frame.payload) && typeof frame.payload.code === "string"
+          ? frame.payload.code
+          : "unknown";
+      const message =
+        isRecord(frame.payload) && typeof frame.payload.message === "string"
+          ? frame.payload.message
+          : code;
+      const cmdId =
+        typeof frame.cmd_id === "number"
+          ? frame.cmd_id
+          : typeof frame.request_id === "number"
+            ? frame.request_id
+            : undefined;
+      const reason = mapProtocolErrorCodeToReason(code);
+      if (cmdId !== undefined && this.#pending.has(cmdId)) {
+        const pending = this.#pending.get(cmdId)!;
+        clearTimeout(pending.timer);
+        this.#pending.delete(cmdId);
+        pending.reject(
+          new CoreBridgeError(reason, `zain-core protocol_error (${code}): ${message}`),
+        );
+      } else {
+        this.#rejectAllPending(reason, `zain-core protocol_error (${code}): ${message}`);
+      }
+      return;
+    }
+
+    const cmdId =
+      typeof frame.cmd_id === "number"
+        ? frame.cmd_id
+        : typeof frame.request_id === "number"
+          ? frame.request_id
+          : undefined;
+    if (frame.kind !== "response" || cmdId === undefined) {
+      return;
+    }
+    const pending = this.#pending.get(cmdId);
+    if (!pending) {
+      return;
+    }
+    clearTimeout(pending.timer);
+    this.#pending.delete(cmdId);
+    if (frame.launch_id !== pending.launchId) {
+      pending.reject(
+        new CoreBridgeError(
+          "malformed_response",
+          `launch_id mismatch (expected ${pending.launchId}, got ${String(frame.launch_id)})`,
+        ),
+      );
+      return;
+    }
+    if (frame.operation !== pending.operation) {
+      pending.reject(
+        new CoreBridgeError(
+          "unexpected_response",
+          `expected ${pending.operation}, got ${String(frame.operation)}`,
+        ),
+      );
+      return;
+    }
+    pending.resolve(frame);
+  }
+
   #request(operation: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
     const child = this.#child;
-    if (!child?.stdin) {
+    if (!child?.stdin || child.killed || child.exitCode !== null || child.signalCode !== null) {
       return Promise.reject(
         new CoreBridgeError("ipc_disconnected", "CoreBridgeSession has no live Core process"),
       );
@@ -384,12 +930,13 @@ export class CoreBridgeSession {
     this.#nextRequestId += 1;
     const launchId = this.#launchId;
     const timeoutMs = this.#options.timeoutMs ?? 5_000;
-    const request = {
-      protocol_version: 1,
+    const request: Record<string, unknown> = {
+      protocol_version: 2,
       kind: "request",
       principal: "desktop_host",
       launch_id: launchId,
-      request_id: requestId,
+      ...(this.#fencingEpoch !== null ? { fencing_epoch: this.#fencingEpoch } : {}),
+      cmd_id: requestId,
       operation,
       payload,
     };
@@ -413,7 +960,30 @@ export class CoreBridgeSession {
         timer,
       });
       try {
-        child.stdin!.write(encodeFrame(request));
+        const rawJson = Buffer.from(JSON.stringify(request), "utf8");
+        if (rawJson.length <= CHUNK_SOFT_LIMIT_BYTES) {
+          child.stdin!.write(encodeFrame(request));
+        } else {
+          const streamId = this.#nextStreamId;
+          this.#nextStreamId += 1;
+          const totalSlices = Math.ceil(rawJson.length / RAW_CHUNK_BYTES);
+          for (let seq = 0; seq < totalSlices; seq += 1) {
+            const slice = rawJson.subarray(seq * RAW_CHUNK_BYTES, (seq + 1) * RAW_CHUNK_BYTES);
+            child.stdin!.write(
+              encodeFrame({
+                protocol_version: 2,
+                kind: "chunk",
+                principal: "desktop_host",
+                launch_id: launchId,
+                ...(this.#fencingEpoch !== null ? { fencing_epoch: this.#fencingEpoch } : {}),
+                stream_id: streamId,
+                seq,
+                last: seq + 1 === totalSlices,
+                bytes: slice.toString("base64"),
+              }),
+            );
+          }
+        }
       } catch (error) {
         clearTimeout(timer);
         this.#pending.delete(requestId);

@@ -365,7 +365,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.25 pw · S · MEDIUM · T1 · FREE |
 | Blockers | — |
 | Parallel group | R0b-product |
-| Status | IN_PROGRESS — work/Z22_UNSIGNED_TRUST_2026-11-21.md: Trust posture, SHA list (current 31DE1055…), and uninstall/protocol diff PASS on Half Moon NSIS 7A479DF9…; dep F-11 open. |
+| Status | DONE — work/Z22_UNSIGNED_TRUST_2026-11-21.md + work/REVIEW_F02_F11_AGENTS_2026-11-30.md + IRP-1 (5bcd90e7): Unsigned trust posture, SHA-256 28E3EAD79D61BB750A0FBD7D1854052E58898379F855D3109CFCF8D11FB7CFE2, Z22_UNINSTALL_DIFF=PASS, and F-11 DONE verified cleanly. |
 | Reference | 12-TEST-QA-AND-DEFINITION-OF-DONE.md §4 |
 
 ### Z-27 — Make checkpoint restore non-destructive for untracked files
@@ -384,7 +384,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.25–0.5 pw · S · HIGH · T2 · FREE |
 | Blockers | — |
 | Parallel group | R0b-product |
-| Status | IN_PROGRESS — work/Z27_CHECKPOINT_QUARANTINE_2026-11-21.md + work/Z30_JOURNEY_HARNESS_2026-11-21.md: Quarantine under git-common-dir + Settings restore evidenced via J18_PASSED x3; open: confirm quarantine-removed mutation test and reconcile work note vs J18 UI. |
+| Status | DONE — work/Z27_CHECKPOINT_QUARANTINE_2026-11-21.md + work/REVIEW_F02_F11_AGENTS_2026-11-30.md + IRP-1 (5bcd90e7): Quarantine under git-common-dir + CheckpointQuarantineSettings UI verified on Zain-0.1.6-x64.exe (SHA-256 28E3EAD79D61BB750A0FBD7D1854052E58898379F855D3109CFCF8D11FB7CFE2) via J18_PASSED + GitVcsDriver.test.ts mutation control PASS; Q-05 DONE_UNREVIEWED. |
 | Reference | specs/008 research/R02_T3_CODE.md §6 |
 
 ### Z-30 — Minimal journey harness for R0b with a deterministic replay provider
@@ -420,9 +420,9 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Evidence for completion | Harness report and diff fixtures |
 | Security implications | Writes only inside the worktree. |
 | Estimate · complexity · risk · tier · cost | 0.25–1 pw · M · MEDIUM · T1 · FREE |
-| Blockers | — |
+| Blockers | DiffPanel keyboard shortcuts deferred |
 | Parallel group | R0b-product |
-| Status | DONE_UNREVIEWED — work/Z31_HUNK_ACCEPT_REJECT_2026-11-21.md + commits b65e0194 & bf0d5456: HunkRestore/CheckpointSelectionRestore + GitWorkflowService checkpointRef/cat-file -t verification + DiffPanel actions + production confinement test & mutation control PASS; stays DONE_UNREVIEWED until R0b NSIS rebuild + installed J06 --replay re-run (keyboard shortcuts skipped). |
+| Status | DONE_UNREVIEWED — work/Z31_HUNK_ACCEPT_REJECT_2026-11-21.md + work/REVIEW_F02_F11_AGENTS_2026-11-30.md + IRP-1 (5bcd90e7): HunkRestore/CheckpointSelectionRestore + GitWorkflowService ref checks + DiffPanel actions + confinement mutation control + installed J06_PASSED on Zain-0.1.6-x64.exe (SHA-256 28E3EAD79D61BB750A0FBD7D1854052E58898379F855D3109CFCF8D11FB7CFE2) all PASS; stays DONE_UNREVIEWED solely for deferred DiffPanel keyboard shortcuts. |
 | Reference | 14-INDEPENDENT-REVIEWS.md C-01 |
 
 ### Z-11 — Capability-based model registry and local OpenAI-compatible lane with data-class routing
