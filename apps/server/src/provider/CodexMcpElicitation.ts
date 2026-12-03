@@ -114,6 +114,7 @@ function isMcpElicitationPersistenceField(
 
 export function describeMcpElicitation(
   payload: EffectCodexSchema.McpServerElicitationRequestParams,
+  describeOptions?: { readonly stripPersistentDecisions?: boolean | undefined },
 ): { readonly appName: string; readonly options: ReadonlyArray<ProviderApprovalOption> } {
   const metadata = isMcpElicitationMetadata(payload._meta) ? payload._meta : undefined;
   const appName =
@@ -128,24 +129,27 @@ export function describeMcpElicitation(
     metadata?.connector_name ??
     metadata?.connectorName ??
     payload.serverName;
+  const stripPersistence = describeOptions?.stripPersistentDecisions === true;
   const persistenceOptions = new Map<McpElicitationPersistenceDecision, string>();
-  const persist = metadata?.persist;
-  for (const value of typeof persist === "string" ? [persist] : (persist ?? [])) {
-    const decision = mcpElicitationPersistenceDecision(value);
-    if (decision) persistenceOptions.set(decision, "");
-  }
-  if (metadata?.allowPersistentApproval) {
-    persistenceOptions.set("acceptAlways", "");
-  }
-
-  const form = mcpElicitationFormFields(payload);
-  for (const [key, field] of Object.entries(form?.properties ?? {})) {
-    for (const option of mcpElicitationFieldOptions(field)) {
-      const decision = mcpElicitationPersistenceDecision(option.value);
-      if (decision) persistenceOptions.set(decision, option.label ?? "");
+  if (!stripPersistence) {
+    const persist = metadata?.persist;
+    for (const value of typeof persist === "string" ? [persist] : (persist ?? [])) {
+      const decision = mcpElicitationPersistenceDecision(value);
+      if (decision) persistenceOptions.set(decision, "");
     }
-    if (field.type === "boolean" && isMcpElicitationPersistenceField(key, field)) {
-      persistenceOptions.set("acceptAlways", field.title ?? "");
+    if (metadata?.allowPersistentApproval) {
+      persistenceOptions.set("acceptAlways", "");
+    }
+
+    const form = mcpElicitationFormFields(payload);
+    for (const [key, field] of Object.entries(form?.properties ?? {})) {
+      for (const option of mcpElicitationFieldOptions(field)) {
+        const decision = mcpElicitationPersistenceDecision(option.value);
+        if (decision) persistenceOptions.set(decision, option.label ?? "");
+      }
+      if (field.type === "boolean" && isMcpElicitationPersistenceField(key, field)) {
+        persistenceOptions.set("acceptAlways", field.title ?? "");
+      }
     }
   }
 
@@ -154,7 +158,8 @@ export function describeMcpElicitation(
     options: [
       { decision: "cancel", label: "Cancel" },
       { decision: "decline", label: "Decline" },
-      ...(persistenceOptions.has("acceptForSession") &&
+      ...(!stripPersistence &&
+      persistenceOptions.has("acceptForSession") &&
       toMcpElicitationResponse(payload, "acceptForSession").action === "accept"
         ? [
             {
@@ -163,7 +168,8 @@ export function describeMcpElicitation(
             },
           ]
         : []),
-      ...(persistenceOptions.has("acceptAlways") &&
+      ...(!stripPersistence &&
+      persistenceOptions.has("acceptAlways") &&
       toMcpElicitationResponse(payload, "acceptAlways").action === "accept"
         ? [
             {
@@ -180,6 +186,7 @@ export function describeMcpElicitation(
 export function toMcpElicitationResponse(
   payload: McpElicitationResponseInput,
   decision: ProviderApprovalDecision,
+  responseOptions?: { readonly stripPersistentDecisions?: boolean | undefined },
 ): EffectCodexSchema.McpServerElicitationRequestResponse {
   if (decision === "decline" || decision === "cancel") {
     return { action: decision };
@@ -189,10 +196,15 @@ export function toMcpElicitationResponse(
     return { action: "decline" };
   }
 
+  const normalizedDecision: ProviderApprovalDecision =
+    responseOptions?.stripPersistentDecisions === true &&
+    (decision === "acceptForSession" || decision === "acceptAlways")
+      ? "accept"
+      : decision;
   const persist =
-    decision === "acceptForSession"
+    normalizedDecision === "acceptForSession"
       ? "session"
-      : decision === "acceptAlways"
+      : normalizedDecision === "acceptAlways"
         ? "always"
         : undefined;
   const form = mcpElicitationFormFields(payload);
@@ -202,7 +214,7 @@ export function toMcpElicitationResponse(
     const options = mcpElicitationFieldOptions(field);
     const chosenOption = options.find((option) =>
       persist
-        ? mcpElicitationPersistenceDecision(option.value) === decision
+        ? mcpElicitationPersistenceDecision(option.value) === normalizedDecision
         : /^(?:once|accept|approve|allow)(?:[_\s-]*(?:once(?:[_\s-]*only)?|this[_\s-]*time))?$/i.test(
             option.value.trim(),
           ) && mcpElicitationPersistenceDecision(option.value) === null,
@@ -210,7 +222,7 @@ export function toMcpElicitationResponse(
     if (chosenOption) {
       content[key] = chosenOption.value;
     } else if (field.type === "boolean" && isMcpElicitationPersistenceField(key, field)) {
-      content[key] = decision === "acceptAlways";
+      content[key] = normalizedDecision === "acceptAlways";
     } else if (field.default !== undefined && field.default !== null) {
       content[key] = field.default;
     }

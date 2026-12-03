@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import {
   AcpCorePepService,
   type AcpCorePepServiceShape,
+  type AcpPendingPermissionProposal,
   type AcpRuntimePolicy,
 } from "@thehalfmoon/provider-acp/server/clientPolicy";
 import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
@@ -27,9 +28,17 @@ import {
   resolveSafeWindowsCmdExecution,
 } from "../../process/ProcessHost.ts";
 import {
+  classifyProviderToolEffect,
+  completeHumanApprovedProviderTool,
+  mediateProviderToolProposal,
+  normalizeAcpWireApprovalDecision,
+  ProviderApprovalMediationBypassService,
+} from "../../security/ProviderApprovalMediation.ts";
+import {
   ProviderContainmentBypassService,
   evaluateProviderToolContainment,
 } from "../../security/ProviderContainmentFloor.ts";
+import { settleOrReconcileMediatedDispatch } from "../../security/EffectMediationTagging.ts";
 
 const ACP_FILE_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -262,6 +271,16 @@ export function makeAcpCorePepLayer(
       const layerContainmentBypass = Option.getOrUndefined(
         yield* Effect.serviceOption(ProviderContainmentBypassService),
       );
+      const layerApprovalBypass = Option.getOrUndefined(
+        yield* Effect.serviceOption(ProviderApprovalMediationBypassService),
+      );
+      const scopedSessionGrants = new Map<string, string>();
+      const sessionGrantKey = (
+        projectId: string,
+        principalId: string,
+        effectClass: string,
+        exactTarget: string,
+      ) => `${projectId}\0${principalId}\0${effectClass}\0${exactTarget}`;
       const mediationEnforced = yield* isCoreBridgeMediationEnforced(coreBridge);
       const isRequestMediated = (policy: AcpRuntimePolicy): boolean =>
         mediationEnforced ||
@@ -349,6 +368,7 @@ export function makeAcpCorePepLayer(
               inputDigest,
               principalId: "acp-s3-pep",
               missionId: input.sessionId,
+              mediation: "MEDIATED",
               permissionMode,
               ...(target.outsideWorktree ? { scopes: ["out_of_worktree_read"] } : {}),
             })
@@ -485,6 +505,7 @@ export function makeAcpCorePepLayer(
               inputDigest,
               principalId: "acp-s3-pep",
               missionId: input.sessionId,
+              mediation: "MEDIATED",
               permissionMode,
               ...(target.outsideWorktree ? { scopes: ["out_of_worktree_write"] } : {}),
             })
@@ -674,6 +695,7 @@ export function makeAcpCorePepLayer(
             inputDigest,
             principalId: "acp-s3-pep",
             missionId: input.sessionId,
+            mediation: "MEDIATED",
             permissionMode,
             ...(input.clientGrantsAllowExecute ? { explicitDecision: "ALLOW" as const } : {}),
           })
@@ -792,6 +814,10 @@ export function makeAcpCorePepLayer(
         const callContainmentBypass =
           Option.getOrUndefined(yield* Effect.serviceOption(ProviderContainmentBypassService)) ??
           layerContainmentBypass;
+        const callApprovalBypass =
+          Option.getOrUndefined(
+            yield* Effect.serviceOption(ProviderApprovalMediationBypassService),
+          ) ?? layerApprovalBypass;
         const isMediated = mediationEnforced || input.mediated;
         const rawKind = (input.toolKind ?? input.params.toolCall.kind ?? "").toLowerCase();
         const mappedKind: "read" | "write" | "exec" =
@@ -831,7 +857,174 @@ export function makeAcpCorePepLayer(
             return { allowed: false as const, reason: unknownPathVerdict.detail };
           }
         }
-        return { allowed: true as const };
+        if (!isMediated || bypass.skipCorePropose === true) {
+          return { allowed: true as const };
+        }
+
+        if (!(yield* coreBridge.isAvailable)) {
+          return {
+            allowed: false as const,
+            reason: "Trusted Core is unavailable for mediated ACP permission request.",
+          };
+        }
+
+        const projectId =
+          input.projectId ??
+          (input.cwd !== null && input.cwd.trim().length > 0
+            ? NodePath.resolve(input.cwd)
+            : "acp-session");
+        const toolName = input.params.toolCall.title ?? `acp:${rawKind || "tool"}`;
+        const classified = classifyProviderToolEffect({
+          provider: "acp",
+          toolKind: mappedKind,
+          toolName,
+          targetPaths: extracted.targetPaths,
+          commandText: extracted.commandText,
+          rawInput: input.params.toolCall.rawInput,
+          workspaceRoot: input.cwd,
+          platform,
+        });
+        const principalId = `acp:session:${input.threadId}`;
+        const existingGrantId =
+          callApprovalBypass?.allowSessionScopedGrant === true
+            ? undefined
+            : scopedSessionGrants.get(
+                sessionGrantKey(
+                  projectId,
+                  principalId,
+                  classified.effectClass,
+                  classified.exactTarget,
+                ),
+              );
+        const nonce = yield* randomUuidV4;
+        const verdict = yield* mediateProviderToolProposal({
+          coreBridge,
+          projectId,
+          provider: "acp",
+          sessionOrThreadKey: input.threadId,
+          missionId: input.threadId,
+          operationPrefix: "acp-s2-perm",
+          toolUseOrItemId: `${input.params.toolCall.toolCallId}:${nonce}`,
+          toolKind: mappedKind,
+          toolName,
+          targetPaths: extracted.targetPaths,
+          commandText: extracted.commandText,
+          rawInput: input.params.toolCall.rawInput,
+          workspaceRoot: input.cwd,
+          platform,
+          permissionMode: input.permissionMode ?? "manual",
+          ...(existingGrantId !== undefined ? { authorizationGrantId: existingGrantId } : {}),
+          bypass: callApprovalBypass,
+        });
+
+        if (verdict.status === "denied") {
+          scopedSessionGrants.delete(
+            sessionGrantKey(projectId, principalId, classified.effectClass, classified.exactTarget),
+          );
+          return { allowed: false as const, reason: verdict.reason };
+        }
+        if (verdict.status === "dispatched") {
+          return {
+            allowed: true as const,
+            coreDecision: "ALLOW" as const,
+            dispatchId: verdict.dispatchId,
+            projectId: verdict.projectId,
+            effectClass: verdict.effectClass,
+          };
+        }
+        if (existingGrantId !== undefined) {
+          scopedSessionGrants.delete(
+            sessionGrantKey(projectId, principalId, classified.effectClass, classified.exactTarget),
+          );
+        }
+        return {
+          allowed: true as const,
+          coreDecision: "REQUIRE_APPROVAL" as const,
+          pendingProposal: {
+            projectId: verdict.projectId,
+            logicalOperationId: verdict.logicalOperationId,
+            effectClass: verdict.effectClass,
+            exactTarget: verdict.exactTarget,
+            inputDigest: verdict.inputDigest,
+            principalId: verdict.principalId,
+            scopes: verdict.scopes,
+          } satisfies AcpPendingPermissionProposal,
+        };
+      });
+
+      const resolvePermissionApproval: NonNullable<
+        AcpCorePepServiceShape["resolvePermissionApproval"]
+      > = Effect.fn("AcpCorePepLive.resolvePermissionApproval")(function* (input) {
+        const callApprovalBypass =
+          Option.getOrUndefined(
+            yield* Effect.serviceOption(ProviderApprovalMediationBypassService),
+          ) ?? layerApprovalBypass;
+        const wireDecision = normalizeAcpWireApprovalDecision(
+          input.decision,
+          mediationEnforced || true,
+          callApprovalBypass,
+        );
+        if (
+          input.decision !== "accept" &&
+          input.decision !== "acceptForSession" &&
+          input.decision !== "acceptAlways"
+        ) {
+          return {
+            approved: false,
+            wireDecision,
+          };
+        }
+
+        const completed = yield* completeHumanApprovedProviderTool({
+          coreBridge,
+          projectId: input.pendingProposal.projectId,
+          logicalOperationId: input.pendingProposal.logicalOperationId,
+          effectClass: input.pendingProposal.effectClass,
+          exactTarget: input.pendingProposal.exactTarget,
+          inputDigest: input.pendingProposal.inputDigest,
+          principalId: input.pendingProposal.principalId,
+          missionId: input.threadId,
+          scopes: input.pendingProposal.scopes,
+          issueScopedSessionGrant:
+            (input.decision === "acceptForSession" || input.decision === "acceptAlways") &&
+            callApprovalBypass?.allowSessionScopedGrant !== true,
+        });
+        if (!completed.approved) {
+          return {
+            approved: false,
+            wireDecision: "cancel" as const,
+            reason: completed.reason,
+          };
+        }
+        if (completed.sessionGrantId !== undefined) {
+          scopedSessionGrants.set(
+            sessionGrantKey(
+              input.pendingProposal.projectId,
+              input.pendingProposal.principalId,
+              input.pendingProposal.effectClass,
+              input.pendingProposal.exactTarget,
+            ),
+            completed.sessionGrantId,
+          );
+        }
+        return {
+          approved: true,
+          wireDecision,
+          dispatchId: completed.dispatchId,
+          effectClass: input.pendingProposal.effectClass,
+        };
+      });
+
+      const reportPermissionOutcome: NonNullable<
+        AcpCorePepServiceShape["reportPermissionOutcome"]
+      > = Effect.fn("AcpCorePepLive.reportPermissionOutcome")(function* (input) {
+        yield* settleOrReconcileMediatedDispatch({
+          coreBridge,
+          projectId: input.projectId,
+          dispatchId: input.dispatchId,
+          effectClass: input.effectClass,
+          outcome: input.outcome,
+        });
       });
 
       const skipProcessHostContainmentForTest =
@@ -851,6 +1044,8 @@ export function makeAcpCorePepLayer(
         mediateWriteTextFile,
         mediateTerminalCreate,
         mediatePermissionRequest,
+        resolvePermissionApproval,
+        reportPermissionOutcome,
         isMediationEnforced: mediationEnforced,
         skipProcessHostContainmentForTest,
         ...(spawnContainedAgentProcess === undefined ? {} : { spawnContainedAgentProcess }),

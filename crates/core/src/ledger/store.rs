@@ -675,6 +675,18 @@ impl LedgerStore {
         query_grant(&self.conn, "WHERE grant_id = ?1", grant_id)
     }
 
+    pub fn is_seq_tombstoned(&self, target_seq: u64) -> Result<bool, LedgerStoreError> {
+        let hit: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM ledger_tombstones WHERE target_seq = ?1 LIMIT 1",
+                [target_seq as i64],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(hit.is_some())
+    }
+
     pub fn get_dispatch(
         &self,
         dispatch_id: &str,

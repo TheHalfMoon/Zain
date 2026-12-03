@@ -869,6 +869,7 @@ export const layerWithOptions = (
                   inputDigest,
                   principalId: workerId,
                   missionId: effect.threadId,
+                  mediation: "MEDIATED",
                   explicitDecision: "ALLOW",
                 });
                 if (proposed.decision !== "ALLOW" || proposed.grantId.length === 0) {

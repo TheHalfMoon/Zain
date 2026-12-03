@@ -537,6 +537,7 @@ export const layerWithOptions = (
                     inputDigest,
                     principalId: String(providerInstanceId),
                     missionId: String(threadId),
+                    mediation: "MEDIATED",
                     permissionMode: "auto",
                     explicitDecision: "ALLOW",
                   });

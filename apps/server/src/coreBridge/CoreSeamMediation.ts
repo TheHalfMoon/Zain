@@ -327,6 +327,7 @@ export const mediateServerEffect: <A, ERun, R, EMediation = ERun>(
         inputDigest,
         principalId: policyParams.principalId,
         ...(policyParams.missionId === undefined ? {} : { missionId: policyParams.missionId }),
+        mediation: "MEDIATED",
         permissionMode: policyParams.permissionMode,
         ...(policyParams.scopes.length === 0 ? {} : { scopes: policyParams.scopes }),
         ...(policyParams.explicitDecision === undefined

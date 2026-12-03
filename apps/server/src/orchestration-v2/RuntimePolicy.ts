@@ -219,6 +219,7 @@ const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(functio
         inputDigest,
         principalId: "server-s1",
         missionId: threadId,
+        mediation: "MEDIATED",
       })
       .pipe(Effect.mapError(mapCoreError));
 
@@ -260,6 +261,7 @@ const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(functio
         inputDigest,
         principalId: "server-s1",
         missionId: threadId,
+        mediation: "MEDIATED",
       })
       .pipe(Effect.mapError(mapCoreError));
 
@@ -299,6 +301,7 @@ const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(functio
         inputDigest,
         principalId: "server-s1",
         missionId: threadId,
+        mediation: "MEDIATED",
       })
       .pipe(Effect.mapError(mapCoreError));
     if (autoProposed.decision === "ALLOW" && autoProposed.grantId.length > 0) {

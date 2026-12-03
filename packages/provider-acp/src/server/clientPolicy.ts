@@ -1,5 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import type { ProviderRequestKind, RuntimeMode } from "@thehalfmoon/contracts";
+import type {
+  ProviderApprovalDecision,
+  ProviderRequestKind,
+  RuntimeMode,
+} from "@thehalfmoon/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -28,6 +32,16 @@ export interface AcpCorePepTerminalSpawnResult {
   readonly waitExit: Effect.Effect<EffectAcpSchema.TerminalExitStatus>;
   readonly kill: Effect.Effect<void>;
   readonly dispose: Effect.Effect<void>;
+}
+
+export interface AcpPendingPermissionProposal {
+  readonly projectId: string;
+  readonly logicalOperationId: string;
+  readonly effectClass: string;
+  readonly exactTarget: string;
+  readonly inputDigest: string;
+  readonly principalId: string;
+  readonly scopes: ReadonlyArray<string>;
 }
 
 export interface AcpCorePepServiceShape {
@@ -82,16 +96,42 @@ export interface AcpCorePepServiceShape {
   readonly mediatePermissionRequest?: (input: {
     readonly threadId: string;
     readonly cwd: string | null;
+    readonly projectId?: string | undefined;
+    readonly permissionMode?: "manual" | "auto" | "skip" | undefined;
     readonly params: EffectAcpSchema.RequestPermissionRequest;
     readonly toolKind?: string | null | undefined;
     readonly mediated: boolean;
   }) => Effect.Effect<
-    | { readonly allowed: true }
+    | {
+        readonly allowed: true;
+        readonly coreDecision?: "ALLOW" | "REQUIRE_APPROVAL" | undefined;
+        readonly dispatchId?: string | undefined;
+        readonly projectId?: string | undefined;
+        readonly effectClass?: string | undefined;
+        readonly pendingProposal?: AcpPendingPermissionProposal | undefined;
+      }
     | {
         readonly allowed: false;
         readonly reason: string;
       }
   >;
+  readonly resolvePermissionApproval?: (input: {
+    readonly threadId: string;
+    readonly decision: ProviderApprovalDecision;
+    readonly pendingProposal: AcpPendingPermissionProposal;
+  }) => Effect.Effect<{
+    readonly approved: boolean;
+    readonly wireDecision: ProviderApprovalDecision;
+    readonly dispatchId?: string | undefined;
+    readonly effectClass?: string | undefined;
+    readonly reason?: string | undefined;
+  }>;
+  readonly reportPermissionOutcome?: (input: {
+    readonly projectId: string;
+    readonly dispatchId: string;
+    readonly effectClass?: string | undefined;
+    readonly outcome: "completed" | "failed" | "interrupted" | "cancelled";
+  }) => Effect.Effect<void>;
 }
 
 export class AcpCorePepService extends Context.Service<AcpCorePepService, AcpCorePepServiceShape>()(

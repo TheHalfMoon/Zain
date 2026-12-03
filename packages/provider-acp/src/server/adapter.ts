@@ -1771,6 +1771,55 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           string,
           { readonly projectId: string; readonly dispatchId: string }
         >();
+        const permissionDispatches = new Map<
+          string,
+          {
+            readonly projectId: string;
+            readonly dispatchId: string;
+            readonly effectClass?: string | undefined;
+          }
+        >();
+        const settlePermissionRecord = (
+          record: {
+            readonly projectId: string;
+            readonly dispatchId: string;
+            readonly effectClass?: string | undefined;
+          },
+          outcome: "completed" | "failed" | "interrupted" | "cancelled",
+        ): Effect.Effect<void> => {
+          if (Option.isNone(corePep) || corePep.value.reportPermissionOutcome === undefined) {
+            return Effect.void;
+          }
+          return corePep.value
+            .reportPermissionOutcome({
+              projectId: record.projectId,
+              dispatchId: record.dispatchId,
+              ...(record.effectClass === undefined ? {} : { effectClass: record.effectClass }),
+              outcome,
+            })
+            .pipe(Effect.ignore);
+        };
+        const settlePermissionDispatch = (
+          toolCallId: string,
+          outcome: "completed" | "failed" | "interrupted" | "cancelled",
+        ): Effect.Effect<void> => {
+          const dispatch = permissionDispatches.get(toolCallId);
+          if (dispatch === undefined) return Effect.void;
+          permissionDispatches.delete(toolCallId);
+          return settlePermissionRecord(dispatch, outcome);
+        };
+        const settleAllPermissionDispatches = (
+          outcome: "completed" | "failed" | "interrupted" | "cancelled",
+        ): Effect.Effect<void> =>
+          Effect.suspend(() => {
+            if (permissionDispatches.size === 0) return Effect.void;
+            const entries = Array.from(permissionDispatches.values());
+            permissionDispatches.clear();
+            return Effect.forEach(entries, (entry) => settlePermissionRecord(entry, outcome), {
+              discard: true,
+            });
+          });
+        yield* Scope.addFinalizer(sessionScope, settleAllPermissionDispatches("interrupted"));
         const reportTerminalDispatch = (
           terminalId: string,
           outcome: "UNKNOWN" | "NOT_APPLIED",
@@ -3823,6 +3872,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ? toolCall
               : { ...toolCall, backgroundCommandTaskId },
           );
+          if (toolCall.status === "completed" || toolCall.status === "failed") {
+            yield* settlePermissionDispatch(
+              toolCall.toolCallId,
+              toolCall.status === "completed" ? "completed" : "failed",
+            );
+          }
           if (
             followsAgentWorkState &&
             projectedStatus === undefined &&
@@ -6330,7 +6385,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (clientTerminals === undefined) return;
           yield* targetRuntime.handleCreateTerminal((request) =>
             Option.isNone(corePep)
-              ? guardClientTerminalCreate.pipe(Effect.andThen(clientTerminals.create(request)))
+              ? clientPolicyContext.pipe(
+                  Effect.flatMap(({ policy }) =>
+                    isPolicyMediated(policy)
+                      ? denyClientRequest("terminal/create", "deny")
+                      : guardClientTerminalCreate.pipe(
+                          Effect.andThen(clientTerminals.create(request)),
+                        ),
+                  ),
+                )
               : clientPolicyContext.pipe(
                   Effect.flatMap(({ policy, turnKey }) => {
                     const disposition = acpClientExecuteDisposition(policy);
@@ -6460,7 +6523,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         allowedExtraRoots: clientFileSystem.allowedReadRoots?.(policy.cwd),
                         fallbackRead: () => clientFileSystem.readTextFile(request, policy.cwd),
                       })
-                    : clientFileSystem.readTextFile(request, policy.cwd),
+                    : isPolicyMediated(policy)
+                      ? denyClientRequest("fs/read_text_file", "deny")
+                      : clientFileSystem.readTextFile(request, policy.cwd),
                 ),
               ),
             );
@@ -6476,7 +6541,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           request,
                           fallbackWrite: () => writeTextFile(request, policy.cwd),
                         })
-                      : writeTextFile(request, policy.cwd),
+                      : isPolicyMediated(policy)
+                        ? denyClientRequest("fs/write_text_file", "deny")
+                        : writeTextFile(request, policy.cwd),
                   ),
                 ),
               );
@@ -6549,18 +6616,23 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       ? { ...params, toolCall: { ...params.toolCall, kind: knownKind } }
                       : params;
                   const isMediated = isPolicyMediated(effectivePolicy);
-                  if (
-                    Option.isSome(corePep) &&
-                    corePep.value.mediatePermissionRequest !== undefined
-                  ) {
-                    const pepVerdict = yield* corePep.value.mediatePermissionRequest({
-                      threadId: String(input.threadId ?? ""),
-                      cwd: effectivePolicy.cwd,
-                      params: effectiveParams,
-                      toolKind: effectiveParams.toolCall.kind ?? knownKind,
-                      mediated: isMediated,
-                    });
-                    if (!pepVerdict.allowed) {
+                  let pepVerdict:
+                    | {
+                        readonly allowed: true;
+                        readonly coreDecision?: "ALLOW" | "REQUIRE_APPROVAL" | undefined;
+                        readonly dispatchId?: string | undefined;
+                        readonly projectId?: string | undefined;
+                        readonly effectClass?: string | undefined;
+                        readonly pendingProposal?:
+                          | import("./clientPolicy.ts").AcpPendingPermissionProposal
+                          | undefined;
+                      }
+                    | undefined;
+                  if (isMediated) {
+                    if (
+                      Option.isNone(corePep) ||
+                      corePep.value.mediatePermissionRequest === undefined
+                    ) {
                       const rejectId = selectPermissionOptionId(params, "decline");
                       return {
                         _tag: "Immediate" as const,
@@ -6568,6 +6640,122 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           rejectId === undefined
                             ? ({ outcome: { outcome: "cancelled" } } as const)
                             : ({ outcome: { outcome: "selected", optionId: rejectId } } as const),
+                      };
+                    }
+                    const verdict = yield* corePep.value.mediatePermissionRequest({
+                      threadId: String(input.threadId ?? ""),
+                      cwd: effectivePolicy.cwd,
+                      ...(effectivePolicy.coreRuntimeGrant?.projectId !== undefined
+                        ? { projectId: effectivePolicy.coreRuntimeGrant.projectId }
+                        : {}),
+                      ...(effectivePolicy.coreRuntimeGrant?.effectiveMode !== undefined
+                        ? { permissionMode: effectivePolicy.coreRuntimeGrant.effectiveMode }
+                        : {}),
+                      params: effectiveParams,
+                      toolKind: effectiveParams.toolCall.kind ?? knownKind,
+                      mediated: true,
+                    });
+                    if (!verdict.allowed) {
+                      const rejectId = selectPermissionOptionId(params, "decline");
+                      return {
+                        _tag: "Immediate" as const,
+                        response:
+                          rejectId === undefined
+                            ? ({ outcome: { outcome: "cancelled" } } as const)
+                            : ({ outcome: { outcome: "selected", optionId: rejectId } } as const),
+                      };
+                    }
+                    pepVerdict = verdict;
+                    if (verdict.coreDecision === "ALLOW") {
+                      const optionId = selectAutoApprovedPermissionOption(params, true);
+                      const autoDispatch =
+                        verdict.dispatchId !== undefined && verdict.projectId !== undefined
+                          ? {
+                              projectId: verdict.projectId,
+                              dispatchId: verdict.dispatchId,
+                              ...(verdict.effectClass === undefined
+                                ? {}
+                                : { effectClass: verdict.effectClass }),
+                            }
+                          : undefined;
+                      if (autoDispatch !== undefined) {
+                        if (optionId === undefined) {
+                          yield* settlePermissionRecord(autoDispatch, "cancelled");
+                        } else {
+                          permissionDispatches.set(params.toolCall.toolCallId, autoDispatch);
+                        }
+                      }
+                      return {
+                        _tag: "Immediate" as const,
+                        ...(autoDispatch !== undefined && optionId !== undefined
+                          ? { autoDispatch }
+                          : {}),
+                        response:
+                          optionId === undefined
+                            ? ({ outcome: { outcome: "cancelled" } } as const)
+                            : ({ outcome: { outcome: "selected", optionId } } as const),
+                      };
+                    }
+                    if (verdict.coreDecision === "REQUIRE_APPROVAL") {
+                      return {
+                        _tag: "Pending" as const,
+                        pendingProposal: verdict.pendingProposal,
+                        pending: yield* beginApprovalRequest(
+                          yield* activeContext,
+                          params,
+                          handlerGeneration,
+                          transportRequestId,
+                        ),
+                      };
+                    }
+                  } else if (
+                    Option.isSome(corePep) &&
+                    corePep.value.mediatePermissionRequest !== undefined
+                  ) {
+                    const verdict = yield* corePep.value.mediatePermissionRequest({
+                      threadId: String(input.threadId ?? ""),
+                      cwd: effectivePolicy.cwd,
+                      ...(effectivePolicy.coreRuntimeGrant?.projectId !== undefined
+                        ? { projectId: effectivePolicy.coreRuntimeGrant.projectId }
+                        : {}),
+                      ...(effectivePolicy.coreRuntimeGrant?.effectiveMode !== undefined
+                        ? { permissionMode: effectivePolicy.coreRuntimeGrant.effectiveMode }
+                        : {}),
+                      params: effectiveParams,
+                      toolKind: effectiveParams.toolCall.kind ?? knownKind,
+                      mediated: false,
+                    });
+                    if (!verdict.allowed) {
+                      const rejectId = selectPermissionOptionId(params, "decline");
+                      return {
+                        _tag: "Immediate" as const,
+                        response:
+                          rejectId === undefined
+                            ? ({ outcome: { outcome: "cancelled" } } as const)
+                            : ({ outcome: { outcome: "selected", optionId: rejectId } } as const),
+                      };
+                    }
+                    pepVerdict = verdict;
+                    if (verdict.coreDecision === "ALLOW") {
+                      const optionId = selectAutoApprovedPermissionOption(params, false);
+                      return {
+                        _tag: "Immediate" as const,
+                        response:
+                          optionId === undefined
+                            ? ({ outcome: { outcome: "cancelled" } } as const)
+                            : ({ outcome: { outcome: "selected", optionId } } as const),
+                      };
+                    }
+                    if (verdict.coreDecision === "REQUIRE_APPROVAL") {
+                      return {
+                        _tag: "Pending" as const,
+                        pendingProposal: verdict.pendingProposal,
+                        pending: yield* beginApprovalRequest(
+                          yield* activeContext,
+                          params,
+                          handlerGeneration,
+                          transportRequestId,
+                        ),
                       };
                     }
                   }
@@ -6594,6 +6782,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }
                   return {
                     _tag: "Pending" as const,
+                    pendingProposal: pepVerdict?.pendingProposal,
                     pending: yield* beginApprovalRequest(
                       yield* activeContext,
                       params,
@@ -6623,7 +6812,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     return response;
                   }),
                 );
-                return Option.isSome(checked) ? checked.value : yield* Effect.never;
+                if (Option.isNone(checked)) {
+                  yield* settlePermissionDispatch(params.toolCall.toolCallId, "interrupted");
+                  return yield* Effect.never;
+                }
+                return checked.value;
               }
               const {
                 context,
@@ -6649,13 +6842,46 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               // it by a stale client or a hand-made respond call.
               const offeredOptions = flavor.approvalOptions?.(params);
               const isMediated = isPolicyMediated(context.input.runtimePolicy);
-              const decision =
-                answered === "acceptForSession" &&
-                (isMediated ||
-                  (offeredOptions !== undefined &&
-                    !offeredOptions.some((option) => option.decision === "acceptForSession")))
-                  ? "accept"
-                  : answered;
+              let decision: ProviderApprovalDecision;
+              let approvedDispatch:
+                | {
+                    readonly projectId: string;
+                    readonly dispatchId: string;
+                    readonly effectClass?: string | undefined;
+                  }
+                | undefined;
+              if (isMediated) {
+                if (
+                  Option.isNone(corePep) ||
+                  corePep.value.resolvePermissionApproval === undefined ||
+                  admitted.value.pendingProposal === undefined
+                ) {
+                  decision = "cancel";
+                } else {
+                  const resolved = yield* corePep.value.resolvePermissionApproval({
+                    threadId: String(input.threadId ?? ""),
+                    decision: answered,
+                    pendingProposal: admitted.value.pendingProposal,
+                  });
+                  decision = resolved.wireDecision;
+                  if (resolved.approved && resolved.dispatchId !== undefined) {
+                    approvedDispatch = {
+                      projectId: admitted.value.pendingProposal.projectId,
+                      dispatchId: resolved.dispatchId,
+                      ...(resolved.effectClass === undefined
+                        ? {}
+                        : { effectClass: resolved.effectClass }),
+                    };
+                  }
+                }
+              } else {
+                decision =
+                  answered === "acceptForSession" &&
+                  offeredOptions !== undefined &&
+                  !offeredOptions.some((option) => option.decision === "acceptForSession")
+                    ? "accept"
+                    : answered;
+              }
               if (
                 !isMediated &&
                 parsedPermission.kind !== "unknown" &&
@@ -6676,11 +6902,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   ? ({ outcome: { outcome: "cancelled" } } as const)
                   : ({ outcome: { outcome: "selected", optionId } } as const);
               })();
+              if (approvedDispatch !== undefined) {
+                if (response.outcome.outcome === "cancelled") {
+                  yield* settlePermissionRecord(approvedDispatch, "cancelled");
+                } else {
+                  permissionDispatches.set(params.toolCall.toolCallId, approvedDispatch);
+                }
+              }
               const checked = yield* runRuntimeCallbackAtGeneration(
                 handlerGeneration,
                 Effect.succeed(response),
               );
-              if (Option.isNone(checked)) return yield* Effect.never;
+              if (Option.isNone(checked)) {
+                yield* settlePermissionDispatch(params.toolCall.toolCallId, "interrupted");
+                return yield* Effect.never;
+              }
               yield* acknowledgeNativeResponse(handlerGeneration, pendingTransportRequestId);
               return checked.value;
             }).pipe(
@@ -6697,6 +6933,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* targetRuntime.handleElicitation((params, requestContext) =>
             Effect.gen(function* () {
               const transportRequestId = requestContext.requestId;
+              let pendingMcpProposal:
+                | import("./clientPolicy.ts").AcpPendingPermissionProposal
+                | undefined;
               if (
                 params.mode === "form" &&
                 (unknownRecord(params._meta)?.codex_approval_kind === "mcp_tool_call" ||
@@ -6706,13 +6945,94 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   handlerGeneration,
                   Effect.gen(function* () {
                     const context = yield* activeContext;
+                    const effectivePolicy = context.input.runtimePolicy;
                     const disposition = acpMcpToolApprovalElicitationDisposition(
-                      context.input.runtimePolicy,
+                      effectivePolicy,
                       params,
                       transportRequestId,
                     );
+                    if (isPolicyMediated(effectivePolicy)) {
+                      if (
+                        Option.isNone(corePep) ||
+                        corePep.value.mediatePermissionRequest === undefined
+                      ) {
+                        const nativeResponseAcknowledgement = yield* Deferred.make<
+                          void,
+                          EffectAcpErrors.AcpError
+                        >();
+                        yield* registerNativeResponseAcknowledgement(
+                          handlerGeneration,
+                          transportRequestId,
+                          nativeResponseAcknowledgement,
+                        );
+                        return { kind: "deny" as const };
+                      }
+                      const meta = unknownRecord(params._meta);
+                      const mcpTitle = `mcp:${String(meta?.server_name ?? meta?.tool_name ?? "elicitation")}`;
+                      const verdict = yield* corePep.value.mediatePermissionRequest({
+                        threadId: String(input.threadId ?? ""),
+                        cwd: effectivePolicy.cwd,
+                        ...(effectivePolicy.coreRuntimeGrant?.projectId !== undefined
+                          ? { projectId: effectivePolicy.coreRuntimeGrant.projectId }
+                          : {}),
+                        ...(effectivePolicy.coreRuntimeGrant?.effectiveMode !== undefined
+                          ? { permissionMode: effectivePolicy.coreRuntimeGrant.effectiveMode }
+                          : {}),
+                        params: {
+                          sessionId: context.input.providerThread.nativeThreadRef?.nativeId ?? "",
+                          toolCall: {
+                            toolCallId: transportRequestId,
+                            kind: "execute",
+                            title: mcpTitle,
+                          },
+                          options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+                        } as EffectAcpSchema.RequestPermissionRequest,
+                        toolKind: "execute",
+                        mediated: true,
+                      });
+                      if (!verdict.allowed) {
+                        const nativeResponseAcknowledgement = yield* Deferred.make<
+                          void,
+                          EffectAcpErrors.AcpError
+                        >();
+                        yield* registerNativeResponseAcknowledgement(
+                          handlerGeneration,
+                          transportRequestId,
+                          nativeResponseAcknowledgement,
+                        );
+                        return { kind: "deny" as const };
+                      }
+                      if (verdict.coreDecision === "ALLOW") {
+                        if (verdict.dispatchId !== undefined && verdict.projectId !== undefined) {
+                          yield* settlePermissionRecord(
+                            {
+                              projectId: verdict.projectId,
+                              dispatchId: verdict.dispatchId,
+                              ...(verdict.effectClass === undefined
+                                ? {}
+                                : { effectClass: verdict.effectClass }),
+                            },
+                            "completed",
+                          );
+                        }
+                        const nativeResponseAcknowledgement = yield* Deferred.make<
+                          void,
+                          EffectAcpErrors.AcpError
+                        >();
+                        yield* registerNativeResponseAcknowledgement(
+                          handlerGeneration,
+                          transportRequestId,
+                          nativeResponseAcknowledgement,
+                        );
+                        return { kind: "allow" as const };
+                      }
+                      return {
+                        kind: "ask" as const,
+                        pendingProposal: verdict.pendingProposal,
+                      };
+                    }
                     if (disposition === undefined || disposition === "ask") {
-                      return disposition;
+                      return { kind: "ask" as const, pendingProposal: undefined };
                     }
                     const nativeResponseAcknowledgement = yield* Deferred.make<
                       void,
@@ -6723,13 +7043,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       transportRequestId,
                       nativeResponseAcknowledgement,
                     );
-                    return disposition;
+                    return { kind: "allow" as const };
                   }),
                 );
                 if (Option.isNone(mcpApprovalDisposition)) return yield* Effect.never;
-                if (mcpApprovalDisposition.value === "allow") {
+                if (mcpApprovalDisposition.value.kind === "allow") {
                   return { action: "accept", content: {} } as const;
                 }
+                if (mcpApprovalDisposition.value.kind === "deny") {
+                  return { action: "decline" } as const;
+                }
+                pendingMcpProposal = mcpApprovalDisposition.value.pendingProposal;
               }
               if (
                 params.mode === "url" &&
@@ -6815,7 +7139,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 }),
                 transportRequestId,
               );
-              const response =
+              const rawResponse =
                 userInput.answers === null
                   ? ({ action: "cancel" } as const)
                   : (nativeForm?.respond(userInput.answers) ??
@@ -6826,6 +7150,32 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         new Set(Object.keys(properties)),
                       ),
                     } as const));
+              let response: EffectAcpSchema.CreateElicitationResponse = rawResponse;
+              if (
+                pendingMcpProposal !== undefined &&
+                Option.isSome(corePep) &&
+                corePep.value.resolvePermissionApproval !== undefined
+              ) {
+                const resolvedMcp = yield* corePep.value.resolvePermissionApproval({
+                  threadId: String(input.threadId ?? ""),
+                  decision: rawResponse.action === "accept" ? "accept" : "decline",
+                  pendingProposal: pendingMcpProposal,
+                });
+                if (!resolvedMcp.approved) {
+                  response = { action: "decline" } as const;
+                } else if (resolvedMcp.dispatchId !== undefined) {
+                  yield* settlePermissionRecord(
+                    {
+                      projectId: pendingMcpProposal.projectId,
+                      dispatchId: resolvedMcp.dispatchId,
+                      ...(resolvedMcp.effectClass === undefined
+                        ? {}
+                        : { effectClass: resolvedMcp.effectClass }),
+                    },
+                    "completed",
+                  );
+                }
+              }
               yield* userInput.acknowledgeNativeResponse;
               return response;
             }).pipe(holdingAgentRequest(handlerGeneration)),
@@ -7690,6 +8040,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               terminalizeSubagents: directStopQuarantine,
             });
           }
+          yield* settleAllPermissionDispatches(settledStatus);
           yield* closeTextStreams(context);
           if (settledStatus !== "failed") {
             yield* emitProviderRetry(context, settledStatus);

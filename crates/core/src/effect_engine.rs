@@ -518,9 +518,29 @@ fn propose_effect_impl(
         None => None,
     };
 
+    let mediation = match payload.mediation.as_deref() {
+        None => "MEDIATED",
+        Some("MEDIATED") => "MEDIATED",
+        Some("UNMEDIATED") => "UNMEDIATED",
+        Some(other) => {
+            return Err(EffectError::InvalidInput(format!(
+                "invalid mediation tag `{other}`; expected MEDIATED or UNMEDIATED"
+            )));
+        }
+    };
+
     let logical_operation_id = resolve_logical_operation_id(payload, principal_wire)?;
     let caller_principal_id = payload.principal_id.as_deref().unwrap_or(principal_wire);
     let existing = store.get_grant_by_operation(&logical_operation_id)?;
+
+    if mediation == "UNMEDIATED"
+        && (explicit_decision.is_some() || payload.authorization_grant_id.is_some())
+    {
+        return Err(EffectError::InvalidInput(
+            "UNMEDIATED observations cannot supply explicit_decision or authorization_grant_id"
+                .to_string(),
+        ));
+    }
 
     if existing.is_none()
         && scopes.iter().any(|s| s == "outside_mcp_write")
@@ -540,6 +560,7 @@ fn propose_effect_impl(
                 validate_authorization_grant(
                     store,
                     protocol_version,
+                    fencing_epoch,
                     project_id,
                     effect_class,
                     exact_target,
@@ -563,6 +584,8 @@ fn propose_effect_impl(
                 || existing.effect_class != effect_class
                 || existing.exact_target != exact_target
                 || existing.input_digest != input_digest
+                || existing.principal_id != caller_principal_id
+                || existing.mediation != mediation
                 || existing_scopes != scopes
                 || existing_handles != handles)
         {
@@ -595,52 +618,60 @@ fn propose_effect_impl(
         }
     }
 
-    let policy = load_project_policy(store, project_id)?;
-    let decision = evaluate_policy(
-        &policy,
-        &PolicyEvalInput {
-            protocol_version,
-            effect_class,
-            exact_target,
-            scopes: &scopes,
-            requested_mode,
-            explicit_decision: effective_explicit_decision,
-            data_root,
-        },
-    );
+    let (decision_str, policy_reason, pre_grant_id) = if mediation == "UNMEDIATED" {
+        (
+            "OBSERVED",
+            "unmediated_observation".to_string(),
+            String::new(),
+        )
+    } else {
+        let policy = load_project_policy(store, project_id)?;
+        let decision = evaluate_policy(
+            &policy,
+            &PolicyEvalInput {
+                protocol_version,
+                effect_class,
+                exact_target,
+                scopes: &scopes,
+                requested_mode,
+                explicit_decision: effective_explicit_decision,
+                data_root,
+            },
+        );
 
-    let (decision_str, policy_reason) = match &decision {
-        PolicyDecision::Allow { reason } => ("ALLOW", reason.clone()),
-        PolicyDecision::RequireApproval { reason } => ("REQUIRE_APPROVAL", reason.clone()),
-        PolicyDecision::Deny { reason, .. } => ("DENY", reason.clone()),
+        let (decision_str, policy_reason) = match &decision {
+            PolicyDecision::Allow { reason } => ("ALLOW", reason.clone()),
+            PolicyDecision::RequireApproval { reason } => ("REQUIRE_APPROVAL", reason.clone()),
+            PolicyDecision::Deny { reason, .. } => ("DENY", reason.clone()),
+        };
+
+        // Deterministic grant id on ALLOW (empty on non-ALLOW so callers cannot dispatch).
+        let pre_grant_id = if decision_str == "ALLOW" {
+            let mut h = Sha256::new();
+            h.update(b"zain-grant-v1\0");
+            h.update(logical_operation_id.as_bytes());
+            h.update(b"\0");
+            h.update(project_id.as_bytes());
+            h.update(b"\0");
+            h.update(input_digest.as_bytes());
+            let dig = h.finalize();
+            let mut hex = String::with_capacity(24);
+            for b in &dig[..12] {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{b:02x}");
+            }
+            format!("grant-{hex}")
+        } else {
+            String::new()
+        };
+        (decision_str, policy_reason, pre_grant_id)
     };
 
     let replay_class = ReplayClass::classify(effect_class);
     let ts_ms = now_millis();
     let expires_at_ms = payload.ttl_ms.map(|ttl| ts_ms.saturating_add(ttl));
-    let mediation = payload.mediation.as_deref().unwrap_or("MEDIATED");
     let principal_id = caller_principal_id;
     let mission_id = payload.mission_id.as_deref().unwrap_or("");
-
-    // Deterministic grant id on ALLOW (empty on non-ALLOW so callers cannot dispatch).
-    let pre_grant_id = if decision_str == "ALLOW" {
-        let mut h = Sha256::new();
-        h.update(b"zain-grant-v1\0");
-        h.update(logical_operation_id.as_bytes());
-        h.update(b"\0");
-        h.update(project_id.as_bytes());
-        h.update(b"\0");
-        h.update(input_digest.as_bytes());
-        let dig = h.finalize();
-        let mut hex = String::with_capacity(24);
-        for b in &dig[..12] {
-            use std::fmt::Write as _;
-            let _ = write!(hex, "{b:02x}");
-        }
-        format!("grant-{hex}")
-    } else {
-        String::new()
-    };
 
     let event_payload = serde_json::json!({
         "logical_operation_id": logical_operation_id,
@@ -707,6 +738,23 @@ fn revalidate_grant_against_policy(
                 .and_then(|v| v.as_str())
                 .and_then(PermissionMode::parse)
         });
+    if let Some(underlying) = grant.effect_class.strip_prefix("provider.grant.") {
+        let underlying_decision = evaluate_policy(
+            &current_policy,
+            &PolicyEvalInput {
+                protocol_version,
+                effect_class: underlying,
+                exact_target: &grant.exact_target,
+                scopes: &scopes,
+                requested_mode: grant_requested_mode,
+                explicit_decision: None,
+                data_root,
+            },
+        );
+        if matches!(underlying_decision, PolicyDecision::Deny { .. }) {
+            return Ok(underlying_decision);
+        }
+    }
     Ok(evaluate_policy(
         &current_policy,
         &PolicyEvalInput {
@@ -725,6 +773,7 @@ fn revalidate_grant_against_policy(
 fn validate_authorization_grant(
     store: &LedgerStore,
     protocol_version: ProtocolVersion,
+    fencing_epoch: FencingEpoch,
     project_id: &str,
     effect_class: &str,
     exact_target: &str,
@@ -736,6 +785,17 @@ fn validate_authorization_grant(
     let auth_grant = store.get_grant_by_id(auth_grant_id)?.ok_or_else(|| {
         EffectError::InvalidGrant(format!("unknown authorization_grant_id `{auth_grant_id}`"))
     })?;
+    if auth_grant.mediation != "MEDIATED" {
+        return Err(EffectError::InvalidGrant(format!(
+            "authorization_grant_id `{auth_grant_id}` mediation is `{}`, not MEDIATED",
+            auth_grant.mediation
+        )));
+    }
+    if store.is_seq_tombstoned(auth_grant.created_seq)? {
+        return Err(EffectError::InvalidGrant(format!(
+            "authorization_grant_id `{auth_grant_id}` has been tombstoned"
+        )));
+    }
     if auth_grant.decision != "ALLOW" {
         return Err(EffectError::InvalidGrant(format!(
             "authorization_grant_id `{auth_grant_id}` decision is `{}`, not ALLOW",
@@ -763,11 +823,22 @@ fn validate_authorization_grant(
                     && auth_grant.exact_target
                         == format!("{session_id}:{effect_class}:{exact_target}")
             });
+    let is_scoped_provider_grant = auth_grant.effect_class
+        == format!("provider.grant.{effect_class}")
+        && auth_grant.exact_target == exact_target
+        && auth_grant.principal_id == caller_principal_id;
+    if is_scoped_provider_grant && auth_grant.fencing_epoch != fencing_epoch.get() {
+        return Err(EffectError::InvalidGrant(format!(
+            "authorization_grant_id `{auth_grant_id}` fencing_epoch {} is stale (current {})",
+            auth_grant.fencing_epoch,
+            fencing_epoch.get()
+        )));
+    }
     let is_direct_op_grant = auth_grant.effect_class == effect_class
         && auth_grant.exact_target == exact_target
         && auth_grant.principal_id == caller_principal_id
         && auth_grant.dispatched_count == 0;
-    if !is_scoped_mcp_grant && !is_direct_op_grant {
+    if !is_scoped_mcp_grant && !is_scoped_provider_grant && !is_direct_op_grant {
         return Err(EffectError::InvalidGrant(format!(
             "authorization_grant_id `{auth_grant_id}` is not bound to caller `{caller_principal_id}` target `{effect_class}:{exact_target}`"
         )));
@@ -784,6 +855,16 @@ fn validate_authorization_grant(
     {
         return Err(EffectError::InvalidGrant(format!(
             "authorization_grant_id `{auth_grant_id}` no longer permitted by policy: {reason}"
+        )));
+    }
+
+    if is_scoped_provider_grant
+        && let Some(stored_policy) = store.get_project_policy(project_id)?
+        && stored_policy.updated_seq > auth_grant.created_seq
+    {
+        return Err(EffectError::InvalidGrant(format!(
+            "authorization_grant_id `{auth_grant_id}` invalidated by subsequent policy update (seq {} > {})",
+            stored_policy.updated_seq, auth_grant.created_seq
         )));
     }
 

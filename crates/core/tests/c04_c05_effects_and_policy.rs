@@ -1075,3 +1075,234 @@ fn reconciliation_rules_r1_r2_r3_and_live_kill_process_loss_recovery() {
     let _ = core2.wait();
     let _ = std::fs::remove_dir_all(&live_root);
 }
+
+#[test]
+fn c17_mediation_tagging_and_scoped_provider_grant_revalidation() {
+    let root = unique_dir("c17-mediation");
+    let mut store = LedgerStore::open(&root).expect("open ledger");
+    let epoch = FencingEpoch::new(1);
+
+    set_project_policy(
+        &mut store,
+        &PolicySetRequestPayload {
+            project_id: "proj-c17".to_string(),
+            mode: "manual".to_string(),
+            rules: vec![],
+            extra_critical_scopes: vec![],
+        },
+        "desktop_host",
+    )
+    .expect("set manual policy");
+
+    // 1. Invalid mediation string fails closed.
+    let bad_med = propose_effect(
+        &mut store,
+        ProtocolVersion::V2,
+        epoch,
+        &EffectProposeRequestPayload {
+            logical_operation_id: "op-bad-mediation".to_string(),
+            effect_class: "obs.provider.post_tool_use".to_string(),
+            exact_target: "src/file.ts".to_string(),
+            input_digest: "1".repeat(64),
+            project_id: "proj-c17".to_string(),
+            mediation: Some("SPOOFED".to_string()),
+            ..Default::default()
+        },
+        "desktop_host",
+        Some(&root),
+    )
+    .unwrap_err();
+    assert!(matches!(bad_med, EffectError::InvalidInput(_)));
+
+    // 2. UNMEDIATED cannot supply explicit_decision=ALLOW or mint grants.
+    let spoof_allow = propose_effect(
+        &mut store,
+        ProtocolVersion::V2,
+        epoch,
+        &EffectProposeRequestPayload {
+            logical_operation_id: "op-unmed-allow".to_string(),
+            effect_class: "obs.provider.post_tool_use".to_string(),
+            exact_target: "src/file.ts".to_string(),
+            input_digest: "2".repeat(64),
+            project_id: "proj-c17".to_string(),
+            mediation: Some("UNMEDIATED".to_string()),
+            explicit_decision: Some("ALLOW".to_string()),
+            ..Default::default()
+        },
+        "desktop_host",
+        Some(&root),
+    )
+    .unwrap_err();
+    assert!(matches!(spoof_allow, EffectError::InvalidInput(_)));
+
+    // 3. Valid UNMEDIATED observation persists with decision=OBSERVED, empty grant_id, and OPID-01 conflict vs MEDIATED.
+    let obs = propose_effect(
+        &mut store,
+        ProtocolVersion::V2,
+        epoch,
+        &EffectProposeRequestPayload {
+            logical_operation_id: "op-unmed-obs-1".to_string(),
+            effect_class: "obs.fs.hash_diff".to_string(),
+            exact_target: "src/out_of_band.ts".to_string(),
+            input_digest: "3".repeat(64),
+            project_id: "proj-c17".to_string(),
+            mediation: Some("UNMEDIATED".to_string()),
+            ..Default::default()
+        },
+        "desktop_host",
+        Some(&root),
+    )
+    .expect("record unmediated observation");
+    assert_eq!(obs.decision, "OBSERVED");
+    assert!(obs.grant_id.is_empty());
+
+    let stored_obs = store
+        .get_grant_by_operation("op-unmed-obs-1")
+        .expect("query grant")
+        .expect("stored observation row");
+    assert_eq!(stored_obs.mediation, "UNMEDIATED");
+    assert_eq!(stored_obs.decision, "OBSERVED");
+
+    let exported = store.export_jsonl(Some("proj-c17")).expect("export jsonl");
+    assert!(exported.jsonl.contains("\"mediation\":\"UNMEDIATED\""));
+    assert!(exported.jsonl.contains("\"decision\":\"OBSERVED\""));
+
+    let opid_clash = propose_effect(
+        &mut store,
+        ProtocolVersion::V2,
+        epoch,
+        &EffectProposeRequestPayload {
+            logical_operation_id: "op-unmed-obs-1".to_string(),
+            effect_class: "obs.fs.hash_diff".to_string(),
+            exact_target: "src/out_of_band.ts".to_string(),
+            input_digest: "3".repeat(64),
+            project_id: "proj-c17".to_string(),
+            mediation: Some("MEDIATED".to_string()),
+            ..Default::default()
+        },
+        "desktop_host",
+        Some(&root),
+    )
+    .unwrap_err();
+    assert!(matches!(opid_clash, EffectError::OperationInputConflict { .. }));
+
+    // OPID-01 principal mismatch also fails closed with OperationInputConflict.
+    let principal_clash = propose_effect(
+        &mut store,
+        ProtocolVersion::V2,
+        epoch,
+        &EffectProposeRequestPayload {
+            logical_operation_id: "op-unmed-obs-1".to_string(),
+            effect_class: "obs.fs.hash_diff".to_string(),
+            exact_target: "src/out_of_band.ts".to_string(),
+            input_digest: "3".repeat(64),
+            project_id: "proj-c17".to_string(),
+            principal_id: Some("claude:subagent:sub-other".to_string()),
+            mediation: Some("UNMEDIATED".to_string()),
+            ..Default::default()
+        },
+        "desktop_host",
+        Some(&root),
+    )
+    .unwrap_err();
+    assert!(matches!(principal_clash, EffectError::OperationInputConflict { .. }));
+
+    // 4. Scoped provider.grant.<effect_class> revalidates repeatedly within epoch, fails on epoch bump or tombstone.
+    let session_grant = propose_effect(
+        &mut store,
+        ProtocolVersion::V2,
+        epoch,
+        &EffectProposeRequestPayload {
+            logical_operation_id: "op-acp-sess-grant".to_string(),
+            effect_class: "provider.grant.acp.fs.write".to_string(),
+            exact_target: "src/edit.ts".to_string(),
+            input_digest: "4".repeat(64),
+            project_id: "proj-c17".to_string(),
+            principal_id: Some("acp:thread-1".to_string()),
+            explicit_decision: Some("ALLOW".to_string()),
+            mediation: Some("MEDIATED".to_string()),
+            ..Default::default()
+        },
+        "desktop_host",
+        Some(&root),
+    )
+    .expect("issue scoped provider grant");
+    assert_eq!(session_grant.decision, "ALLOW");
+
+    let repeated = propose_effect(
+        &mut store,
+        ProtocolVersion::V2,
+        epoch,
+        &EffectProposeRequestPayload {
+            logical_operation_id: "op-acp-repeat-1".to_string(),
+            effect_class: "acp.fs.write".to_string(),
+            exact_target: "src/edit.ts".to_string(),
+            input_digest: "5".repeat(64),
+            project_id: "proj-c17".to_string(),
+            principal_id: Some("acp:thread-1".to_string()),
+            authorization_grant_id: Some(session_grant.grant_id.clone()),
+            mediation: Some("MEDIATED".to_string()),
+            ..Default::default()
+        },
+        "desktop_host",
+        Some(&root),
+    )
+    .expect("repeated op authorized via Core-revalidated session grant");
+    assert_eq!(repeated.decision, "ALLOW");
+
+    // Wrong fencing epoch rejects the scoped session grant (C-28).
+    let stale_epoch_err = propose_effect(
+        &mut store,
+        ProtocolVersion::V2,
+        FencingEpoch::new(2),
+        &EffectProposeRequestPayload {
+            logical_operation_id: "op-acp-repeat-stale-epoch".to_string(),
+            effect_class: "acp.fs.write".to_string(),
+            exact_target: "src/edit.ts".to_string(),
+            input_digest: "6".repeat(64),
+            project_id: "proj-c17".to_string(),
+            principal_id: Some("acp:thread-1".to_string()),
+            authorization_grant_id: Some(session_grant.grant_id.clone()),
+            mediation: Some("MEDIATED".to_string()),
+            ..Default::default()
+        },
+        "desktop_host",
+        Some(&root),
+    )
+    .unwrap_err();
+    assert!(matches!(stale_epoch_err, EffectError::InvalidGrant(_)));
+
+    // Tombstoning the grant revokes it immediately.
+    store
+        .tombstone_event(
+            session_grant.ledger_seq,
+            "proj-c17",
+            "desktop_host",
+            "revoked_session_grant",
+            9999,
+        )
+        .expect("tombstone grant");
+    let revoked_err = propose_effect(
+        &mut store,
+        ProtocolVersion::V2,
+        epoch,
+        &EffectProposeRequestPayload {
+            logical_operation_id: "op-acp-repeat-revoked".to_string(),
+            effect_class: "acp.fs.write".to_string(),
+            exact_target: "src/edit.ts".to_string(),
+            input_digest: "7".repeat(64),
+            project_id: "proj-c17".to_string(),
+            principal_id: Some("acp:thread-1".to_string()),
+            authorization_grant_id: Some(session_grant.grant_id),
+            mediation: Some("MEDIATED".to_string()),
+            ..Default::default()
+        },
+        "desktop_host",
+        Some(&root),
+    )
+    .unwrap_err();
+    assert!(matches!(revoked_err, EffectError::InvalidGrant(_)));
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&root);
+}

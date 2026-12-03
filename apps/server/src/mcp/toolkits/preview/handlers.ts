@@ -85,6 +85,7 @@ const guardR1AgentPreviewTool = Effect.fn("PreviewToolkit.guardR1AgentPreviewToo
           exactTarget: `preview_${operation}`,
           inputDigest,
           principalId: "agent-mcp-preview",
+          mediation: "MEDIATED",
           permissionMode: "skip",
           explicitDecision: "ALLOW",
         })

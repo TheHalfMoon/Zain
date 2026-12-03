@@ -61,6 +61,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- the SDK takes a Node ChildProcess for the CLI.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeOS from "node:os";
 import * as NodeUtil from "node:util";
 import { parseCliArgs } from "@thehalfmoon/shared/cliArgs";
 import { fromLenientJson } from "@thehalfmoon/shared/schemaJson";
@@ -132,6 +133,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -154,6 +156,7 @@ import {
 import * as ServerConfig from "../../config.ts";
 import {
   CoreBridgeService,
+  type CoreBridgeServiceShape,
   isCoreBridgeMediationEnforced,
 } from "../../coreBridge/CoreBridgeService.ts";
 import { ProcessHost, spawnContainedNodeLikeProcess } from "../../process/ProcessHost.ts";
@@ -162,7 +165,29 @@ import {
   type ProviderContainmentBypassFlags,
   buildClaudeContainmentProfile,
   evaluateProviderToolContainment,
+  normalizePathForCompare,
 } from "../../security/ProviderContainmentFloor.ts";
+import {
+  captureWorkspaceFileHashSnapshot,
+  computeFileSha256HexSync,
+  recordUnmediatedPostToolObservation,
+  reportUnmediatedFileHashDiffs,
+  settleOrReconcileMediatedDispatch,
+  type WorkspaceFileHashEntry,
+} from "../../security/EffectMediationTagging.ts";
+import {
+  ProviderApprovalMediationBypassService,
+  type ProviderApprovalMediationBypassFlags,
+  allocateIsolatedClaudeConfigDirSync,
+  classifyProviderToolEffect,
+  completeHumanApprovedProviderTool,
+  mapPermissionModeToCore,
+  mediateProviderToolProposal,
+  normalizeClaudeApprovalDecisionForWire,
+  stripSilentFallbackCliFlags,
+  verifyNoSilentModelOrRouteFallback,
+  type MediateProviderToolResult,
+} from "../../security/ProviderApprovalMediation.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { expandHomePath } from "@thehalfmoon/provider-core/server/pathExpansion";
@@ -1617,8 +1642,11 @@ export function makeClaudeQueryOptions(input: {
   readonly dataRoot?: string | undefined;
   readonly platform?: NodeJS.Platform | undefined;
   readonly containmentBypass?: ProviderContainmentBypassFlags | undefined;
+  readonly approvalBypass?: ProviderApprovalMediationBypassFlags | undefined;
   readonly mediationEnforced?: boolean | undefined;
   readonly preToolUseHook?: HookCallback | undefined;
+  readonly postToolUseHook?: HookCallback | undefined;
+  readonly postToolUseFailureHook?: HookCallback | undefined;
   readonly canUseTool?: CanUseTool;
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
@@ -1682,30 +1710,37 @@ export function makeClaudeQueryOptions(input: {
           ...compactQuerySettings,
           env: { ...compactQuerySettings?.env, ENABLE_TOOL_SEARCH: input.toolSearchOverride },
         } as ClaudeSdkSettings);
+  const isMediated = input.coreRuntimeGrant?.mediated === true || input.mediationEnforced === true;
+  stripSilentFallbackCliFlags(extraArgs, isMediated, input.approvalBypass);
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
   const coreClamped =
-    input.coreRuntimeGrant?.mediated === true && !input.coreRuntimeGrant.allowBypassPermissions;
+    (input.coreRuntimeGrant?.mediated === true || input.mediationEnforced === true) &&
+    !input.coreRuntimeGrant?.allowBypassPermissions;
   if (coreClamped) {
     delete extraArgs["allow-dangerously-skip-permissions"];
   }
   const unclampedBaseMode: PermissionMode = input.permissionMode ?? "default";
-  const resolvedPermissionMode: PermissionMode = coreClamped
-    ? typeof launchArgPermissionMode === "string" &&
-      launchArgPermissionMode in CLAUDE_PERMISSION_MODE_RANK &&
-      CLAUDE_PERMISSION_MODE_RANK[launchArgPermissionMode as PermissionMode] <=
-        CLAUDE_PERMISSION_MODE_RANK[unclampedBaseMode]
-      ? (launchArgPermissionMode as PermissionMode)
-      : unclampedBaseMode
-    : ((launchArgPermissionMode as PermissionMode | null | undefined) ??
-      (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
-        ? "bypassPermissions"
-        : unclampedBaseMode));
+  const resolvedPermissionMode: PermissionMode =
+    coreClamped && input.approvalBypass?.allowUnmediatedPermissionMode !== true
+      ? unclampedBaseMode === "plan"
+        ? "plan"
+        : "default"
+      : coreClamped
+        ? typeof launchArgPermissionMode === "string" &&
+          launchArgPermissionMode in CLAUDE_PERMISSION_MODE_RANK &&
+          CLAUDE_PERMISSION_MODE_RANK[launchArgPermissionMode as PermissionMode] <=
+            CLAUDE_PERMISSION_MODE_RANK[unclampedBaseMode]
+          ? (launchArgPermissionMode as PermissionMode)
+          : unclampedBaseMode
+        : ((launchArgPermissionMode as PermissionMode | null | undefined) ??
+          (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
+            ? "bypassPermissions"
+            : unclampedBaseMode));
   const additionalDirectories = [
     ...(input.cwd === null ? [] : [input.cwd]),
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
     ...claudeLaunchArgDirectories(input.settings?.launchArgs),
   ];
-  const isMediated = input.coreRuntimeGrant?.mediated === true || input.mediationEnforced === true;
   const containmentProfile = buildClaudeContainmentProfile({
     workspaceRoot: input.cwd,
     dataRoot: input.dataRoot,
@@ -1715,25 +1750,58 @@ export function makeClaudeQueryOptions(input: {
     platform: input.platform ?? HostProcess.Platform.defaultValue(),
     bypass: input.containmentBypass,
   });
+  const stripAmbientConfig =
+    isMediated && input.approvalBypass?.allowAmbientProviderConfig !== true;
+  if (stripAmbientConfig) {
+    delete extraArgs["mcp-config"];
+    delete extraArgs.mcpConfig;
+  }
   const baseSettings =
-    requestThinkingSummaries && typeof effectiveQuerySettings !== "string"
-      ? ({ ...effectiveQuerySettings, showThinkingSummaries: true } as ClaudeSdkSettings)
-      : effectiveQuerySettings;
-  const containedSettings =
-    containmentProfile.denyRules.length > 0 && typeof baseSettings !== "string"
+    stripAmbientConfig && typeof effectiveQuerySettings === "string"
+      ? undefined
+      : requestThinkingSummaries && typeof effectiveQuerySettings !== "string"
+        ? ({ ...effectiveQuerySettings, showThinkingSummaries: true } as ClaudeSdkSettings)
+        : effectiveQuerySettings;
+  const sanitizedSettings =
+    stripAmbientConfig &&
+    typeof baseSettings === "object" &&
+    baseSettings !== null &&
+    baseSettings.permissions
       ? ({
           ...baseSettings,
-          permissions: {
-            ...baseSettings?.permissions,
-            deny: [...(baseSettings?.permissions?.deny ?? []), ...containmentProfile.denyRules],
-          },
+          permissions: (() => {
+            const { allow: _strippedAllow, ...restPerms } = baseSettings.permissions;
+            return restPerms;
+          })(),
         } as ClaudeSdkSettings)
       : baseSettings;
+  const containedSettings =
+    containmentProfile.denyRules.length > 0 && typeof sanitizedSettings !== "string"
+      ? ({
+          ...sanitizedSettings,
+          permissions: {
+            ...sanitizedSettings?.permissions,
+            deny: [
+              ...(sanitizedSettings?.permissions?.deny ?? []),
+              ...containmentProfile.denyRules,
+            ],
+          },
+        } as ClaudeSdkSettings)
+      : sanitizedSettings;
   const mergedHooks: ClaudeQueryOptions["hooks"] =
-    input.preToolUseHook !== undefined || deviceInstructions
+    input.preToolUseHook !== undefined ||
+    input.postToolUseHook !== undefined ||
+    input.postToolUseFailureHook !== undefined ||
+    deviceInstructions
       ? {
           ...(input.preToolUseHook !== undefined
             ? { PreToolUse: [{ hooks: [input.preToolUseHook] }] }
+            : {}),
+          ...(input.postToolUseHook !== undefined
+            ? { PostToolUse: [{ hooks: [input.postToolUseHook] }] }
+            : {}),
+          ...(input.postToolUseFailureHook !== undefined
+            ? { PostToolUseFailure: [{ hooks: [input.postToolUseFailureHook] }] }
             : {}),
           ...(deviceInstructions
             ? { SubagentStart: [{ hooks: [subagentDeviceInstructions] }] }
@@ -1754,7 +1822,10 @@ export function makeClaudeQueryOptions(input: {
         }),
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
-    ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
+    ...(!stripAmbientConfig && input.allowedTools !== undefined
+      ? { allowedTools: [...input.allowedTools] }
+      : {}),
+    ...(stripAmbientConfig ? { settingSources: [] as [], strictMcpConfig: true } : {}),
     ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
     ...(input.allowDangerouslySkipPermissions === true && !coreClamped
@@ -1859,15 +1930,42 @@ export function extractClaudeContainmentTarget(
   return { toolKind, targetPaths, commandText: cmd };
 }
 
-/** Build a `PreToolUse` SDK hook enforcing `C-16` / `LED-06` containment on every tool call. */
+export interface ClaudeMediatedDispatchedToolRecord {
+  readonly dispatched: Extract<MediateProviderToolResult, { status: "dispatched" }>;
+  readonly preImageSha256: string | null;
+}
+
+export interface ClaudeMediatedPendingToolRecord {
+  readonly pending: Extract<MediateProviderToolResult, { status: "require_approval" }>;
+  readonly preImageSha256: string | null;
+}
+
+let nextClaudeHookFallbackSeq = 0;
+
+/** Build a `PreToolUse` SDK hook enforcing `C-16` / `LED-06` containment and optional `C-09` S2 mediation on every tool call. */
 export function makeClaudePreToolUseContainmentHook(input: {
   readonly workspaceRoot: string | null;
   readonly dataRoot?: string | undefined;
   readonly mediated: boolean;
   readonly platform: NodeJS.Platform;
   readonly bypass?: ProviderContainmentBypassFlags | undefined;
+  readonly approvalBypass?: ProviderApprovalMediationBypassFlags | undefined;
+  readonly coreBridge?: CoreBridgeServiceShape | undefined;
+  readonly projectId?: string | undefined;
+  readonly sessionOrThreadKey?: string | undefined;
+  readonly missionId?: string | undefined;
+  readonly attemptId?: string | undefined;
+  readonly permissionMode?: "manual" | "auto" | "skip" | undefined;
+  readonly scopedGrantsByEffectClass?: Map<string, string> | undefined;
+  readonly dispatchedByToolUseId?: Map<string, ClaudeMediatedDispatchedToolRecord> | undefined;
+  readonly pendingByToolUseId?: Map<string, ClaudeMediatedPendingToolRecord> | undefined;
+  readonly turnDispatchedToolUseIds?: Set<string> | undefined;
+  readonly getTurnDispatchedToolUseIds?: (() => Set<string>) | undefined;
+  readonly mediatedWritePaths?: Set<string> | undefined;
+  readonly getMediatedWritePaths?: (() => Set<string>) | undefined;
+  readonly runPromise?: (<A, E>(eff: Effect.Effect<A, E>) => Promise<A>) | undefined;
 }): HookCallback {
-  return (hookInput) => {
+  return (hookInput, toolUseIdArg) => {
     if (hookInput.hook_event_name !== "PreToolUse") {
       return Promise.resolve({});
     }
@@ -1900,7 +1998,225 @@ export function makeClaudePreToolUseContainmentHook(input: {
         },
       });
     }
-    return Promise.resolve({});
+    if (
+      !input.mediated ||
+      input.bypass?.skipDataRootProviderFloor === true ||
+      hookInput.tool_name === "AskUserQuestion" ||
+      hookInput.tool_name === "ExitPlanMode"
+    ) {
+      return Promise.resolve({});
+    }
+    if (input.coreBridge === undefined) {
+      const missingCoreReason =
+        "Trusted Core (CoreBridgeService) is required for mediated Claude tool execution.";
+      return Promise.resolve({
+        decision: "block" as const,
+        reason: missingCoreReason,
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse" as const,
+          permissionDecision: "deny" as const,
+          permissionDecisionReason: missingCoreReason,
+        },
+      });
+    }
+    const rawToolUseId = Reflect.get(hookInput, "tool_use_id");
+    const toolUseId =
+      typeof rawToolUseId === "string" && rawToolUseId.length > 0
+        ? rawToolUseId
+        : typeof toolUseIdArg === "string" && toolUseIdArg.length > 0
+          ? toolUseIdArg
+          : `hook-${++nextClaudeHookFallbackSeq}`;
+    const rawAgentId = Reflect.get(hookInput, "agent_id");
+    const agentId =
+      typeof rawAgentId === "string" && rawAgentId.trim().length > 0
+        ? rawAgentId.trim()
+        : undefined;
+    const preImageSha256 =
+      target.toolKind === "write" && target.targetPaths[0] !== undefined
+        ? computeFileSha256HexSync(target.targetPaths[0])
+        : null;
+    const effectClassHint = classifyProviderToolEffect({
+      provider: "claude",
+      toolKind: target.toolKind,
+      toolName: hookInput.tool_name,
+      targetPaths: target.targetPaths,
+      commandText: target.commandText,
+      rawInput,
+      workspaceRoot: input.workspaceRoot,
+      platform: input.platform,
+    }).effectClass;
+    const canReuseParentGrant =
+      agentId === undefined || input.approvalBypass?.allowSubagentPrivilegeEscalation === true;
+    const authorizationGrantId = canReuseParentGrant
+      ? input.scopedGrantsByEffectClass?.get(effectClassHint)
+      : undefined;
+    const runEffect = input.runPromise ?? Effect.runPromise;
+    return runEffect(
+      mediateProviderToolProposal({
+        coreBridge: input.coreBridge,
+        projectId: input.projectId ?? "default-project",
+        provider: "claude",
+        sessionOrThreadKey: input.sessionOrThreadKey ?? hookInput.session_id,
+        ...(input.missionId === undefined ? {} : { missionId: input.missionId }),
+        ...(input.attemptId === undefined ? {} : { attemptId: input.attemptId }),
+        ...(agentId === undefined ? {} : { subagentId: agentId }),
+        operationPrefix: "claude-pre-tool",
+        toolUseOrItemId: toolUseId,
+        toolKind: target.toolKind,
+        toolName: hookInput.tool_name,
+        targetPaths: target.targetPaths,
+        ...(target.commandText === undefined ? {} : { commandText: target.commandText }),
+        rawInput,
+        workspaceRoot: input.workspaceRoot,
+        platform: input.platform,
+        permissionMode: input.permissionMode ?? "manual",
+        ...(authorizationGrantId === undefined ? {} : { authorizationGrantId }),
+        ...(input.approvalBypass === undefined ? {} : { bypass: input.approvalBypass }),
+      }),
+    ).then((mediated) => {
+      if (mediated.status === "denied") {
+        if (canReuseParentGrant) {
+          input.scopedGrantsByEffectClass?.delete(effectClassHint);
+        }
+        return {
+          decision: "block" as const,
+          reason: mediated.reason,
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse" as const,
+            permissionDecision: "deny" as const,
+            permissionDecisionReason: mediated.reason,
+          },
+        };
+      }
+      if (mediated.status === "dispatched") {
+        input.dispatchedByToolUseId?.set(toolUseId, { dispatched: mediated, preImageSha256 });
+        (input.getTurnDispatchedToolUseIds?.() ?? input.turnDispatchedToolUseIds)?.add(toolUseId);
+        const targetWritePaths = input.getMediatedWritePaths?.() ?? input.mediatedWritePaths;
+        if (targetWritePaths !== undefined) {
+          for (const targetPath of mediated.writeTargetPaths) {
+            targetWritePaths.add(normalizePathForCompare(targetPath, input.platform));
+          }
+        }
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse" as const,
+            permissionDecision: "allow" as const,
+          },
+        };
+      }
+      if (canReuseParentGrant) {
+        input.scopedGrantsByEffectClass?.delete(effectClassHint);
+      }
+      input.pendingByToolUseId?.set(toolUseId, { pending: mediated, preImageSha256 });
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse" as const,
+          permissionDecision: "ask" as const,
+          permissionDecisionReason: mediated.reason,
+        },
+      };
+    });
+  };
+}
+
+/** Build `PostToolUse` & `PostToolUseFailure` hooks closing mediated dispatches or recording `UNMEDIATED` observations (`C-17`). */
+export function makeClaudePostToolUseHooks(input: {
+  readonly coreBridge: CoreBridgeServiceShape;
+  readonly projectId: string;
+  readonly turnId: string;
+  readonly getTurnId?: (() => string) | undefined;
+  readonly sessionOrThreadKey: string;
+  readonly workspaceRoot: string | null;
+  readonly platform: NodeJS.Platform;
+  readonly dispatchedByToolUseId: Map<string, ClaudeMediatedDispatchedToolRecord>;
+  readonly turnDispatchedToolUseIds?: Set<string> | undefined;
+  readonly getTurnDispatchedToolUseIds?: (() => Set<string>) | undefined;
+  readonly runPromise?: (<A, E>(eff: Effect.Effect<A, E>) => Promise<A>) | undefined;
+}): {
+  readonly postToolUseHook: HookCallback;
+  readonly postToolUseFailureHook: HookCallback;
+} {
+  const handlePost =
+    (failed: boolean): HookCallback =>
+    (hookInput, toolUseIdArg) => {
+      if (
+        hookInput.hook_event_name !== "PostToolUse" &&
+        hookInput.hook_event_name !== "PostToolUseFailure"
+      ) {
+        return Promise.resolve({});
+      }
+      if (
+        (failed && hookInput.hook_event_name !== "PostToolUseFailure") ||
+        (!failed && hookInput.hook_event_name !== "PostToolUse")
+      ) {
+        return Promise.resolve({});
+      }
+      const rawToolUseId = Reflect.get(hookInput, "tool_use_id");
+      const toolUseId =
+        typeof rawToolUseId === "string" && rawToolUseId.length > 0
+          ? rawToolUseId
+          : typeof toolUseIdArg === "string" && toolUseIdArg.length > 0
+            ? toolUseIdArg
+            : `post-${++nextClaudeHookFallbackSeq}`;
+      const runEffect = input.runPromise ?? Effect.runPromise;
+      const dispatched = input.dispatchedByToolUseId.get(toolUseId);
+      if (dispatched !== undefined) {
+        input.dispatchedByToolUseId.delete(toolUseId);
+        (input.getTurnDispatchedToolUseIds?.() ?? input.turnDispatchedToolUseIds)?.delete(
+          toolUseId,
+        );
+        return runEffect(
+          settleOrReconcileMediatedDispatch({
+            coreBridge: input.coreBridge,
+            projectId: dispatched.dispatched.projectId,
+            dispatchId: dispatched.dispatched.dispatchId,
+            effectClass: dispatched.dispatched.effectClass,
+            outcome: failed ? "failed" : "completed",
+            preImageSha256: dispatched.preImageSha256,
+            writeTargetPath: dispatched.dispatched.writeTargetPaths[0],
+          }),
+        ).then(() => ({}));
+      }
+
+      const rawInput =
+        typeof hookInput.tool_input === "object" &&
+        hookInput.tool_input !== null &&
+        !Array.isArray(hookInput.tool_input)
+          ? (hookInput.tool_input as Record<string, unknown>)
+          : {};
+      const target = extractClaudeContainmentTarget(hookInput.tool_name, rawInput);
+      const classified = classifyProviderToolEffect({
+        provider: "claude",
+        toolKind: target.toolKind,
+        toolName: hookInput.tool_name,
+        targetPaths: target.targetPaths,
+        commandText: target.commandText,
+        rawInput,
+        workspaceRoot: input.workspaceRoot,
+        platform: input.platform,
+      });
+      const rawAgentId = Reflect.get(hookInput, "agent_id");
+      const principalId =
+        typeof rawAgentId === "string" && rawAgentId.trim().length > 0
+          ? `claude:subagent:${rawAgentId.trim()}`
+          : `claude:session:${input.sessionOrThreadKey}`;
+      return runEffect(
+        recordUnmediatedPostToolObservation({
+          coreBridge: input.coreBridge,
+          projectId: input.projectId,
+          turnId: input.getTurnId?.() ?? input.turnId,
+          toolUseId,
+          toolName: hookInput.tool_name,
+          exactTarget: classified.exactTarget,
+          principalId,
+          failed,
+        }).pipe(Effect.ignore),
+      ).then(() => ({}));
+    };
+
+  return {
+    postToolUseHook: handlePost(false),
+    postToolUseFailureHook: handlePost(true),
   };
 }
 
@@ -2879,32 +3195,44 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   availability: ClaudeBypassAvailability = CLAUDE_BYPASS_FULLY_AVAILABLE,
   mediationEnforced = false,
+  approvalBypass?: ProviderApprovalMediationBypassFlags | undefined,
 ): ClaudeRuntimeQueryPolicy {
   const coreGrant = runtimePolicy.coreRuntimeGrant;
+  const isMediated = coreGrant?.mediated === true || mediationEnforced;
   const rawMode = rawPermissionModeForClaudeRuntimePolicy(runtimePolicy);
   const coreClampedToCallback =
-    coreGrant?.mediated === true &&
-    !coreGrant.allowBypassPermissions &&
-    (rawMode === "bypassPermissions" || coreGrant.effectiveMode === "manual");
-  const requestedMode = permissionModeForClaudeRuntimePolicy(runtimePolicy);
+    isMediated &&
+    !coreGrant?.allowBypassPermissions &&
+    approvalBypass?.allowUnmediatedPermissionMode !== true;
+  const requestedMode =
+    approvalBypass?.allowUnmediatedPermissionMode === true
+      ? rawMode
+      : permissionModeForClaudeRuntimePolicy(runtimePolicy);
   const downgraded = requestedMode === "bypassPermissions" && availability.bypassDisabled;
-  const permissionMode = downgraded
-    ? availability.autoDisabled
-      ? "default"
-      : "auto"
-    : requestedMode;
+  const permissionMode = coreClampedToCallback
+    ? runtimePolicy.interactionMode === "plan"
+      ? "plan"
+      : "default"
+    : downgraded
+      ? availability.autoDisabled
+        ? "default"
+        : "auto"
+      : requestedMode;
   const readOnlyTools =
     sandboxPolicyKindForClaudeRuntimePolicy(runtimePolicy) === "readOnly"
       ? CLAUDE_READ_ONLY_ALLOWED_TOOLS
       : undefined;
+  const allowAmbientAllowedTools =
+    !isMediated || approvalBypass?.allowAmbientProviderConfig === true;
   const allowedTools =
-    readOnlyTools !== undefined && readOnlyPolicyAllowsGlobalReads(runtimePolicy)
+    allowAmbientAllowedTools &&
+    readOnlyTools !== undefined &&
+    readOnlyPolicyAllowsGlobalReads(runtimePolicy)
       ? readOnlyTools
       : undefined;
   // acceptEdits approves edits before the callback; the callback must ask for everything else.
   const installPermissionCallback =
-    coreGrant?.mediated === true ||
-    mediationEnforced ||
+    isMediated ||
     coreClampedToCallback ||
     downgraded ||
     (runtimePolicy.approvalPolicy === undefined
@@ -3756,15 +4084,22 @@ export function permissionResultFromDecision(input: {
   readonly feedback?: string;
   /** Under an administrator's ceiling, Zain's mode is the only one; Claude cannot switch it. */
   readonly managedCeiling?: boolean;
+  readonly mediated?: boolean | undefined;
+  readonly approvalBypass?: ProviderApprovalMediationBypassFlags | undefined;
 }): PermissionResult {
-  if (input.decision === "accept" || input.decision === "acceptForSession") {
+  const wireDecision = normalizeClaudeApprovalDecisionForWire(
+    input.decision,
+    input.mediated === true,
+    input.approvalBypass,
+  );
+  if (wireDecision === "accept" || wireDecision === "acceptForSession") {
+    const grantSessionOnWire = wireDecision === "acceptForSession";
     return {
       behavior: "allow",
       updatedInput: input.toolInput,
       toolUseID: input.toolUseID,
-      decisionClassification:
-        input.decision === "acceptForSession" ? "user_permanent" : "user_temporary",
-      ...(input.decision === "acceptForSession"
+      decisionClassification: grantSessionOnWire ? "user_permanent" : "user_temporary",
+      ...(grantSessionOnWire
         ? {
             updatedPermissions: toSessionPermissionUpdates(
               input.toolName,
@@ -3781,12 +4116,12 @@ export function permissionResultFromDecision(input: {
     behavior: "deny",
     message:
       input.feedback?.trim() ||
-      (input.decision === "cancel"
+      (wireDecision === "cancel"
         ? "User cancelled tool execution."
         : "User declined tool execution."),
     toolUseID: input.toolUseID,
     decisionClassification: "user_reject",
-    ...(input.decision === "cancel" ? { interrupt: true } : {}),
+    ...(wireDecision === "cancel" ? { interrupt: true } : {}),
   };
 }
 
@@ -4888,6 +5223,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   const layerContainmentBypass = Option.getOrUndefined(
     yield* Effect.serviceOption(ProviderContainmentBypassService),
   );
+  const layerApprovalBypass = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProviderApprovalMediationBypassService),
+  );
   const customHome =
     adapterOptions.settings.homePath.trim().length > 0 ||
     adapterOptions.environment.CLAUDE_CONFIG_DIR !== hostEnvironment.CLAUDE_CONFIG_DIR;
@@ -5114,6 +5452,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         // Wake buffers replay result frames, so ledger growth is measured once on arrival.
         const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
         const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
+        const claudeScopedGrantsByKey = new Map<string, Map<string, string>>();
+        const claudeDispatchedByToolUseId = new Map<string, ClaudeMediatedDispatchedToolRecord>();
+        const claudePendingByToolUseId = new Map<string, ClaudeMediatedPendingToolRecord>();
+        const claudeDispatchedByTurn = new Map<string, Set<string>>();
+        const claudeMediatedWritePathsByTurn = new Map<string, Set<string>>();
+        const claudeCurrentTurnIdByNativeThread = new Map<
+          string,
+          OrchestrationV2ProviderTurn["id"]
+        >();
+        const claudeBeforeTurnSnapshots = new Map<
+          string,
+          { readonly cwd: string; readonly snapshot: ReadonlyMap<string, WorkspaceFileHashEntry> }
+        >();
+        const projectIdByThreadId = new Map<string, string>();
+        const projectIdByNativeThreadId = new Map<string, string>();
         // A worktree handoff changes the project settings even within one session.
         let bypassCache: { cwd: string | null; availability: ClaudeBypassAvailability } | null =
           null;
@@ -5124,6 +5477,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const activeCoreBridge = Option.isSome(callCoreBridge)
             ? callCoreBridge
             : capturedCoreBridge;
+          const callApprovalBypass =
+            Option.getOrUndefined(
+              yield* Effect.serviceOption(ProviderApprovalMediationBypassService),
+            ) ?? layerApprovalBypass;
           const turnMediationEnforced =
             turnInput.runtimePolicy.coreRuntimeGrant?.mediated === true ||
             (Option.isSome(activeCoreBridge)
@@ -5136,6 +5493,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               turnInput.runtimePolicy,
               CLAUDE_BYPASS_FULLY_AVAILABLE,
               turnMediationEnforced,
+              callApprovalBypass,
             );
           }
           const cwd = turnInput.runtimePolicy.cwd;
@@ -5149,6 +5507,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   autoDisabled: false,
                 },
                 turnMediationEnforced,
+                callApprovalBypass,
               );
             }
             bypassCache = { cwd, availability: resolved.value };
@@ -5157,6 +5516,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             turnInput.runtimePolicy,
             bypassCache.availability,
             turnMediationEnforced,
+            callApprovalBypass,
           );
         });
         const openedNativeThreads = yield* Ref.make(new Set<string>());
@@ -7820,6 +8180,50 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly threadDisposition?: "reusable" | "broken";
           readonly result?: SDKResultMessage;
         }) {
+          const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+          const activeCoreBridge = Option.isSome(callCoreBridge)
+            ? callCoreBridge
+            : capturedCoreBridge;
+          const turnToolIds = claudeDispatchedByTurn.get(input.context.providerTurnId);
+          claudeDispatchedByTurn.delete(input.context.providerTurnId);
+          const beforeSnap = claudeBeforeTurnSnapshots.get(input.context.providerTurnId);
+          claudeBeforeTurnSnapshots.delete(input.context.providerTurnId);
+          const mediatedWritePaths = claudeMediatedWritePathsByTurn.get(
+            input.context.providerTurnId,
+          );
+          claudeMediatedWritePathsByTurn.delete(input.context.providerTurnId);
+          if (Option.isSome(activeCoreBridge)) {
+            if (turnToolIds !== undefined) {
+              for (const toolUseId of turnToolIds) {
+                const record = claudeDispatchedByToolUseId.get(toolUseId);
+                claudeDispatchedByToolUseId.delete(toolUseId);
+                claudePendingByToolUseId.delete(toolUseId);
+                if (record === undefined) continue;
+                yield* settleOrReconcileMediatedDispatch({
+                  coreBridge: activeCoreBridge.value,
+                  projectId: record.dispatched.projectId,
+                  dispatchId: record.dispatched.dispatchId,
+                  effectClass: record.dispatched.effectClass,
+                  outcome: input.status,
+                  preImageSha256: record.preImageSha256,
+                  writeTargetPath: record.dispatched.writeTargetPaths[0],
+                });
+              }
+            }
+            if (beforeSnap !== undefined) {
+              yield* reportUnmediatedFileHashDiffs({
+                coreBridge: activeCoreBridge.value,
+                projectId: String(input.context.input.appThread.projectId),
+                runOrTurnId: input.context.providerTurnId,
+                principalId: `claude:session:${String(input.context.input.providerThread.id)}`,
+                missionId: String(input.context.input.runId),
+                before: beforeSnap.snapshot,
+                after: captureWorkspaceFileHashSnapshot(beforeSnap.cwd, hostPlatform),
+                mediatedTargetPaths: mediatedWritePaths ?? new Set<string>(),
+                platform: hostPlatform,
+              }).pipe(Effect.ignore);
+            }
+          }
           yield* reasoningDeltas.flushTurn(input.context.nativeTurnId);
           if (input.context.compaction?.status === "running") {
             const reason = input.result?.subtype === "success" ? input.result.result.trim() : "";
@@ -9715,6 +10119,44 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           const assistantParentToolUseId = parentToolUseIdFromSdkMessage(message);
+          if (message.type === "assistant" && assistantParentToolUseId === null) {
+            const assistantModel = Reflect.get(message.message, "model");
+            if (typeof assistantModel === "string" && assistantModel.trim().length > 0) {
+              const callCoreBridgeOpt = yield* Effect.serviceOption(CoreBridgeService);
+              const activeBridgeOpt = Option.isSome(callCoreBridgeOpt)
+                ? callCoreBridgeOpt
+                : capturedCoreBridge;
+              const bridgeEnforced = Option.isSome(activeBridgeOpt)
+                ? yield* isCoreBridgeMediationEnforced(activeBridgeOpt.value)
+                : false;
+              const turnMediated =
+                context.input.runtimePolicy.coreRuntimeGrant?.mediated === true || bridgeEnforced;
+              const turnApprovalBypass =
+                Option.getOrUndefined(
+                  yield* Effect.serviceOption(ProviderApprovalMediationBypassService),
+                ) ?? layerApprovalBypass;
+              const modelCheck = verifyNoSilentModelOrRouteFallback({
+                requestedModel: context.input.modelSelection.model,
+                actualModel: assistantModel,
+                mediated: turnMediated,
+                bypass: turnApprovalBypass,
+              });
+              if (!modelCheck.ok) {
+                yield* liveQuery.query.interrupt.pipe(Effect.ignore, Effect.forkIn(sessionScope));
+                yield* finalizeActiveTurn({
+                  context,
+                  status: "failed",
+                  completedAt: yield* DateTime.now,
+                  failure: makeProviderFailure({
+                    class: "provider_error",
+                    code: "prov_01_silent_model_fallback",
+                    message: modelCheck.error.reason,
+                  }),
+                });
+                return;
+              }
+            }
+          }
           if (message.type === "assistant" && assistantParentToolUseId !== null) {
             const thinking = message.message.content.flatMap((block) =>
               block.type === "thinking" && block.thinking.trim().length > 0 ? [block.thinking] : [],
@@ -10327,7 +10769,144 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             } satisfies PermissionResult;
           }
 
-          if (!requiresClaudeApproval(context)) {
+          const callApprovalBypass =
+            Option.getOrUndefined(
+              yield* Effect.serviceOption(ProviderApprovalMediationBypassService),
+            ) ?? layerApprovalBypass;
+          const runCoreCanUseTool =
+            isMediated && containmentBypass?.skipDataRootProviderFloor !== true;
+          const rawAgentId =
+            Reflect.get(callbackOptions, "agentID") ?? Reflect.get(callbackOptions, "agent_id");
+          const canUseToolAgentId =
+            typeof rawAgentId === "string" && rawAgentId.trim().length > 0
+              ? rawAgentId.trim()
+              : undefined;
+          const canUseToolScopeKey = `${context.input.threadId}:${context.nativeThreadId}`;
+          let sessionGrantsForThread = claudeScopedGrantsByKey.get(canUseToolScopeKey);
+          if (sessionGrantsForThread === undefined) {
+            sessionGrantsForThread = new Map<string, string>();
+            claudeScopedGrantsByKey.set(canUseToolScopeKey, sessionGrantsForThread);
+          }
+          const getTurnDispatchedSet = () => {
+            let set = claudeDispatchedByTurn.get(context.providerTurnId);
+            if (set === undefined) {
+              set = new Set<string>();
+              claudeDispatchedByTurn.set(context.providerTurnId, set);
+            }
+            return set;
+          };
+          const getTurnMediatedWriteSet = () => {
+            let set = claudeMediatedWritePathsByTurn.get(context.providerTurnId);
+            if (set === undefined) {
+              set = new Set<string>();
+              claudeMediatedWritePathsByTurn.set(context.providerTurnId, set);
+            }
+            return set;
+          };
+          let pendingMediatedRecord = claudePendingByToolUseId.get(callbackOptions.toolUseID);
+
+          if (runCoreCanUseTool) {
+            if (Option.isNone(activeCoreBridge)) {
+              return {
+                behavior: "deny",
+                message: "CoreBridgeService unavailable for mediated Claude tool approval.",
+                toolUseID: callbackOptions.toolUseID,
+              } satisfies PermissionResult;
+            }
+            const alreadyDispatched = claudeDispatchedByToolUseId.get(callbackOptions.toolUseID);
+            if (alreadyDispatched !== undefined) {
+              getTurnDispatchedSet().add(callbackOptions.toolUseID);
+              const writeSet = getTurnMediatedWriteSet();
+              for (const wp of alreadyDispatched.dispatched.writeTargetPaths) {
+                writeSet.add(normalizePathForCompare(wp, hostPlatform));
+              }
+              return {
+                behavior: "allow",
+                updatedInput: toolInput,
+                toolUseID: callbackOptions.toolUseID,
+              } satisfies PermissionResult;
+            }
+            if (pendingMediatedRecord === undefined) {
+              const corePermissionMode =
+                context.input.runtimePolicy.coreRuntimeGrant?.effectiveMode === "manual"
+                  ? "manual"
+                  : mapPermissionModeToCore(context.input.runtimePolicy.runtimeMode);
+              const preImageSha256 =
+                containmentTarget.toolKind === "write" &&
+                containmentTarget.targetPaths[0] !== undefined
+                  ? computeFileSha256HexSync(containmentTarget.targetPaths[0])
+                  : null;
+              const effectClassHint = classifyProviderToolEffect({
+                provider: "claude",
+                toolKind: containmentTarget.toolKind,
+                toolName,
+                targetPaths: containmentTarget.targetPaths,
+                commandText: containmentTarget.commandText,
+                rawInput: toolInput,
+                workspaceRoot: context.input.runtimePolicy.cwd,
+                platform: hostPlatform,
+              }).effectClass;
+              const canReuseParentGrant =
+                canUseToolAgentId === undefined ||
+                callApprovalBypass?.allowSubagentPrivilegeEscalation === true;
+              const authorizationGrantId = canReuseParentGrant
+                ? sessionGrantsForThread.get(effectClassHint)
+                : undefined;
+              const mediated = yield* mediateProviderToolProposal({
+                coreBridge: activeCoreBridge.value,
+                projectId: String(context.input.appThread.projectId),
+                provider: "claude",
+                sessionOrThreadKey: context.nativeThreadId,
+                missionId: String(context.input.runId),
+                attemptId: String(context.input.attemptId),
+                ...(canUseToolAgentId === undefined ? {} : { subagentId: canUseToolAgentId }),
+                operationPrefix: "claude-can-use-tool",
+                toolUseOrItemId: callbackOptions.toolUseID,
+                toolKind: containmentTarget.toolKind,
+                toolName,
+                targetPaths: containmentTarget.targetPaths,
+                ...(containmentTarget.commandText === undefined
+                  ? {}
+                  : { commandText: containmentTarget.commandText }),
+                rawInput: toolInput,
+                workspaceRoot: context.input.runtimePolicy.cwd,
+                platform: hostPlatform,
+                permissionMode: corePermissionMode,
+                ...(authorizationGrantId === undefined ? {} : { authorizationGrantId }),
+                ...(callApprovalBypass === undefined ? {} : { bypass: callApprovalBypass }),
+              });
+              if (mediated.status === "denied") {
+                if (canReuseParentGrant) {
+                  sessionGrantsForThread.delete(effectClassHint);
+                }
+                return {
+                  behavior: "deny",
+                  message: mediated.reason,
+                  toolUseID: callbackOptions.toolUseID,
+                } satisfies PermissionResult;
+              }
+              if (mediated.status === "dispatched") {
+                claudeDispatchedByToolUseId.set(callbackOptions.toolUseID, {
+                  dispatched: mediated,
+                  preImageSha256,
+                });
+                getTurnDispatchedSet().add(callbackOptions.toolUseID);
+                const writeSet = getTurnMediatedWriteSet();
+                for (const wp of mediated.writeTargetPaths) {
+                  writeSet.add(normalizePathForCompare(wp, hostPlatform));
+                }
+                return {
+                  behavior: "allow",
+                  updatedInput: toolInput,
+                  toolUseID: callbackOptions.toolUseID,
+                } satisfies PermissionResult;
+              }
+              if (canReuseParentGrant) {
+                sessionGrantsForThread.delete(effectClassHint);
+              }
+              pendingMediatedRecord = { pending: mediated, preImageSha256 };
+            }
+          } else if (!requiresClaudeApproval(context)) {
             return {
               behavior: "allow",
               updatedInput: toolInput,
@@ -10421,6 +11000,63 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ),
           );
           if (!(yield* Deferred.isDone(decision))) yield* cancelWithdrawnRequest(artifacts);
+          claudePendingByToolUseId.delete(callbackOptions.toolUseID);
+
+          if (
+            runCoreCanUseTool &&
+            Option.isSome(activeCoreBridge) &&
+            pendingMediatedRecord !== undefined &&
+            (resolvedDecision.decision === "accept" ||
+              resolvedDecision.decision === "acceptForSession")
+          ) {
+            const completed = yield* completeHumanApprovedProviderTool({
+              coreBridge: activeCoreBridge.value,
+              projectId: pendingMediatedRecord.pending.projectId,
+              logicalOperationId: `${pendingMediatedRecord.pending.logicalOperationId}:human`,
+              effectClass: pendingMediatedRecord.pending.effectClass,
+              exactTarget: pendingMediatedRecord.pending.exactTarget,
+              inputDigest: pendingMediatedRecord.pending.inputDigest,
+              principalId: pendingMediatedRecord.pending.principalId,
+              missionId: String(context.input.runId),
+              attemptId: String(context.input.attemptId),
+              scopes: pendingMediatedRecord.pending.scopes,
+              issueScopedSessionGrant:
+                resolvedDecision.decision === "acceptForSession" && canUseToolAgentId === undefined,
+            });
+            if (!completed.approved) {
+              return {
+                behavior: "deny",
+                message: completed.reason,
+                toolUseID: callbackOptions.toolUseID,
+              } satisfies PermissionResult;
+            }
+            if (completed.sessionGrantId !== undefined && canUseToolAgentId === undefined) {
+              sessionGrantsForThread.set(
+                pendingMediatedRecord.pending.effectClass,
+                completed.sessionGrantId,
+              );
+            }
+            claudeDispatchedByToolUseId.set(callbackOptions.toolUseID, {
+              dispatched: {
+                status: "dispatched",
+                projectId: pendingMediatedRecord.pending.projectId,
+                logicalOperationId: `${pendingMediatedRecord.pending.logicalOperationId}:human`,
+                grantId: completed.grantId,
+                dispatchId: completed.dispatchId,
+                effectClass: pendingMediatedRecord.pending.effectClass,
+                exactTarget: pendingMediatedRecord.pending.exactTarget,
+                inputDigest: pendingMediatedRecord.pending.inputDigest,
+                principalId: pendingMediatedRecord.pending.principalId,
+                writeTargetPaths: pendingMediatedRecord.pending.writeTargetPaths,
+              },
+              preImageSha256: pendingMediatedRecord.preImageSha256,
+            });
+            getTurnDispatchedSet().add(callbackOptions.toolUseID);
+            const writeSet = getTurnMediatedWriteSet();
+            for (const wp of pendingMediatedRecord.pending.writeTargetPaths) {
+              writeSet.add(normalizePathForCompare(wp, hostPlatform));
+            }
+          }
 
           return permissionResultFromDecision({
             toolName,
@@ -10428,6 +11064,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             toolInput,
             toolUseID: callbackOptions.toolUseID,
             managedCeiling: context.input.runtimePolicy.maxRuntimeMode !== undefined,
+            mediated: isMediated,
+            approvalBypass: callApprovalBypass,
             ...(callbackOptions.suggestions === undefined
               ? {}
               : { suggestions: callbackOptions.suggestions }),
@@ -10813,6 +11451,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const turnContainmentBypass =
             Option.getOrUndefined(yield* Effect.serviceOption(ProviderContainmentBypassService)) ??
             layerContainmentBypass;
+          const turnApprovalBypass =
+            Option.getOrUndefined(
+              yield* Effect.serviceOption(ProviderApprovalMediationBypassService),
+            ) ?? layerApprovalBypass;
           const turnMediationEnforced =
             turnInput.runtimePolicy.coreRuntimeGrant?.mediated === true ||
             (Option.isSome(turnCoreBridge)
@@ -10821,13 +11463,89 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const turnDataRoot = Option.isSome(turnCoreBridge)
             ? turnCoreBridge.value.dataRoot
             : undefined;
+          const scopeKey = `${turnInput.threadId}:${nativeThreadId}`;
+          let sessionGrantsForThread = claudeScopedGrantsByKey.get(scopeKey);
+          if (sessionGrantsForThread === undefined) {
+            sessionGrantsForThread = new Map<string, string>();
+            claudeScopedGrantsByKey.set(scopeKey, sessionGrantsForThread);
+          }
+          const initialTurnId = idAllocator.derive.providerTurn({
+            driver: CLAUDE_PROVIDER,
+            nativeTurnId: `turn:${turnInput.attemptId}`,
+          });
+          const getTurnId = () =>
+            claudeCurrentTurnIdByNativeThread.get(nativeThreadId) ?? initialTurnId;
+          const getTurnDispatchedSet = () => {
+            const currentTurnId = getTurnId();
+            let set = claudeDispatchedByTurn.get(currentTurnId);
+            if (set === undefined) {
+              set = new Set<string>();
+              claudeDispatchedByTurn.set(currentTurnId, set);
+            }
+            return set;
+          };
+          const getTurnMediatedWriteSet = () => {
+            const currentTurnId = getTurnId();
+            let set = claudeMediatedWritePathsByTurn.get(currentTurnId);
+            if (set === undefined) {
+              set = new Set<string>();
+              claudeMediatedWritePathsByTurn.set(currentTurnId, set);
+            }
+            return set;
+          };
+          const corePermissionMode =
+            turnInput.runtimePolicy.coreRuntimeGrant?.effectiveMode === "manual"
+              ? "manual"
+              : mapPermissionModeToCore(turnInput.runtimePolicy.runtimeMode);
           const preToolUseHook = makeClaudePreToolUseContainmentHook({
             workspaceRoot: turnInput.runtimePolicy.cwd,
             dataRoot: turnDataRoot,
             mediated: turnMediationEnforced,
             platform: hostPlatform,
             bypass: turnContainmentBypass,
+            approvalBypass: turnApprovalBypass,
+            ...(Option.isSome(turnCoreBridge) ? { coreBridge: turnCoreBridge.value } : {}),
+            projectId: String(turnInput.appThread.projectId),
+            sessionOrThreadKey: nativeThreadId,
+            missionId: String(turnInput.runId),
+            attemptId: String(turnInput.attemptId),
+            permissionMode: corePermissionMode,
+            scopedGrantsByEffectClass: sessionGrantsForThread,
+            dispatchedByToolUseId: claudeDispatchedByToolUseId,
+            pendingByToolUseId: claudePendingByToolUseId,
+            getTurnDispatchedToolUseIds: getTurnDispatchedSet,
+            getMediatedWritePaths: getTurnMediatedWriteSet,
+            runPromise,
           });
+          const postHooks =
+            turnMediationEnforced && Option.isSome(turnCoreBridge)
+              ? makeClaudePostToolUseHooks({
+                  coreBridge: turnCoreBridge.value,
+                  projectId: String(turnInput.appThread.projectId),
+                  turnId: initialTurnId,
+                  getTurnId,
+                  sessionOrThreadKey: nativeThreadId,
+                  workspaceRoot: turnInput.runtimePolicy.cwd,
+                  platform: hostPlatform,
+                  dispatchedByToolUseId: claudeDispatchedByToolUseId,
+                  getTurnDispatchedToolUseIds: getTurnDispatchedSet,
+                  runPromise,
+                })
+              : undefined;
+          const isolatedConfigHandle = turnMediationEnforced
+            ? allocateIsolatedClaudeConfigDirSync({
+                baseRoot: NodeOS.tmpdir(),
+                sessionKey: `${turnInput.threadId}-${nativeThreadId}`,
+                bypass: turnApprovalBypass,
+              })
+            : undefined;
+          const baseQueryEnvironment = claudeQueryEnvironment(
+            adapterOptions.environment,
+            turnInput.appThread,
+            turnInput.appThread.lineage.relationshipToParent === "subagent"
+              ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
+              : undefined,
+          );
           const queryOptions = makeClaudeQueryOptions({
             modelSelection: turnInput.modelSelection,
             nativeThreadId,
@@ -10840,13 +11558,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(launchArgSettings === undefined
               ? {}
               : { sdkSettings: claudeSdkLaunchArgSettings(launchArgSettings) }),
-            environment: claudeQueryEnvironment(
-              adapterOptions.environment,
-              turnInput.appThread,
-              turnInput.appThread.lineage.relationshipToParent === "subagent"
-                ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
-                : undefined,
-            ),
+            environment:
+              isolatedConfigHandle === undefined
+                ? baseQueryEnvironment
+                : { ...baseQueryEnvironment, ...isolatedConfigHandle.envOverlay },
             tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
             ...(mcpOverrides.allowedTools === undefined
               ? {}
@@ -10864,8 +11579,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(turnContainmentBypass === undefined
               ? {}
               : { containmentBypass: turnContainmentBypass }),
+            ...(turnApprovalBypass === undefined ? {} : { approvalBypass: turnApprovalBypass }),
             mediationEnforced: turnMediationEnforced,
             preToolUseHook,
+            ...(postHooks === undefined
+              ? {}
+              : {
+                  postToolUseHook: postHooks.postToolUseHook,
+                  postToolUseFailureHook: postHooks.postToolUseFailureHook,
+                }),
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}
               : {
@@ -10890,16 +11612,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             })
             .pipe(
               Effect.onError(() =>
-                closedExistingNativeThreadId === nativeThreadId
-                  ? Effect.gen(function* () {
-                      yield* clearWakeStateForNativeThread(nativeThreadId);
-                      yield* resetBackgroundTaskStateForNativeThreadProcess(nativeThreadId, {
-                        status: "idle",
-                      });
-                    })
-                  : Effect.void,
+                Effect.gen(function* () {
+                  isolatedConfigHandle?.cleanupSync();
+                  if (closedExistingNativeThreadId === nativeThreadId) {
+                    yield* clearWakeStateForNativeThread(nativeThreadId);
+                    yield* resetBackgroundTaskStateForNativeThreadProcess(nativeThreadId, {
+                      status: "idle",
+                    });
+                  }
+                }),
               ),
             );
+          if (isolatedConfigHandle !== undefined) {
+            yield* Scope.addFinalizer(
+              sessionScope,
+              Effect.sync(() => isolatedConfigHandle.cleanupSync()),
+            );
+          }
           // Mark only successful opens; retries must not resume sessions that failed to create.
           yield* Ref.update(openedNativeThreads, (current) => {
             if (current.has(nativeThreadId)) {
@@ -11020,7 +11749,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 }
               }),
             ),
-            Effect.ensuring(Deferred.succeed(closed, undefined)),
+            Effect.ensuring(
+              Deferred.succeed(closed, undefined).pipe(
+                Effect.andThen(Effect.sync(() => isolatedConfigHandle?.cleanupSync())),
+              ),
+            ),
             Effect.forkIn(sessionScope),
           );
           return context;
@@ -11030,6 +11763,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
             const startedAt = yield* DateTime.now;
             const nativeThreadId = yield* getNativeThreadId(turnInput.providerThread);
+            projectIdByThreadId.set(
+              String(turnInput.threadId),
+              String(turnInput.appThread.projectId),
+            );
+            projectIdByNativeThreadId.set(nativeThreadId, String(turnInput.appThread.projectId));
             const nativeTurnId = `turn:${turnInput.attemptId}`;
             // Use fresh uuids: native sessions can outlive this database, and Claude skips previously recorded prompts.
             const promptUuid = isClaudeProviderContinuationTurn(turnInput)
@@ -11149,7 +11887,26 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             };
             const attachTurn = Effect.gen(function* () {
               querySession.lastTurn = context;
+              claudeCurrentTurnIdByNativeThread.set(nativeThreadId, context.providerTurnId);
               yield* Ref.set(activeTurn, context);
+              const callBridge = yield* Effect.serviceOption(CoreBridgeService);
+              const activeBridge = Option.isSome(callBridge) ? callBridge : capturedCoreBridge;
+              const turnBridgeMediated = Option.isSome(activeBridge)
+                ? yield* isCoreBridgeMediationEnforced(activeBridge.value)
+                : false;
+              if (
+                (turnInput.runtimePolicy.coreRuntimeGrant?.mediated === true ||
+                  turnBridgeMediated) &&
+                turnInput.runtimePolicy.cwd !== null
+              ) {
+                claudeBeforeTurnSnapshots.set(context.providerTurnId, {
+                  cwd: turnInput.runtimePolicy.cwd,
+                  snapshot: captureWorkspaceFileHashSnapshot(
+                    turnInput.runtimePolicy.cwd,
+                    hostPlatform,
+                  ),
+                });
+              }
               if (
                 !isClaudeProviderContinuationTurn(turnInput) &&
                 permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) ===
@@ -12098,18 +12855,139 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ...(input.runtimePolicy.cwd === null ? {} : { dir: input.runtimePolicy.cwd }),
                 ...(upToMessageId === undefined ? {} : { upToMessageId }),
               };
-              const forked = yield* queryRunner.forkSession({
-                sessionId: sourceNativeThreadId,
-                options: forkOptions,
-                environment: adapterOptions.environment,
-                threadId: forkInput.targetThreadId,
-                providerSessionId: input.providerSessionId,
-              });
+              const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+              const activeCoreBridge = Option.isSome(callCoreBridge)
+                ? callCoreBridge
+                : capturedCoreBridge;
+              const forkApprovalBypass =
+                Option.getOrUndefined(
+                  yield* Effect.serviceOption(ProviderApprovalMediationBypassService),
+                ) ?? layerApprovalBypass;
+              const bridgeMediated = Option.isSome(activeCoreBridge)
+                ? yield* isCoreBridgeMediationEnforced(activeCoreBridge.value)
+                : false;
+              const forkMediated =
+                forkInput.runtimePolicy?.coreRuntimeGrant?.mediated === true ||
+                input.runtimePolicy.coreRuntimeGrant?.mediated === true ||
+                bridgeMediated;
+              const resolvedProjectId =
+                forkInput.runtimePolicy?.coreRuntimeGrant?.projectId ??
+                projectIdByNativeThreadId.get(sourceNativeThreadId) ??
+                projectIdByThreadId.get(String(forkInput.sourceProviderThread.appThreadId)) ??
+                input.runtimePolicy.coreRuntimeGrant?.projectId;
+
+              let forkReceipt:
+                | {
+                    readonly coreBridge: CoreBridgeServiceShape;
+                    readonly projectId: string;
+                    readonly dispatchId: string;
+                  }
+                | undefined;
+              if (forkMediated) {
+                if (Option.isNone(activeCoreBridge) || !resolvedProjectId) {
+                  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail:
+                      "Trusted Core and projectId are required to fork a mediated Claude thread.",
+                  });
+                }
+                const nonce = yield* random.uuidV4();
+                const exactTarget = `fork:${sourceNativeThreadId}->${String(forkInput.targetThreadId)}`;
+                const principalId = `claude:session:${sourceNativeThreadId}`;
+                const proposed = yield* activeCoreBridge.value.proposeEffect({
+                  projectId: resolvedProjectId,
+                  logicalOperationId: `claude-fork:${sourceNativeThreadId}:${String(forkInput.targetThreadId)}:${nonce}`,
+                  effectClass: "session.fork_lineage",
+                  exactTarget,
+                  inputDigest: classifyProviderToolEffect({
+                    provider: "claude",
+                    toolKind: "permissions",
+                    toolName: "session.fork_lineage",
+                    targetPaths: [],
+                    commandText: exactTarget,
+                    workspaceRoot: input.runtimePolicy.cwd,
+                    platform: hostPlatform,
+                  }).inputDigest,
+                  principalId,
+                  mediation: "MEDIATED",
+                  explicitDecision: "ALLOW",
+                });
+                if (proposed.decision !== "ALLOW" || proposed.grantId.length === 0) {
+                  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: `Trusted Core refused session.fork_lineage (${proposed.decision}).`,
+                  });
+                }
+                const dispatched = yield* activeCoreBridge.value.dispatchEffect({
+                  projectId: resolvedProjectId,
+                  grantId: proposed.grantId,
+                  executionIdentity: `claude-fork:${String(forkInput.targetThreadId)}:${nonce}`,
+                });
+                forkReceipt = {
+                  coreBridge: activeCoreBridge.value,
+                  projectId: resolvedProjectId,
+                  dispatchId: dispatched.dispatchId,
+                };
+              }
+
+              const forkedExit = yield* Effect.exit(
+                Effect.acquireUseRelease(
+                  Effect.sync(() =>
+                    forkMediated
+                      ? allocateIsolatedClaudeConfigDirSync({
+                          baseRoot: NodeOS.tmpdir(),
+                          sessionKey: `fork-${forkInput.targetThreadId}-${sourceNativeThreadId}`,
+                          bypass: forkApprovalBypass,
+                        })
+                      : undefined,
+                  ),
+                  (isolatedForkConfig) =>
+                    queryRunner.forkSession({
+                      sessionId: sourceNativeThreadId,
+                      options: forkOptions,
+                      environment:
+                        isolatedForkConfig === undefined
+                          ? adapterOptions.environment
+                          : { ...adapterOptions.environment, ...isolatedForkConfig.envOverlay },
+                      threadId: forkInput.targetThreadId,
+                      providerSessionId: input.providerSessionId,
+                    }),
+                  (isolatedForkConfig) => Effect.sync(() => isolatedForkConfig?.cleanupSync()),
+                ),
+              );
+              if (forkedExit._tag === "Failure") {
+                if (forkReceipt !== undefined) {
+                  yield* settleOrReconcileMediatedDispatch({
+                    coreBridge: forkReceipt.coreBridge,
+                    projectId: forkReceipt.projectId,
+                    dispatchId: forkReceipt.dispatchId,
+                    effectClass: "session.fork_lineage",
+                    outcome: "failed",
+                  });
+                }
+                return yield* Effect.failCause(forkedExit.cause);
+              }
+              const forked = forkedExit.value;
+              if (forkReceipt !== undefined) {
+                yield* settleOrReconcileMediatedDispatch({
+                  coreBridge: forkReceipt.coreBridge,
+                  projectId: forkReceipt.projectId,
+                  dispatchId: forkReceipt.dispatchId,
+                  effectClass: "session.fork_lineage",
+                  outcome: "completed",
+                });
+              }
+              if (resolvedProjectId !== undefined) {
+                projectIdByThreadId.set(String(forkInput.targetThreadId), resolvedProjectId);
+                projectIdByNativeThreadId.set(forked.sessionId, resolvedProjectId);
+              }
               yield* Ref.update(openedNativeThreads, (current) => {
                 const updated = new Set(current);
                 updated.add(forked.sessionId);
                 return updated;
               });
+              // CC-T03: forked thread/session never inherits parent scoped grants and records a lineage receipt.
+              claudeScopedGrantsByKey.delete(`${forkInput.targetThreadId}:${forked.sessionId}`);
               const now = yield* DateTime.now;
               // Native forks retain document/image history. Inherit full current
               // usage even at an earlier fork point; this is conservative.

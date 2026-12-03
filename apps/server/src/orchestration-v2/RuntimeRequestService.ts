@@ -10,7 +10,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
 
+import {
+  CoreBridgeService,
+  isCoreBridgeMediationEnforced,
+} from "../coreBridge/CoreBridgeService.ts";
+import { sha256HexSync } from "../security/EffectMediationTagging.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
@@ -73,6 +79,7 @@ export const layer: Layer.Layer<
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const capturedCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
 
     return RuntimeRequestServiceV2.of({
       respond: Effect.fn("RuntimeRequestService.respond")(
@@ -115,12 +122,91 @@ export const layer: Layer.Layer<
               requestId: input.requestId,
             });
           }
-          yield* session.value.respondToRuntimeRequest({
-            requestId: input.requestId,
-            ...(input.decision === undefined ? {} : { decision: input.decision }),
-            ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
-            ...(input.answers === undefined ? {} : { answers: input.answers }),
-          });
+
+          const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+          const activeCoreBridge = Option.isSome(callCoreBridge)
+            ? callCoreBridge
+            : capturedCoreBridge;
+          let coreReceipt:
+            | {
+                readonly projectId: string;
+                readonly dispatchId: string;
+                readonly inputDigest: string;
+              }
+            | undefined;
+          if (
+            Option.isSome(activeCoreBridge) &&
+            (yield* isCoreBridgeMediationEnforced(activeCoreBridge.value))
+          ) {
+            const bridge = activeCoreBridge.value;
+            const nonce = yield* randomUuidV4;
+            const threadRecord = yield* projections
+              .getThread(input.threadId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            const projectId = String(threadRecord?.projectId ?? input.threadId);
+            const inputDigest = sha256HexSync(
+              `${input.requestId}|${input.decision ?? ""}|${input.answers !== undefined ? "1" : "0"}`,
+            );
+            const proposed = yield* bridge.proposeEffect({
+              projectId,
+              logicalOperationId: `runtime-request:${input.threadId}:${input.requestId}:${nonce}`,
+              effectClass: "runtime.request.respond",
+              exactTarget: `request:${input.requestId}`,
+              inputDigest,
+              principalId: "workbench-user",
+              missionId: String(input.threadId),
+              mediation: "MEDIATED",
+              explicitDecision: "ALLOW",
+            });
+            if (proposed.decision !== "ALLOW" || proposed.grantId.length === 0) {
+              return yield* new RuntimeRequestResponseExecutionError({
+                reason: "unexpected-failure",
+                threadId: input.threadId,
+                providerSessionId: input.providerSessionId,
+                requestId: input.requestId,
+                cause: new Error(
+                  `Trusted Core refused runtime.request.respond (${proposed.decision})`,
+                ),
+              });
+            }
+            const dispatched = yield* bridge.dispatchEffect({
+              projectId,
+              grantId: proposed.grantId,
+              executionIdentity: `runtime-request:${input.requestId}:${nonce}`,
+            });
+            coreReceipt = { projectId, dispatchId: dispatched.dispatchId, inputDigest };
+          }
+
+          const respondExit = yield* Effect.result(
+            session.value.respondToRuntimeRequest({
+              requestId: input.requestId,
+              ...(input.decision === undefined ? {} : { decision: input.decision }),
+              ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+              ...(input.answers === undefined ? {} : { answers: input.answers }),
+            }),
+          );
+          if (respondExit._tag === "Failure") {
+            if (coreReceipt !== undefined && Option.isSome(activeCoreBridge)) {
+              yield* activeCoreBridge.value
+                .reportEffect({
+                  projectId: coreReceipt.projectId,
+                  dispatchId: coreReceipt.dispatchId,
+                  outcome: "NOT_APPLIED",
+                })
+                .pipe(Effect.ignore);
+            }
+            return yield* respondExit.failure;
+          }
+          if (coreReceipt !== undefined && Option.isSome(activeCoreBridge)) {
+            yield* activeCoreBridge.value
+              .reportEffect({
+                projectId: coreReceipt.projectId,
+                dispatchId: coreReceipt.dispatchId,
+                outcome: "APPLIED",
+                postconditionDigest: coreReceipt.inputDigest,
+              })
+              .pipe(Effect.ignore);
+          }
         },
         (effect, input) =>
           effect.pipe(
