@@ -16,12 +16,14 @@ import {
   rejectHunkInContent,
   type DiffHunk,
 } from "./HunkRestore.ts";
+import { quarantineAndDeletePath } from "../security/DestructiveOperationGuards.ts";
 
 const OPERATION = "CheckpointSelectionRestore";
 
 export type RejectSelectionInput = {
   readonly cwd: string;
   readonly relativePath: string;
+  readonly gitCommonDir?: string | undefined;
   /** File bytes at the pre-turn checkpoint, or `null` if the path did not exist then. */
   readonly checkpointContent: string | null;
   readonly selection:
@@ -117,10 +119,14 @@ const writeText = Effect.fn("CheckpointSelectionRestore.writeText")(function* (
 const deleteFile = Effect.fn("CheckpointSelectionRestore.deleteFile")(function* (
   cwd: string,
   absolutePath: string,
+  gitCommonDir?: string | undefined,
 ) {
-  const fileSystem = yield* FileSystem.FileSystem;
   if (!(yield* statFileExists(cwd, absolutePath))) return;
-  yield* fileSystem.remove(absolutePath).pipe(mapVcsFileError(cwd, "delete restored file"));
+  yield* quarantineAndDeletePath({
+    targetPath: absolutePath,
+    activeWorkspaceRoot: cwd,
+    ...(gitCommonDir !== undefined ? { gitCommonDir } : {}),
+  }).pipe(mapVcsFileError(cwd, "delete restored file"));
 });
 
 type HunkLookupResult =
@@ -172,7 +178,7 @@ export const rejectCheckpointSelection = Effect.fn("CheckpointSelectionRestore.r
   if (input.selection.kind === "file") {
     const plan = rejectFileContent(input.checkpointContent);
     if (plan.action === "delete") {
-      yield* deleteFile(input.cwd, absolutePath);
+      yield* deleteFile(input.cwd, absolutePath, input.gitCommonDir);
       return {
         relativePath: input.relativePath,
         absolutePath,
@@ -206,7 +212,7 @@ export const rejectCheckpointSelection = Effect.fn("CheckpointSelectionRestore.r
   if (!confined.ok) return yield* fail(input.cwd, confined.reason);
 
   if (restored.content.length === 0 && input.checkpointContent === null) {
-    yield* deleteFile(input.cwd, absolutePath);
+    yield* deleteFile(input.cwd, absolutePath, input.gitCommonDir);
     return {
       relativePath: input.relativePath,
       absolutePath,

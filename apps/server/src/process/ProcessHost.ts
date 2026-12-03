@@ -1,10 +1,21 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off - C-25 ProcessHost owns the exclusive node:child_process boundary for zain-core --process-host.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
+import * as NodeStream from "node:stream";
 import * as NodeStringDecoder from "node:string_decoder";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
+import { npmShimExecutable } from "@thehalfmoon/shared/shell";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import { ChildProcessSpawner } from "effect/process";
 
 import { resolveZainCorePath, ZainCorePathError } from "../coreBridge/resolveZainCorePath.ts";
 
@@ -81,6 +92,7 @@ export type ContainedProcessHandle = {
     ProcessHostError
   >;
   readonly wait: (timeoutMs?: number) => Effect.Effect<WaitContainedResult, ProcessHostError>;
+  readonly resizePty: (cols: number, rows: number) => Effect.Effect<void, ProcessHostError>;
   readonly terminate: Effect.Effect<void, ProcessHostError>;
   readonly close: Effect.Effect<void, ProcessHostError>;
 };
@@ -533,6 +545,13 @@ export class ProcessHost extends Context.Service<ProcessHost, ProcessHostShape>(
           },
           drainOutput,
           wait,
+          resizePty: (cols, rows) =>
+            call({
+              op: "resize_pty",
+              handle_id: handleId,
+              cols: Math.max(1, Math.floor(cols)),
+              rows: Math.max(1, Math.floor(rows)),
+            }).pipe(Effect.asVoid),
           terminate: call({ op: "terminate", handle_id: handleId }).pipe(Effect.asVoid),
           close: call({ op: "close", handle_id: handleId }).pipe(
             Effect.tap(() =>
@@ -705,4 +724,446 @@ export class ProcessHost extends Context.Service<ProcessHost, ProcessHostShape>(
       killDaemonForTesting: Effect.void,
     });
   })();
+}
+
+export interface NodeStyleSpawnedProcess extends NodeEvents.EventEmitter {
+  readonly stdin: NodeStream.Writable;
+  readonly stdout: NodeStream.PassThrough;
+  readonly stderr: NodeStream.PassThrough;
+  readonly pid: number | undefined;
+  readonly killed: boolean;
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+  kill(signal?: NodeJS.Signals | number): boolean;
+}
+
+const UNSAFE_WIN_CMD_CHARS = /[\r\n\0"%]/u;
+const UNSPACED_WIN_CMD_META_CHARS = /[&|<>^()!;]/u;
+
+/**
+ * Safely resolve Windows `.cmd`/`.bat` launches for `ProcessHost.spawnContained` (`Finding 13`).
+ * Prefer bypassing npm `.exe` shims cleanly via `npmShimExecutable`; otherwise reject
+ * cmd-breakout / env-expansion metacharacters and invoke `cmd.exe /d /v:off /c call`
+ * so `crates/core`'s `quote_win32_arg` preserves quotes around paths and spaced arguments.
+ */
+export function resolveSafeWindowsCmdExecution(
+  program: string,
+  args: ReadonlyArray<string>,
+  platform: NodeJS.Platform = HostProcess.Platform.defaultValue(),
+): { readonly program: string; readonly args: ReadonlyArray<string> } {
+  const stringArgs = args.map(String);
+  if (platform !== "win32" || !/\.(?:cmd|bat)$/iu.test(program.trim())) {
+    return { program, args: stringArgs };
+  }
+  const directExe = npmShimExecutable(program.trim());
+  if (directExe !== undefined) {
+    return { program: directExe, args: stringArgs };
+  }
+  if (UNSAFE_WIN_CMD_CHARS.test(program)) {
+    throw new ProcessHostError(
+      "escape_channel_rejected",
+      "escape_channel_rejected",
+      `ProcessHost refused unsafe Windows .cmd/.bat path characters in '${program}'.`,
+    );
+  }
+  for (const arg of stringArgs) {
+    if (UNSAFE_WIN_CMD_CHARS.test(arg)) {
+      throw new ProcessHostError(
+        "escape_channel_rejected",
+        "escape_channel_rejected",
+        `ProcessHost refused unsafe Windows .cmd/.bat argument containing quotes, %, or control characters.`,
+      );
+    }
+    const willBeWin32Quoted = /[ \t"]/u.test(arg);
+    if (!willBeWin32Quoted && UNSPACED_WIN_CMD_META_CHARS.test(arg)) {
+      throw new ProcessHostError(
+        "escape_channel_rejected",
+        "escape_channel_rejected",
+        `ProcessHost refused unquoted Windows .cmd/.bat metacharacter in argument '${arg}'.`,
+      );
+    }
+  }
+  return {
+    program: "cmd.exe",
+    args: ["/d", "/v:off", "/c", "call", program, ...stringArgs],
+  };
+}
+
+/**
+ * Spawn a `ProcessHost`-contained process (Windows Job Object `KILL_ON_JOB_CLOSE`) exposed as a
+ * Node `EventEmitter` + stdio stream interface for adapters such as Claude Agent SDK (`PH-01`).
+ */
+export function spawnContainedNodeLikeProcess(input: {
+  readonly processHost: ProcessHostShape;
+  readonly runFork: <A, E>(effect: Effect.Effect<A, E>) => void;
+  readonly program: string;
+  readonly args: ReadonlyArray<string>;
+  readonly cwd?: string | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly onStderrText?: ((chunk: string) => void) | undefined;
+}): NodeStyleSpawnedProcess {
+  const emitter = new NodeEvents.EventEmitter();
+  const stdout = new NodeStream.PassThrough();
+  const stderr = new NodeStream.PassThrough();
+  let handle: ContainedProcessHandle | null = null;
+  let currentPid: number | undefined;
+  let killed = false;
+  let stopped = false;
+  let exitCode: number | null = null;
+  let signalCode: NodeJS.Signals | null = null;
+  const pendingWrites: Array<() => void> = [];
+  let pendingEof: ((err?: Error | null) => void) | null = null;
+
+  const flushPendingWrites = () => {
+    while (pendingWrites.length > 0) {
+      const fn = pendingWrites.shift();
+      fn?.();
+    }
+    if (pendingEof !== null) {
+      const eofCb = pendingEof;
+      pendingEof = null;
+      if (handle === null) {
+        eofCb();
+      } else {
+        input.runFork(
+          handle.writeStdin(Buffer.alloc(0), true).pipe(
+            Effect.match({
+              onFailure: (err) => eofCb(err),
+              onSuccess: () => eofCb(),
+            }),
+          ),
+        );
+      }
+    }
+  };
+
+  const stdin = new NodeStream.Writable({
+    write(
+      chunk: Buffer | string,
+      encoding: BufferEncoding,
+      callback: (error?: Error | null) => void,
+    ) {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, encoding) : chunk;
+      const runWrite = () => {
+        if (stopped || handle === null) {
+          callback(stopped ? new Error("Contained process stdin closed.") : null);
+          return;
+        }
+        input.runFork(
+          handle.writeStdin(buf, false).pipe(
+            Effect.match({
+              onFailure: (err) => callback(err),
+              onSuccess: () => callback(),
+            }),
+          ),
+        );
+      };
+      if (handle !== null) {
+        runWrite();
+      } else if (stopped) {
+        callback(new Error("Contained process exited before stdin write."));
+      } else {
+        pendingWrites.push(runWrite);
+      }
+    },
+    final(callback: (error?: Error | null) => void) {
+      if (handle !== null) {
+        input.runFork(
+          handle.writeStdin(Buffer.alloc(0), true).pipe(
+            Effect.match({
+              onFailure: (err) => callback(err),
+              onSuccess: () => callback(),
+            }),
+          ),
+        );
+      } else if (stopped) {
+        callback();
+      } else {
+        pendingEof = callback;
+      }
+    },
+  });
+
+  const kill = (signal?: NodeJS.Signals | number): boolean => {
+    if (stopped) return false;
+    killed = true;
+    signalCode = typeof signal === "string" ? signal : "SIGTERM";
+    if (handle !== null) {
+      input.runFork(handle.terminate.pipe(Effect.ignore));
+    }
+    return true;
+  };
+
+  const onAbort = () => {
+    kill("SIGTERM");
+  };
+  if (input.signal) {
+    if (input.signal.aborted) {
+      killed = true;
+      signalCode = "SIGTERM";
+    } else {
+      input.signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
+
+  Object.defineProperties(emitter, {
+    stdin: { value: stdin, enumerable: true },
+    stdout: { value: stdout, enumerable: true },
+    stderr: { value: stderr, enumerable: true },
+    pid: { get: () => currentPid, enumerable: true },
+    killed: { get: () => killed, enumerable: true },
+    exitCode: { get: () => exitCode, enumerable: true },
+    signalCode: { get: () => signalCode, enumerable: true },
+    kill: { value: kill, enumerable: true },
+  });
+
+  input.runFork(
+    Effect.gen(function* () {
+      // Defer spawn setup across a yield point so callers can attach `error`/`close` listeners before immediate validation failures emit.
+      yield* Effect.yieldNow;
+      const resolvedExec = yield* Effect.try({
+        try: () => resolveSafeWindowsCmdExecution(input.program, input.args),
+        catch: (err) =>
+          err instanceof ProcessHostError
+            ? err
+            : new ProcessHostError(
+                "escape_channel_rejected",
+                "escape_channel_rejected",
+                String(err),
+              ),
+      });
+      const h = yield* input.processHost.spawnContained({
+        program: resolvedExec.program,
+        args: resolvedExec.args,
+        ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+        ...(input.env !== undefined ? { env: input.env } : {}),
+        streamEvents: true,
+        onStdout: (chunk) => {
+          stdout.push(chunk);
+        },
+        onStderr: (chunk) => {
+          stderr.push(chunk);
+          if (input.onStderrText !== undefined) {
+            input.onStderrText(chunk.toString("utf8"));
+          }
+        },
+      });
+      handle = h;
+      currentPid = h.identity.pid;
+      flushPendingWrites();
+      if (killed) {
+        yield* h.terminate.pipe(Effect.ignore);
+      }
+      for (;;) {
+        const waited = yield* h.wait(10_000);
+        if (waited.stdout.length > 0) {
+          stdout.push(waited.stdout);
+        }
+        if (waited.stderr.length > 0) {
+          stderr.push(waited.stderr);
+          if (input.onStderrText !== undefined) {
+            input.onStderrText(waited.stderr.toString("utf8"));
+          }
+        }
+        if (waited.exited || stopped) {
+          exitCode = waited.exitCode ?? (killed ? 1 : 0);
+          break;
+        }
+      }
+      stopped = true;
+      yield* h.close.pipe(Effect.ignore);
+      stdout.push(null);
+      stderr.push(null);
+      if (input.signal) {
+        input.signal.removeEventListener("abort", onAbort);
+      }
+      emitter.emit("exit", exitCode, signalCode);
+      emitter.emit("close", exitCode, signalCode);
+    }).pipe(
+      Effect.catch((err) =>
+        Effect.sync(() => {
+          stopped = true;
+          flushPendingWrites();
+          stdout.push(null);
+          stderr.push(null);
+          if (input.signal) {
+            input.signal.removeEventListener("abort", onAbort);
+          }
+          const errorObj = err instanceof Error ? err : new Error(String(err));
+          emitter.emit("error", errorObj);
+        }),
+      ),
+    ),
+  );
+
+  return emitter as NodeStyleSpawnedProcess;
+}
+
+/**
+ * Spawn a `ProcessHost`-contained child process scoped to `Scope.Scope` presenting Effect's
+ * `ChildProcessSpawner.ChildProcessHandle` contract (e.g. for `CodexClient.layerChildProcess`, `PH-01`).
+ */
+export const spawnContainedCodexChildProcess = Effect.fn(
+  "ProcessHost.spawnContainedCodexChildProcess",
+)(function* (input: {
+  readonly processHost: ProcessHostShape;
+  readonly program: string;
+  readonly args: ReadonlyArray<string>;
+  readonly cwd?: string | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+}): Effect.fn.Return<ChildProcessSpawner.ChildProcessHandle, ProcessHostError, Scope.Scope> {
+  const stdoutQueue = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+  const stderrQueue = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+  const exitDeferred = yield* Deferred.make<
+    ChildProcessSpawner.ExitCode,
+    PlatformError.PlatformError
+  >();
+
+  const handle = yield* input.processHost.spawnContained({
+    program: input.program,
+    args: input.args,
+    ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+    ...(input.env !== undefined ? { env: input.env } : {}),
+    streamEvents: true,
+    onStdout: (chunk) => {
+      Queue.offerUnsafe(stdoutQueue, chunk);
+    },
+    onStderr: (chunk) => {
+      Queue.offerUnsafe(stderrQueue, chunk);
+    },
+  });
+
+  yield* Effect.addFinalizer(() =>
+    handle.terminate.pipe(Effect.andThen(handle.close), Effect.ignore),
+  );
+
+  yield* Effect.gen(function* () {
+    for (;;) {
+      const waited = yield* handle.wait(10_000);
+      if (waited.stdout.length > 0) {
+        Queue.offerUnsafe(stdoutQueue, waited.stdout);
+      }
+      if (waited.stderr.length > 0) {
+        Queue.offerUnsafe(stderrQueue, waited.stderr);
+      }
+      if (waited.exited) {
+        Queue.endUnsafe(stdoutQueue);
+        Queue.endUnsafe(stderrQueue);
+        yield* Deferred.succeed(exitDeferred, ChildProcessSpawner.ExitCode(waited.exitCode ?? 0));
+        return;
+      }
+    }
+  }).pipe(
+    Effect.catch((err) =>
+      Effect.gen(function* () {
+        Queue.endUnsafe(stdoutQueue);
+        Queue.endUnsafe(stderrQueue);
+        yield* Deferred.fail(
+          exitDeferred,
+          PlatformError.systemError({
+            _tag: "Unknown",
+            module: "ChildProcess",
+            method: "exitCode",
+            cause: err,
+          }),
+        );
+      }),
+    ),
+    Effect.ensuring(handle.close.pipe(Effect.ignore)),
+    Effect.forkScoped,
+  );
+
+  const toWriteError = (err: ProcessHostError) =>
+    PlatformError.badArgument({
+      module: "ProcessHost",
+      method: "writeStdin",
+      description: err.message,
+    });
+
+  const stdinSink = Sink.forEach((chunk: Uint8Array) =>
+    handle.writeStdin(Buffer.from(chunk), false).pipe(Effect.mapError(toWriteError)),
+  );
+
+  return ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(handle.identity.pid),
+    exitCode: Deferred.await(exitDeferred),
+    isRunning: Deferred.isDone(exitDeferred).pipe(Effect.map((done) => !done)),
+    kill: () =>
+      handle.terminate.pipe(
+        Effect.mapError((err) =>
+          PlatformError.systemError({
+            _tag: "Unknown",
+            module: "ChildProcess",
+            method: "kill",
+            cause: err,
+          }),
+        ),
+      ),
+    unref: Effect.succeed(Effect.void),
+    stdin: stdinSink,
+    stdout: Stream.fromQueue(stdoutQueue),
+    stderr: Stream.fromQueue(stderrQueue),
+    all: Stream.empty,
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+  });
+});
+
+/**
+ * Wrap `ProcessHost` into an Effect `ChildProcessSpawner.Service` so ACP agent runtimes run inside
+ * per-spawn Windows Job Objects (`KILL_ON_JOB_CLOSE`, `C-16` / `PH-01`).
+ */
+export function makeContainedChildProcessSpawner(input: {
+  readonly processHost: ProcessHostShape;
+  readonly platform: NodeJS.Platform;
+  readonly hostEnvironment?: NodeJS.ProcessEnv | undefined;
+}): ChildProcessSpawner.ChildProcessSpawner["Service"] {
+  const toPlatformError = (method: string, cause: unknown) =>
+    PlatformError.systemError({
+      _tag: "Unknown",
+      module: "ProcessHost",
+      method,
+      cause,
+    });
+  return ChildProcessSpawner.make((command) =>
+    Effect.gen(function* () {
+      if (command._tag !== "StandardCommand") {
+        return yield* toPlatformError(
+          "spawn",
+          new Error("ProcessHost only supports StandardCommand"),
+        );
+      }
+      const rawArgs = command.args.map(String);
+      const useShell = command.options.shell === true && rawArgs.length === 0;
+      const baseExec = useShell
+        ? {
+            program: input.platform === "win32" ? "cmd.exe" : "sh",
+            args:
+              input.platform === "win32"
+                ? ["/d", "/s", "/c", command.command]
+                : ["-c", command.command],
+          }
+        : yield* Effect.try({
+            try: () => resolveSafeWindowsCmdExecution(command.command, rawArgs, input.platform),
+            catch: (cause) => toPlatformError("spawn.resolveCmd", cause),
+          });
+      const extendEnv = command.options.extendEnv ?? true;
+      const mergedEnvSource = extendEnv
+        ? { ...input.hostEnvironment, ...command.options.env }
+        : (command.options.env ?? {});
+      const sanitizedEnv = Object.fromEntries(
+        Object.entries(mergedEnvSource).filter(
+          (entry): entry is [string, string] => typeof entry[1] === "string",
+        ),
+      );
+      return yield* spawnContainedCodexChildProcess({
+        processHost: input.processHost,
+        program: baseExec.program,
+        args: baseExec.args,
+        ...(command.options.cwd !== undefined ? { cwd: command.options.cwd } : {}),
+        ...(Object.keys(sanitizedEnv).length > 0 ? { env: sanitizedEnv } : {}),
+      }).pipe(Effect.mapError((err) => toPlatformError("spawn", err)));
+    }),
+  );
 }

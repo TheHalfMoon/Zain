@@ -30,6 +30,7 @@ import {
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
+import { guardWorkspaceNotOneDriveSynced } from "../security/DestructiveOperationGuards.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -343,6 +344,17 @@ export const make = Effect.gen(function* () {
         workspaceRoot: input.workspaceRoot,
         createIfMissing: input.createWorkspaceRootIfMissing ?? false,
       });
+      yield* guardWorkspaceNotOneDriveSynced(workspaceRoot, "ProjectService.create").pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectOperationError({
+              operation: "normalize-workspace",
+              projectId: input.projectId,
+              workspaceRoot,
+              cause,
+            }),
+        ),
+      );
       yield* commit({
         type: "project.create",
         commandId: input.commandId,
@@ -369,7 +381,21 @@ export const make = Effect.gen(function* () {
           : yield* normalizeWorkspaceRoot({
               projectId: input.projectId,
               workspaceRoot: input.workspaceRoot,
-            });
+            }).pipe(
+              Effect.tap((resolvedRoot) =>
+                guardWorkspaceNotOneDriveSynced(resolvedRoot, "ProjectService.update").pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProjectOperationError({
+                        operation: "normalize-workspace",
+                        projectId: input.projectId,
+                        workspaceRoot: resolvedRoot,
+                        cause,
+                      }),
+                  ),
+                ),
+              ),
+            );
       yield* commit({
         type: "project.meta.update",
         commandId: input.commandId,

@@ -650,7 +650,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.5–1 pw · M · HIGH · T2 · FREE |
 | Blockers | — |
 | Parallel group | R1-security |
-| Status | NOT_STARTED |
+| Status | DONE — work/REVIEW_WAVE2B2C1_Z19_C16_2026-12-03.md (2026-12-03): Z-19 R1-R6 guards enforced across DestructiveOperationGuards, OneDrive R3 allowlist, WorktreeManifest, CheckpointQuarantine, FsGate/host_cli, GitVcsDriverCore, WorkspaceFileSystem, ManagedProjectFolders, ProjectCloneTracker, CheckpointSelectionRestore; IRP-1 9e674939 PASS_WITH_ADVISORIES (0 P0, 0 P1, 1 P2, 2 P3); GATE-SEC-03 MET. |
 | Reference | 07-SECURITY-AND-CONTAINMENT.md §6 |
 
 ### Z-20 — IDE-parity spike: Monaco + LSP client vs monaco-vscode-api workbench services, measured on founder hardware; Code-OSS as a desk estimate only

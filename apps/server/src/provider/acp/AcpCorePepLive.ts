@@ -21,7 +21,15 @@ import {
 } from "../../coreBridge/CoreBridgeService.ts";
 import { FsGate, FsGateError } from "../../fsGate/FsGate.ts";
 import { OrchestrationEventStore } from "../../persistence/OrchestrationEventStore.ts";
-import { ProcessHost } from "../../process/ProcessHost.ts";
+import {
+  makeContainedChildProcessSpawner,
+  ProcessHost,
+  resolveSafeWindowsCmdExecution,
+} from "../../process/ProcessHost.ts";
+import {
+  ProviderContainmentBypassService,
+  evaluateProviderToolContainment,
+} from "../../security/ProviderContainmentFloor.ts";
 
 const ACP_FILE_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -188,21 +196,79 @@ function sliceUtf8Lines(
   );
 }
 
+function extractPermissionTargets(
+  params: EffectAcpSchema.RequestPermissionRequest,
+  mappedKind: "read" | "write" | "exec",
+): {
+  readonly targetPaths: ReadonlyArray<string>;
+  readonly commandText: string | undefined;
+} {
+  const targetPaths: Array<string> = [];
+  for (const loc of params.toolCall.locations ?? []) {
+    if (typeof loc.path === "string" && loc.path.trim().length > 0) {
+      targetPaths.push(loc.path.trim());
+    }
+  }
+  const rawInput = params.toolCall.rawInput;
+  const cmdParts: Array<string> = [];
+  if (typeof rawInput === "object" && rawInput !== null && !Array.isArray(rawInput)) {
+    const rec = rawInput as Record<string, unknown>;
+    for (const key of ["file_path", "notebook_path", "path", "filePath", "directory"]) {
+      const val = rec[key];
+      if (typeof val === "string" && val.trim().length > 0) {
+        targetPaths.push(val.trim());
+      }
+    }
+    if (Array.isArray(rec.edits)) {
+      for (const item of rec.edits) {
+        if (typeof item === "object" && item !== null) {
+          const fp = Reflect.get(item, "file_path") ?? Reflect.get(item, "path");
+          if (typeof fp === "string" && fp.trim().length > 0) {
+            targetPaths.push(fp.trim());
+          }
+        }
+      }
+    }
+    for (const key of ["command", "cmd", "script"]) {
+      const val = rec[key];
+      if (typeof val === "string" && val.trim().length > 0) {
+        cmdParts.push(val.trim());
+        break;
+      }
+    }
+  }
+  if (mappedKind === "exec" && typeof params.toolCall.title === "string") {
+    const trimmedTitle = params.toolCall.title.trim();
+    if (trimmedTitle.length > 0 && !cmdParts.includes(trimmedTitle)) {
+      cmdParts.push(trimmedTitle);
+    }
+  }
+  return {
+    targetPaths,
+    commandText: cmdParts.length > 0 ? cmdParts.join(" ") : undefined,
+  };
+}
+
 export function makeAcpCorePepLayer(
   bypass: AcpS3PepBypassFlags = {},
-): Layer.Layer<AcpCorePepService, never, CoreBridgeService | FsGate | ProcessHost> {
+): Layer.Layer<AcpCorePepService, never, CoreBridgeService | FsGate> {
   return Layer.effect(
     AcpCorePepService,
     Effect.gen(function* () {
       const coreBridge = yield* CoreBridgeService;
       const fsGate = yield* FsGate;
-      const processHost = yield* ProcessHost;
+      const maybeProcessHost = yield* Effect.serviceOption(ProcessHost);
+      const maybeHostEnv = yield* Effect.serviceOption(HostProcess.Environment);
+      const layerContainmentBypass = Option.getOrUndefined(
+        yield* Effect.serviceOption(ProviderContainmentBypassService),
+      );
       const mediationEnforced = yield* isCoreBridgeMediationEnforced(coreBridge);
-      const devUnmediatedFallback =
-        !mediationEnforced &&
-        bypass.skipCorePropose === undefined &&
-        bypass.skipFsGate === undefined &&
-        bypass.skipProcessHost === undefined;
+      const isRequestMediated = (policy: AcpRuntimePolicy): boolean =>
+        mediationEnforced ||
+        policy.coreRuntimeGrant?.mediated === true ||
+        bypass.skipCorePropose !== undefined ||
+        bypass.skipFsGate !== undefined ||
+        bypass.skipProcessHost !== undefined;
       const maybeEventStore = yield* Effect.serviceOption(OrchestrationEventStore);
       const maybePlatform = yield* Effect.serviceOption(HostProcess.Platform);
       const platform = Option.getOrElse(maybePlatform, HostProcess.Platform.defaultValue);
@@ -210,10 +276,27 @@ export function makeAcpCorePepLayer(
       const mediateReadTextFile: AcpCorePepServiceShape["mediateReadTextFile"] = Effect.fn(
         "AcpCorePepLive.mediateReadTextFile",
       )(function* (input) {
-        if (devUnmediatedFallback) {
+        const target = resolveWorktreeTarget(input.runtimePolicy.cwd, input.request.path);
+        const callContainmentBypass =
+          Option.getOrUndefined(yield* Effect.serviceOption(ProviderContainmentBypassService)) ??
+          layerContainmentBypass;
+        const mediatedReq = isRequestMediated(input.runtimePolicy);
+        const containmentVerdict = evaluateProviderToolContainment({
+          toolKind: "read",
+          targetPaths: [target.exactTarget],
+          workspaceRoot: input.runtimePolicy.cwd,
+          dataRoot: coreBridge.dataRoot,
+          mediated: true,
+          hasOutOfWorktreeGrant: !mediatedReq,
+          platform,
+          bypass: callContainmentBypass,
+        });
+        if (!containmentVerdict.allowed) {
+          return yield* EffectAcpErrors.AcpRequestError.internalError(containmentVerdict.detail);
+        }
+        if (!mediatedReq) {
           return yield* input.fallbackRead();
         }
-        const target = resolveWorktreeTarget(input.runtimePolicy.cwd, input.request.path);
         const projectId = projectIdForPolicy(input.runtimePolicy);
         const permissionMode = permissionModeForPolicy(input.runtimePolicy);
         const nonce = yield* randomUuidV4;
@@ -341,7 +424,25 @@ export function makeAcpCorePepLayer(
       const mediateWriteTextFile: AcpCorePepServiceShape["mediateWriteTextFile"] = Effect.fn(
         "AcpCorePepLive.mediateWriteTextFile",
       )(function* (input) {
-        if (devUnmediatedFallback) {
+        const target = resolveWorktreeTarget(input.runtimePolicy.cwd, input.request.path);
+        const callContainmentBypass =
+          Option.getOrUndefined(yield* Effect.serviceOption(ProviderContainmentBypassService)) ??
+          layerContainmentBypass;
+        const mediatedReq = isRequestMediated(input.runtimePolicy);
+        const containmentVerdict = evaluateProviderToolContainment({
+          toolKind: "write",
+          targetPaths: [target.exactTarget],
+          workspaceRoot: input.runtimePolicy.cwd,
+          dataRoot: coreBridge.dataRoot,
+          mediated: true,
+          hasOutOfWorktreeGrant: !mediatedReq,
+          platform,
+          bypass: callContainmentBypass,
+        });
+        if (!containmentVerdict.allowed) {
+          return yield* EffectAcpErrors.AcpRequestError.internalError(containmentVerdict.detail);
+        }
+        if (!mediatedReq) {
           if (input.fallbackWrite === undefined) {
             return yield* EffectAcpErrors.AcpRequestError.internalError(
               "ACP write fallback is unavailable.",
@@ -360,8 +461,6 @@ export function makeAcpCorePepLayer(
             `Write to '${input.request.path}' exceeds ${ACP_FILE_MAX_BYTES} bytes.`,
           );
         }
-
-        const target = resolveWorktreeTarget(input.runtimePolicy.cwd, input.request.path);
         const projectId = projectIdForPolicy(input.runtimePolicy);
         const permissionMode = permissionModeForPolicy(input.runtimePolicy);
         const nonce = yield* randomUuidV4;
@@ -506,12 +605,38 @@ export function makeAcpCorePepLayer(
       )(function* (input) {
         const projectId = projectIdForPolicy(input.runtimePolicy);
         const nonce = yield* randomUuidV4;
-        if (devUnmediatedFallback) {
+        const commandLine = [input.request.command, ...(input.request.args ?? [])].join(" ");
+        const callContainmentBypass =
+          Option.getOrUndefined(yield* Effect.serviceOption(ProviderContainmentBypassService)) ??
+          layerContainmentBypass;
+        const mediatedReq = isRequestMediated(input.runtimePolicy);
+        const targetCwd = input.request.cwd ?? input.runtimePolicy.cwd;
+        const containmentVerdict = evaluateProviderToolContainment({
+          toolKind: "exec",
+          ...(targetCwd !== null && targetCwd.trim().length > 0
+            ? { targetPaths: [targetCwd] }
+            : {}),
+          commandText: commandLine,
+          workspaceRoot: input.runtimePolicy.cwd,
+          dataRoot: coreBridge.dataRoot,
+          mediated: true,
+          hasOutOfWorktreeGrant: !mediatedReq,
+          platform,
+          bypass: callContainmentBypass,
+        });
+        if (!containmentVerdict.allowed) {
+          return yield* EffectAcpErrors.AcpRequestError.internalError(containmentVerdict.detail);
+        }
+        if (!mediatedReq) {
           return { projectId, dispatchId: `bypass-term-dev-${nonce}` };
         }
-        const commandLine = [input.request.command, ...(input.request.args ?? [])].join(" ");
         if (bypass.skipProcessHost !== true) {
-          const escapeReason = yield* processHost
+          if (Option.isNone(maybeProcessHost)) {
+            return yield* EffectAcpErrors.AcpRequestError.internalError(
+              "ProcessHost is unavailable for mediated ACP terminal/create",
+            );
+          }
+          const escapeReason = yield* maybeProcessHost.value
             .classifyEscapeRisk(input.request.command, input.request.args ?? [])
             .pipe(
               Effect.mapError((err) => toInternalAcpError("ProcessHost escape scan failed", err)),
@@ -533,7 +658,6 @@ export function makeAcpCorePepLayer(
         }
 
         const permissionMode = permissionModeForPolicy(input.runtimePolicy);
-        const targetCwd = input.request.cwd ?? input.runtimePolicy.cwd;
         const exactTarget =
           targetCwd !== null && targetCwd.trim().length > 0
             ? `${NodePath.resolve(targetCwd)} :: ${commandLine}`
@@ -575,23 +699,39 @@ export function makeAcpCorePepLayer(
 
       const spawnContainedTerminal: NonNullable<AcpCorePepServiceShape["spawnContainedTerminal"]> =
         Effect.fn("AcpCorePepLive.spawnContainedTerminal")(function* (input) {
+          if (Option.isNone(maybeProcessHost)) {
+            return yield* EffectAcpErrors.AcpRequestError.internalError(
+              "ProcessHost is unavailable for ACP spawnContainedTerminal",
+            );
+          }
           const useShell = input.shellCommands === true && (input.request.args?.length ?? 0) === 0;
-          const program = useShell
-            ? platform === "win32"
-              ? "cmd.exe"
-              : "sh"
-            : input.request.command;
-          const args = useShell
-            ? platform === "win32"
-              ? ["/d", "/s", "/c", input.request.command]
-              : ["-c", input.request.command]
-            : [...(input.request.args ?? [])];
+          const resolvedExec = useShell
+            ? {
+                program: platform === "win32" ? "cmd.exe" : "sh",
+                args:
+                  platform === "win32"
+                    ? ["/d", "/s", "/c", input.request.command]
+                    : ["-c", input.request.command],
+              }
+            : yield* Effect.try({
+                try: () =>
+                  resolveSafeWindowsCmdExecution(
+                    input.request.command,
+                    [...(input.request.args ?? [])],
+                    platform,
+                  ),
+                catch: (err) =>
+                  toInternalAcpError(
+                    `ProcessHost refused Windows command '${input.request.command}'`,
+                    err,
+                  ),
+              });
           const cleanEnv = sanitizeEnv(input.environment);
 
-          const handle = yield* processHost
+          const handle = yield* maybeProcessHost.value
             .spawnContained({
-              program,
-              args,
+              program: resolvedExec.program,
+              args: resolvedExec.args,
               cwd: input.cwd,
               ...(cleanEnv === undefined ? {} : { env: cleanEnv }),
               streamEvents: true,
@@ -646,11 +786,77 @@ export function makeAcpCorePepLayer(
           .pipe(Effect.ignore);
       };
 
+      const mediatePermissionRequest: NonNullable<
+        AcpCorePepServiceShape["mediatePermissionRequest"]
+      > = Effect.fn("AcpCorePepLive.mediatePermissionRequest")(function* (input) {
+        const callContainmentBypass =
+          Option.getOrUndefined(yield* Effect.serviceOption(ProviderContainmentBypassService)) ??
+          layerContainmentBypass;
+        const isMediated = mediationEnforced || input.mediated;
+        const rawKind = (input.toolKind ?? input.params.toolCall.kind ?? "").toLowerCase();
+        const mappedKind: "read" | "write" | "exec" =
+          rawKind === "edit" || rawKind === "delete" || rawKind === "move"
+            ? "write"
+            : rawKind === "read" || rawKind === "search" || rawKind === "fetch"
+              ? "read"
+              : "exec";
+        const extracted = extractPermissionTargets(input.params, mappedKind);
+        const primaryVerdict = evaluateProviderToolContainment({
+          toolKind: mappedKind,
+          targetPaths: extracted.targetPaths,
+          ...(extracted.commandText === undefined ? {} : { commandText: extracted.commandText }),
+          workspaceRoot: input.cwd,
+          dataRoot: coreBridge.dataRoot,
+          mediated: true,
+          hasOutOfWorktreeGrant: !isMediated,
+          platform,
+          bypass: callContainmentBypass,
+        });
+        if (!primaryVerdict.allowed) {
+          return { allowed: false as const, reason: primaryVerdict.detail };
+        }
+        if (mappedKind === "exec" && extracted.targetPaths.length > 0) {
+          const unknownPathVerdict = evaluateProviderToolContainment({
+            toolKind: "write",
+            targetPaths: extracted.targetPaths,
+            ...(extracted.commandText === undefined ? {} : { commandText: extracted.commandText }),
+            workspaceRoot: input.cwd,
+            dataRoot: coreBridge.dataRoot,
+            mediated: true,
+            hasOutOfWorktreeGrant: !isMediated,
+            platform,
+            bypass: callContainmentBypass,
+          });
+          if (!unknownPathVerdict.allowed) {
+            return { allowed: false as const, reason: unknownPathVerdict.detail };
+          }
+        }
+        return { allowed: true as const };
+      });
+
+      const skipProcessHostContainmentForTest =
+        bypass.skipProcessHost === true ||
+        layerContainmentBypass?.skipProcessHostContainment === true;
+      const spawnContainedAgentProcess =
+        Option.isSome(maybeProcessHost) && !skipProcessHostContainmentForTest
+          ? makeContainedChildProcessSpawner({
+              processHost: maybeProcessHost.value,
+              platform,
+              hostEnvironment: Option.getOrUndefined(maybeHostEnv),
+            })
+          : undefined;
+
       return {
         mediateReadTextFile,
         mediateWriteTextFile,
         mediateTerminalCreate,
-        ...(mediationEnforced && bypass.skipProcessHost !== true ? { spawnContainedTerminal } : {}),
+        mediatePermissionRequest,
+        isMediationEnforced: mediationEnforced,
+        skipProcessHostContainmentForTest,
+        ...(spawnContainedAgentProcess === undefined ? {} : { spawnContainedAgentProcess }),
+        ...(Option.isSome(maybeProcessHost) && !skipProcessHostContainmentForTest
+          ? { spawnContainedTerminal }
+          : {}),
         reportTerminalOutcome,
       } satisfies AcpCorePepServiceShape;
     }),

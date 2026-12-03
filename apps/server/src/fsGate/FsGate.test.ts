@@ -9,7 +9,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 
-import { FsGate, FsGateError } from "./FsGate.ts";
+import { FsGate, FsGateError, FsGateTestQuotaService } from "./FsGate.ts";
 import { ProcessHost } from "../process/ProcessHost.ts";
 
 const debugCorePath = "D:\\zain-build\\cargo-target\\debug\\zain-core.exe";
@@ -20,6 +20,10 @@ const provideFsGate = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
   const fullLayer = Layer.mergeAll(
     processHostLayer,
     FsGate.layer.pipe(Layer.provide(processHostLayer)),
+    Layer.succeed(FsGateTestQuotaService, {
+      availableBytes: 50_000_000_000,
+      totalBytes: 200_000_000_000,
+    }),
   );
   return effect.pipe(
     Effect.provide(fullLayer),

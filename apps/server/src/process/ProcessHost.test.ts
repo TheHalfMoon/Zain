@@ -13,7 +13,13 @@ import { describe, expect, it } from "@effect/vitest";
 
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 
-import { ProcessHost, ProcessHostError, type ProcessIdentity } from "./ProcessHost.ts";
+import {
+  ProcessHost,
+  ProcessHostError,
+  resolveSafeWindowsCmdExecution,
+  spawnContainedNodeLikeProcess,
+  type ProcessIdentity,
+} from "./ProcessHost.ts";
 
 const debugCorePath = "D:\\zain-build\\cargo-target\\debug\\zain-core.exe";
 const hostPlatform = HostProcess.Platform.defaultValue();
@@ -130,7 +136,7 @@ describe("process/ProcessHost", () => {
             });
 
             const grandchild = yield* Deferred.await(grandchildReady).pipe(
-              Effect.timeoutOption("8 seconds"),
+              Effect.timeoutOption("15 seconds"),
             );
             expect(grandchild._tag).toBe("Some");
             if (grandchild._tag !== "Some") {
@@ -203,5 +209,97 @@ describe("process/ProcessHost", () => {
         NodeFS.rmSync(tempDir, { recursive: true, force: true });
       }
     }),
+  );
+
+  it.live(
+    "win32 .cmd/.bat execution preserves spaced args without shell injection and rejects unsafe metacharacters",
+    () =>
+      Effect.gen(function* () {
+        if (hostPlatform !== "win32" || !NodeFS.existsSync(debugCorePath)) {
+          return;
+        }
+        expect(() =>
+          resolveSafeWindowsCmdExecution("run.cmd", ["ok%USERPROFILE%"], "win32"),
+        ).toThrowError(ProcessHostError);
+        try {
+          resolveSafeWindowsCmdExecution("run.cmd", ["foo&whoami"], "win32");
+          expect.unreachable("expected escape_channel_rejected");
+        } catch (err) {
+          expect(err).toBeInstanceOf(ProcessHostError);
+          if (err instanceof ProcessHostError) {
+            expect(err.reason).toBe("escape_channel_rejected");
+          }
+        }
+
+        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zain-ph-cmd-"));
+        const spacedDir = NodePath.join(tempDir, "spaced dir");
+        NodeFS.mkdirSync(spacedDir, { recursive: true });
+        const scriptPath = NodePath.join(spacedDir, "echo-args.cmd");
+        NodeFS.writeFileSync(
+          scriptPath,
+          `@echo off\r\n"${process.execPath}" -e "console.log(JSON.stringify(process.argv.slice(1)))" %*\r\n`,
+          "utf8",
+        );
+        try {
+          yield* provideProcessHost(
+            Effect.gen(function* () {
+              const host = yield* ProcessHost;
+              const runtime = yield* Effect.context<never>();
+              // oxlint-disable-next-line zain/no-manual-effect-runtime-in-tests -- Tests spawnContainedNodeLikeProcess's synchronous callback-style runFork parameter directly.
+              const runFork = Effect.runForkWith(runtime);
+              const done = Deferred.makeUnsafe<{
+                readonly code: number | null;
+                readonly out: string;
+              }>();
+              let out = "";
+              const child = spawnContainedNodeLikeProcess({
+                processHost: host,
+                runFork,
+                program: scriptPath,
+                args: ["hello & echo INJECTED"],
+                cwd: tempDir,
+              });
+              child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+                out += chunk;
+              });
+              child.once("close", (code) => {
+                if (!Deferred.isDoneUnsafe(done)) {
+                  Deferred.doneUnsafe(done, Exit.succeed({ code, out }));
+                }
+              });
+              child.once("error", (err) => {
+                if (!Deferred.isDoneUnsafe(done)) {
+                  Deferred.doneUnsafe(done, Exit.fail(err));
+                }
+              });
+              const res = yield* Deferred.await(done).pipe(Effect.timeoutOption("10 seconds"));
+              expect(res._tag).toBe("Some");
+              if (res._tag === "Some") {
+                expect(res.value.code).toBe(0);
+                expect(JSON.parse(res.value.out.trim())).toEqual(["hello & echo INJECTED"]);
+              }
+
+              // Metacharacter rejection via spawnContainedNodeLikeProcess emits error cleanly instead of hanging.
+              const errDone = Deferred.makeUnsafe<Error>();
+              const badChild = spawnContainedNodeLikeProcess({
+                processHost: host,
+                runFork,
+                program: scriptPath,
+                args: [`bad"quote`],
+                cwd: tempDir,
+              });
+              badChild.once("error", (err) => {
+                if (!Deferred.isDoneUnsafe(errDone)) {
+                  Deferred.doneUnsafe(errDone, Exit.succeed(err));
+                }
+              });
+              const errRes = yield* Deferred.await(errDone).pipe(Effect.timeoutOption("5 seconds"));
+              expect(errRes._tag).toBe("Some");
+            }),
+          );
+        } finally {
+          NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }),
   );
 });

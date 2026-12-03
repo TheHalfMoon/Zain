@@ -14,6 +14,7 @@ import type {
 import { expandHomePath } from "@thehalfmoon/provider-core/server/pathExpansion";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { isNetworkPath } from "@thehalfmoon/shared/path";
+import { Option } from "effect";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -22,6 +23,15 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
+import {
+  checkVolumeDiskReserve,
+  guardWorkspaceNotOneDriveSynced,
+  quarantineAndDeletePath,
+} from "../security/DestructiveOperationGuards.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
@@ -51,6 +61,7 @@ export class WorkspaceFileSystemOperationError extends Schema.TaggedError<Worksp
       "close",
       "make-directory",
       "write-file",
+      "delete-file",
     ]),
     cause: Schema.Defect(),
   },
@@ -130,6 +141,20 @@ export class WorkspaceFileSystem extends Context.Service<
       | WorkspacePaths.WorkspacePathOutsideRootError
       | KnownWorkspaces.UnknownWorkspaceError
     >;
+    /** Quarantined delete inside a known workspace (`Z-19`). */
+    readonly deleteFile: (input: {
+      readonly cwd: string;
+      readonly relativePath: string;
+      readonly explicitApprovalGrantId?: string | undefined;
+    }) => Effect.Effect<
+      {
+        readonly relativePath: string;
+        readonly quarantineDirectory: string | null;
+      },
+      | WorkspaceFileSystemError
+      | WorkspacePaths.WorkspacePathOutsideRootError
+      | KnownWorkspaces.UnknownWorkspaceError
+    >;
   }
 >()("zain/workspace/WorkspaceFileSystem") {}
 
@@ -141,6 +166,10 @@ export const make = Effect.gen(function* () {
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
   const isServerInternalPath = yield* makeIsServerInternalPath;
+  const layerCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  const layerEventStore = yield* Effect.serviceOption(OrchestrationEventStore);
+  const layerProjectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  const layerProjectionStore = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
 
   const metadataForPath = Effect.fnUntraced(function* (requestedPath: string) {
     const expandedPath = expandHomePath(requestedPath, yield* HostProcess.HomeDirectory);
@@ -544,8 +573,51 @@ export const make = Effect.gen(function* () {
     "WorkspaceFileSystem.writeFile",
   )(function* (input) {
     yield* knownWorkspaces.assertContains(input.cwd);
+    yield* guardWorkspaceNotOneDriveSynced(input.cwd, "WorkspaceFileSystem.writeFile").pipe(
+      Effect.mapError(
+        (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: input.cwd,
+            operationPath: input.cwd,
+            operation: "write-file",
+            cause,
+          }),
+      ),
+    );
     const target = yield* resolveWriteTarget(input);
     const realTargetPath = target.realTargetPath;
+    yield* guardWorkspaceNotOneDriveSynced(realTargetPath, "WorkspaceFileSystem.writeFile").pipe(
+      Effect.mapError(
+        (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: realTargetPath,
+            operationPath: realTargetPath,
+            operation: "write-file",
+            cause,
+          }),
+      ),
+    );
+    yield* checkVolumeDiskReserve(
+      realTargetPath,
+      Buffer.byteLength(input.contents, "utf8"),
+      "WorkspaceFileSystem.writeFile",
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: realTargetPath,
+            operationPath: realTargetPath,
+            operation: "write-file",
+            cause,
+          }),
+      ),
+    );
     const replacesFile = yield* fileSystem
       .exists(realTargetPath)
       .pipe(Effect.orElseSucceed(() => false));
@@ -592,7 +664,104 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath };
   });
 
-  return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });
+  const deleteFile: WorkspaceFileSystem["Service"]["deleteFile"] = Effect.fn(
+    "WorkspaceFileSystem.deleteFile",
+  )(function* (input) {
+    yield* knownWorkspaces.assertContains(input.cwd);
+    yield* guardWorkspaceNotOneDriveSynced(input.cwd, "WorkspaceFileSystem.deleteFile").pipe(
+      Effect.mapError(
+        (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: input.cwd,
+            operationPath: input.cwd,
+            operation: "delete-file",
+            cause,
+          }),
+      ),
+    );
+    const target = yield* resolveWriteTarget({
+      cwd: input.cwd,
+      relativePath: input.relativePath,
+      contents: "",
+    });
+    const realTargetPath = target.realTargetPath;
+    yield* guardWorkspaceNotOneDriveSynced(realTargetPath, "WorkspaceFileSystem.deleteFile").pipe(
+      Effect.mapError(
+        (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: realTargetPath,
+            operationPath: realTargetPath,
+            operation: "delete-file",
+            cause,
+          }),
+      ),
+    );
+    const [callBridge, callEvents, callProjects, callProjections] = yield* Effect.all([
+      Effect.serviceOption(CoreBridgeService),
+      Effect.serviceOption(OrchestrationEventStore),
+      Effect.serviceOption(ProjectStore.ProjectStoreV2),
+      Effect.serviceOption(ProjectionStore.ProjectionStoreV2),
+    ]);
+    const effectiveBridge = Option.isSome(callBridge) ? callBridge : layerCoreBridge;
+    const effectiveEvents = Option.isSome(callEvents) ? callEvents : layerEventStore;
+    const effectiveProjects = Option.isSome(callProjects) ? callProjects : layerProjectStore;
+    const effectiveProjections = Option.isSome(callProjections)
+      ? callProjections
+      : layerProjectionStore;
+
+    const deleted = yield* quarantineAndDeletePath({
+      targetPath: realTargetPath,
+      activeWorkspaceRoot: input.cwd,
+      ...(input.explicitApprovalGrantId !== undefined
+        ? { explicitApprovalGrantId: input.explicitApprovalGrantId }
+        : {}),
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      (eff) =>
+        Option.isSome(effectiveBridge)
+          ? Effect.provideService(eff, CoreBridgeService, effectiveBridge.value)
+          : eff,
+      (eff) =>
+        Option.isSome(effectiveEvents)
+          ? Effect.provideService(eff, OrchestrationEventStore, effectiveEvents.value)
+          : eff,
+      (eff) =>
+        Option.isSome(effectiveProjects)
+          ? Effect.provideService(eff, ProjectStore.ProjectStoreV2, effectiveProjects.value)
+          : eff,
+      (eff) =>
+        Option.isSome(effectiveProjections)
+          ? Effect.provideService(
+              eff,
+              ProjectionStore.ProjectionStoreV2,
+              effectiveProjections.value,
+            )
+          : eff,
+      Effect.mapError(
+        (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: realTargetPath,
+            operationPath: realTargetPath,
+            operation: "delete-file",
+            cause,
+          }),
+      ),
+    );
+    yield* workspaceEntries.refresh(input.cwd);
+    return {
+      relativePath: target.relativePath,
+      quarantineDirectory: deleted.quarantineDirectory,
+    };
+  });
+
+  return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile, deleteFile });
 });
 
 export const layer = Layer.effect(WorkspaceFileSystem, make);

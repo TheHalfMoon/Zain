@@ -68,7 +68,8 @@ fn handle_command(
         "propose_acp_fs_write" => {
             let result = core
                 .propose_acp_fs_write(ProposeRequest {
-                    logical_operation_id: json_get_str(command, "logical_operation_id")?.to_string(),
+                    logical_operation_id: json_get_str(command, "logical_operation_id")?
+                        .to_string(),
                     exact_target: json_get_str(command, "exact_target")?.to_string(),
                     input_digest: json_get_str(command, "input_digest")?.to_string(),
                     principal: json_get_str(command, "principal")?.to_string(),
@@ -86,7 +87,11 @@ fn handle_command(
         }
         "propose_codex_exec_approval" => {
             let approved = match command.get("approved") {
-                None => return Err(RpcError::BadJson("missing boolean field `approved`".to_string())),
+                None => {
+                    return Err(RpcError::BadJson(
+                        "missing boolean field `approved`".to_string(),
+                    ));
+                }
                 Some(value) => value.as_bool().ok_or_else(|| {
                     RpcError::BadJson("field `approved` must be a boolean".to_string())
                 })?,
@@ -218,7 +223,10 @@ pub fn run_effect_spike_rpc(root: PathBuf) -> ExitCode {
     let fencing_epoch = match mint_fencing_epoch(&root) {
         Ok(epoch) => epoch,
         Err(error) => {
-            let _ = writeln!(io::stderr(), "effect-spike fencing epoch mint failed: {error}");
+            let _ = writeln!(
+                io::stderr(),
+                "effect-spike fencing epoch mint failed: {error}"
+            );
             return ExitCode::from(2);
         }
     };
@@ -259,7 +267,8 @@ pub fn run_effect_spike_rpc(root: PathBuf) -> ExitCode {
         let object = match parsed.as_object() {
             Some(object) => object,
             None => {
-                let response = serde_json::json!({ "ok": false, "error": "command must be a JSON object" });
+                let response =
+                    serde_json::json!({ "ok": false, "error": "command must be a JSON object" });
                 if write_line(&mut stdout, &response.to_string()).is_err() {
                     return ExitCode::from(4);
                 }

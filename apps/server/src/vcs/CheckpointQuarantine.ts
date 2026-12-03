@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -11,6 +13,12 @@ import * as Schema from "effect/Schema";
 import { VcsProcessExitError } from "@thehalfmoon/contracts";
 import { decodeJsonResult, fromJsonStringPretty } from "@thehalfmoon/shared/schemaJson";
 import { splitNullSeparatedGitStdoutPaths } from "./GitVcsDriverCore.ts";
+import { getReadOnlyGitHardenedConfigArgs } from "./GitVcsDriver.ts";
+import {
+  DestructiveGuardBypassService,
+  checkVolumeDiskReserve,
+} from "../security/DestructiveOperationGuards.ts";
+import { comparablePathVariants, isEqualOrNested } from "../security/ProviderContainmentFloor.ts";
 
 type GitExecuteResult = {
   readonly exitCode: number;
@@ -90,11 +98,22 @@ export const quarantineUntrackedBeforeClean = Effect.fn("vcs.quarantineUntracked
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const operation = "GitVcsDriver.checkpoints.quarantineUntracked";
+    const bypass = Option.getOrUndefined(
+      yield* Effect.serviceOption(DestructiveGuardBypassService),
+    );
 
     const listed = yield* input.execute({
       operation,
       cwd: input.cwd,
-      args: ["ls-files", "--others", "--exclude-standard", "-z", "--", "."],
+      args: [
+        ...getReadOnlyGitHardenedConfigArgs(bypass),
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        ".",
+      ],
       allowNonZeroExit: true,
     });
     if (listed.exitCode !== 0) {
@@ -108,6 +127,50 @@ export const quarantineUntrackedBeforeClean = Effect.fn("vcs.quarantineUntracked
     if (relativePaths.length === 0) {
       return null;
     }
+
+    const pendingEntries: Array<{
+      readonly relativePath: string;
+      readonly sourcePath: string;
+      readonly bytes: number;
+    }> = [];
+    let totalUntrackedBytes = 0;
+
+    for (const relativePath of relativePaths) {
+      const sourcePath = path.resolve(input.cwd, relativePath);
+      const sourceStat = yield* Effect.tryPromise({
+        try: () => NodeFSP.lstat(sourcePath),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (sourceStat === null || sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
+        continue;
+      }
+      const bytes = Number(sourceStat.size);
+      totalUntrackedBytes += bytes;
+      pendingEntries.push({ relativePath, sourcePath, bytes });
+    }
+
+    if (pendingEntries.length === 0) {
+      return null;
+    }
+
+    if (totalUntrackedBytes > QUARANTINE_MAX_BYTES) {
+      return yield* new VcsProcessExitError({
+        operation,
+        command: "quarantine untracked",
+        cwd: input.cwd,
+        exitCode: 1,
+        detail: `Refusing git clean because untracked files (${totalUntrackedBytes} bytes) exceed quarantine cap (${QUARANTINE_MAX_BYTES} bytes).`,
+      });
+    }
+
+    yield* checkVolumeDiskReserve(input.gitCommonDir, 4096, operation).pipe(
+      mapQuarantineFsError(
+        operation,
+        "quarantine disk reserve",
+        input.cwd,
+        "Disk reserve exhausted before quarantine",
+      ),
+    );
 
     const createdAt = DateTime.formatIso(yield* DateTime.now);
     const stamp = `${createdAt.replaceAll(":", "").replaceAll(".", "")}-${NodeCrypto.randomBytes(4).toString("hex")}`;
@@ -124,19 +187,8 @@ export const quarantineUntrackedBeforeClean = Effect.fn("vcs.quarantineUntracked
       );
 
     const entries: Array<CheckpointQuarantineManifest["entries"][number]> = [];
-    let totalBytes = 0;
-
-    for (const relativePath of relativePaths) {
-      const sourcePath = path.resolve(input.cwd, relativePath);
-      const destinationPath = path.join(quarantineRoot, relativePath);
-      const sourceStat = yield* fileSystem.stat(sourcePath).pipe(Effect.option);
-      if (Option.isNone(sourceStat) || sourceStat.value.type === "Directory") {
-        continue;
-      }
-      const bytes = Number(sourceStat.value.size);
-      if (totalBytes + bytes > QUARANTINE_MAX_BYTES) {
-        break;
-      }
+    for (const item of pendingEntries) {
+      const destinationPath = path.join(quarantineRoot, item.relativePath);
       yield* fileSystem
         .makeDirectory(path.dirname(destinationPath), { recursive: true })
         .pipe(
@@ -144,25 +196,24 @@ export const quarantineUntrackedBeforeClean = Effect.fn("vcs.quarantineUntracked
             operation,
             "quarantine mkdir",
             input.cwd,
-            `Could not prepare quarantine path for ${relativePath}`,
+            `Could not prepare quarantine path for ${item.relativePath}`,
           ),
         );
       yield* fileSystem
-        .rename(sourcePath, destinationPath)
+        .rename(item.sourcePath, destinationPath)
         .pipe(
           mapQuarantineFsError(
             operation,
             "quarantine rename",
             input.cwd,
-            `Could not quarantine ${relativePath}`,
+            `Could not quarantine ${item.relativePath}`,
           ),
         );
       entries.push({
-        relativePath,
+        relativePath: item.relativePath,
         quarantinePath: destinationPath,
-        bytes,
+        bytes: item.bytes,
       });
-      totalBytes += bytes;
     }
 
     if (entries.length === 0) {
@@ -278,11 +329,19 @@ export const restoreCheckpointQuarantineEntry = Effect.fn("vcs.restoreCheckpoint
   }) {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const platform = Option.getOrElse(yield* Effect.serviceOption(HostProcess.Platform), () =>
+      HostProcess.Platform.defaultValue(),
+    );
     const operation = "GitVcsDriver.checkpoints.restoreQuarantineEntry";
     const quarantineDirectory = path.resolve(input.quarantineDirectory);
+    const qDirVariants = comparablePathVariants(quarantineDirectory, platform);
     if (input.gitCommonDir !== undefined) {
       const quarantineRoot = path.join(input.gitCommonDir, QUARANTINE_DIR_NAME);
-      if (!isPathInside(path, quarantineRoot, quarantineDirectory)) {
+      const qRootVariants = comparablePathVariants(quarantineRoot, platform);
+      const insideRoot = qDirVariants.every((dNorm) =>
+        qRootVariants.some((rNorm) => isEqualOrNested(rNorm, dNorm)),
+      );
+      if (!isPathInside(path, quarantineRoot, quarantineDirectory) || !insideRoot) {
         return yield* new VcsProcessExitError({
           operation,
           command: "quarantine restore",
@@ -307,8 +366,49 @@ export const restoreCheckpointQuarantineEntry = Effect.fn("vcs.restoreCheckpoint
         detail: `Quarantined file missing: ${input.relativePath}`,
       });
     }
-    // Refuse path escape outside the workspace.
-    if (!isPathInside(path, input.workspaceCwd, destination)) {
+    const sourceStat = yield* Effect.tryPromise({
+      try: () => NodeFSP.lstat(source),
+      catch: (cause) =>
+        new VcsProcessExitError({
+          operation,
+          command: "quarantine restore lstat",
+          cwd: input.workspaceCwd,
+          exitCode: 1,
+          detail: String(cause),
+        }),
+    });
+    if (sourceStat.isSymbolicLink()) {
+      return yield* new VcsProcessExitError({
+        operation,
+        command: "quarantine restore",
+        cwd: input.workspaceCwd,
+        exitCode: 1,
+        detail: `Refusing symlink inside quarantine: ${input.relativePath}`,
+      });
+    }
+    const srcVariants = comparablePathVariants(source, platform);
+    if (
+      !srcVariants.every((sNorm) => qDirVariants.some((dNorm) => isEqualOrNested(dNorm, sNorm)))
+    ) {
+      return yield* new VcsProcessExitError({
+        operation,
+        command: "quarantine restore",
+        cwd: input.workspaceCwd,
+        exitCode: 1,
+        detail: `Refusing quarantine source symlink escape: ${input.relativePath}`,
+      });
+    }
+    // Refuse lexical or symlink/junction path escape outside workspace or into `.git`.
+    const wsVariants = comparablePathVariants(input.workspaceCwd, platform);
+    const destVariants = comparablePathVariants(destination, platform);
+    const gitVariants = comparablePathVariants(path.join(input.workspaceCwd, ".git"), platform);
+    const insideWs = destVariants.every((dNorm) =>
+      wsVariants.some((wNorm) => isEqualOrNested(wNorm, dNorm)),
+    );
+    const touchesGit = destVariants.some((dNorm) =>
+      gitVariants.some((gNorm) => isEqualOrNested(gNorm, dNorm)),
+    );
+    if (!isPathInside(path, input.workspaceCwd, destination) || !insideWs || touchesGit) {
       return yield* new VcsProcessExitError({
         operation,
         command: "quarantine restore",

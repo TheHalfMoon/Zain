@@ -6,6 +6,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { assert, it, describe } from "@effect/vitest";
+
+const stripLeadingGitConfigArgs = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
+  let idx = 0;
+  while (idx + 1 < args.length && args[idx] === "-c") {
+    idx += 2;
+  }
+  return args.slice(idx);
+};
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -29,12 +37,14 @@ import {
   ReviewDiffPreviewInput,
   VcsRef,
   VcsListRefsResult,
+  ZAIN_PROJECT_FILE_NAME,
   type ReviewDiffFileContentsInput,
   type ReviewDiffPreviewResult,
   type WorktreeSubmodules,
 } from "@thehalfmoon/contracts";
 import { symlinksSupported } from "@thehalfmoon/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
+import { DiskSpaceProbe } from "../security/DestructiveOperationGuards.ts";
 import {
   makeGitVcsDriverCore,
   parseGitCheckoutProgressLine,
@@ -48,9 +58,15 @@ const encodeGitCommandError = Schema.encodeEffect(Schema.fromJsonString(GitComma
 const decodeVcsRef = Schema.decodeUnknownSync(VcsRef);
 const decodeVcsListRefsResult = Schema.decodeUnknownSync(VcsListRefsResult);
 
-const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
-  prefix: "zain-git-vcs-driver-test-",
-});
+const layerServerConfig = Layer.mergeAll(
+  ServerConfig.layerTest(process.cwd(), {
+    prefix: "zain-git-vcs-driver-test-",
+  }),
+  DiskSpaceProbe.layerFixedQuota({
+    availableBytes: 50_000_000_000,
+    totalBytes: 200_000_000_000,
+  }),
+);
 const layerTest = GitVcsDriver.layer.pipe(
   Layer.provideMerge(layerServerConfig),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -425,7 +441,9 @@ it.effect.each([
           assert.equal(created.failure.detail, "git worktree add failed");
           assert.equal(created.failure.exitCode, hookExitCode);
         }
-        const metadataQueries = spawnedArgs.filter((args) => args.includes("--git-common-dir"));
+        const metadataQueries = spawnedArgs
+          .filter((args) => args.includes("--git-common-dir"))
+          .map(stripLeadingGitConfigArgs);
         assert.deepStrictEqual(metadataQueries, [["rev-parse", "--git-common-dir"]]);
         assert.isFalse(spawnedArgs.some((args) => args.includes("symbolic-ref")));
         invalidationFailure = "none";
@@ -552,7 +570,9 @@ it.effect.each(["bare", "unborn"] as const)(
           assert.equal(result.failure.detail, "git worktree add failed");
         }
         assert.equal(spawnedArgs.filter((args) => args.includes("--git-common-dir")).length, 1);
-        assert.isFalse(spawnedArgs.some((args) => args[0] === "symbolic-ref"));
+        assert.isFalse(
+          spawnedArgs.some((args) => stripLeadingGitConfigArgs(args)[0] === "symbolic-ref"),
+        );
         spawnedArgs.length = 0;
         const refs = yield* driver.listRefs({ cwd });
         assert.isTrue(refs.isRepo);
@@ -2018,7 +2038,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               operation: "GitVcsDriver.test.sshRefusal",
               cwd,
               args: ["fetch", "origin"],
-              env: { LC_ALL: "C", GIT_SSH_COMMAND: fakeSsh },
+              env: { LC_ALL: "C", GIT_SSH_COMMAND: `sh "${fakeSsh.replaceAll("\\", "/")}"` },
             })
             .pipe(Effect.flip);
 
@@ -2169,7 +2189,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const upstream = yield* makeTmpDir();
         yield* initRepoWithCommit(upstream);
         const driver = yield* GitVcsDriver.GitVcsDriver;
-        const emptyTree = yield* git(upstream, ["hash-object", "-t", "tree", NodeOS.devNull]);
+        const devNullPath = (yield* HostProcess.Platform) === "win32" ? "nul" : NodeOS.devNull;
+        const emptyTree = yield* git(upstream, ["hash-object", "-t", "tree", devNullPath]);
         const root = yield* git(upstream, ["rev-parse", "HEAD"]);
         const rootSource = (yield* driver.getReviewDiffPreview({ cwd: upstream, commitSha: root }))
           .sources[0]!;
@@ -2181,7 +2202,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const sha = yield* git(upstream, ["rev-parse", "HEAD"]);
         const cwd = yield* makeTmpDir();
         yield* git(upstream, ["clone", "--depth=1", NodeURL.pathToFileURL(upstream).href, cwd], {
-          GIT_CONFIG_GLOBAL: NodeOS.devNull,
+          GIT_CONFIG_GLOBAL: devNullPath,
           GIT_CONFIG_NOSYSTEM: "1",
         });
         assert.equal(yield* git(cwd, ["rev-parse", "--is-shallow-repository"]), "true");
@@ -2470,7 +2491,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
-        yield* writeTextFile(cwd, ":(exclude)after.ts", "literal pathspec contents\n");
+        const platform = yield* HostProcess.Platform;
+        const magicPath = platform === "win32" ? "!after.ts" : ":(exclude)after.ts";
+        yield* writeTextFile(cwd, magicPath, "literal pathspec contents\n");
         yield* writeTextFile(cwd, "ordinary.ts", "ordinary contents\n");
         const indexBefore = yield* git(cwd, ["ls-files", "--stage"]);
 
@@ -2482,14 +2505,14 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const scoped = yield* driver.getReviewDiffPreview({
           cwd,
           file: {
-            path: ":(exclude)after.ts",
+            path: magicPath,
             previousPath: null,
             sourceKind: "working-tree",
           },
         });
         const scopedSource = scoped.sources.find((source) => source.kind === "working-tree")!;
         assert.deepStrictEqual(scopedSource.files, [
-          { path: ":(exclude)after.ts", previousPath: null, additions: 1, deletions: 0 },
+          { path: magicPath, previousPath: null, additions: 1, deletions: 0 },
         ]);
         assert.include(scopedSource.diff, "+literal pathspec contents");
         assert.notInclude(scopedSource.diff, "ordinary.ts");
@@ -2583,7 +2606,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             if (!ChildProcess.isStandardCommand(command)) {
               return Effect.die("expected a standard Git command");
             }
-            if (command.args[0] !== "ls-files" || command.args[1] !== "--others") {
+            const subArgs = stripLeadingGitConfigArgs(command.args.map(String));
+            if (subArgs[0] !== "ls-files" || subArgs[1] !== "--others") {
               return delegate.spawn(command);
             }
             return Effect.succeed(
@@ -3222,7 +3246,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         // Base config reads start only after status completes; hold every one until the rename lands.
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
-            if (ChildProcess.isStandardCommand(command) && command.args[0] === "config") {
+            if (
+              ChildProcess.isStandardCommand(command) &&
+              stripLeadingGitConfigArgs(command.args.map(String))[0] === "config"
+            ) {
               if (!(yield* Ref.getAndSet(renameClaimed, true))) {
                 yield* git(cwd, ["branch", "-m", "zain/temporary", "feature/named"]).pipe(
                   Effect.provideService(GitVcsDriver.GitVcsDriver, outer),
@@ -3729,8 +3756,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     it.effect("commits selected files from a nested project directory", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
+        const platform = yield* HostProcess.Platform;
         // A root basename ending in whitespace catches a root lookup that trims Git's output.
-        const cwd = path.join(yield* makeTmpDir(), "repo ");
+        const cwd = path.join(yield* makeTmpDir(), platform === "win32" ? "repo" : "repo ");
         yield* (yield* FileSystem.FileSystem).makeDirectory(cwd);
         yield* initRepoWithCommit(cwd);
         yield* writeTextFile(cwd, "nested/tracked.txt", "one\n");
@@ -4173,19 +4201,19 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
-        // A local `zain` branch is why launches start on the flat `t3-<hex>` temporary branch.
-        yield* git(cwd, ["branch", "t3"]);
-        yield* git(cwd, ["checkout", "-b", "t3-abcd1234"]);
-        yield* git(cwd, ["branch", "t3-fix-login"]);
+        // A local `zain` branch is why launches start on the flat `zain-<hex>` temporary branch.
+        yield* git(cwd, ["branch", "zain"]);
+        yield* git(cwd, ["checkout", "-b", "zain-abcd1234"]);
+        yield* git(cwd, ["branch", "zain-fix-login"]);
 
         const renamed = yield* driver.renameBranch({
           cwd,
-          oldBranch: "t3-abcd1234",
+          oldBranch: "zain-abcd1234",
           newBranch: "zain/fix-login",
         });
 
-        assert.equal(renamed.branch, "t3-fix-login-1");
-        assert.equal(yield* git(cwd, ["branch", "--show-current"]), "t3-fix-login-1");
+        assert.equal(renamed.branch, "zain-fix-login-1");
+        assert.equal(yield* git(cwd, ["branch", "--show-current"]), "zain-fix-login-1");
       }),
     );
 
@@ -4194,18 +4222,18 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
-        yield* git(cwd, ["branch", "t3"]);
-        yield* git(cwd, ["checkout", "-b", "t3-abcd1234"]);
-        yield* git(cwd, ["branch", "t3-fix-login/child"]);
+        yield* git(cwd, ["branch", "zain"]);
+        yield* git(cwd, ["checkout", "-b", "zain-abcd1234"]);
+        yield* git(cwd, ["branch", "zain-fix-login/child"]);
 
         const renamed = yield* driver.renameBranch({
           cwd,
-          oldBranch: "t3-abcd1234",
+          oldBranch: "zain-abcd1234",
           newBranch: "zain/fix-login",
         });
 
-        assert.equal(renamed.branch, "t3-fix-login-1");
-        assert.equal(yield* git(cwd, ["branch", "--show-current"]), "t3-fix-login-1");
+        assert.equal(renamed.branch, "zain-fix-login-1");
+        assert.equal(yield* git(cwd, ["branch", "--show-current"]), "zain-fix-login-1");
       }),
     );
 
@@ -4871,8 +4899,14 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           if (branch.length <= 40) assert.equal(folder, branch);
           assert.equal(yield* git(created.worktree.path, ["branch", "--show-current"]), branch);
           assert.include(
-            yield* git(cwd, ["-c", "core.quotePath=false", "worktree", "list", "--porcelain"]),
-            `worktree ${created.worktree.path}`,
+            (yield* git(cwd, [
+              "-c",
+              "core.quotePath=false",
+              "worktree",
+              "list",
+              "--porcelain",
+            ])).replaceAll("\\", "/"),
+            `worktree ${created.worktree.path.replaceAll("\\", "/")}`,
           );
           folders.add(folder);
         }
@@ -4921,8 +4955,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           branch: string,
           submodules: WorktreeSubmodules | null = null,
         ) {
-          yield* writeTextFile(cwd, "t3.json", `{ "worktreeSubmodules": "${fileMode}" }`);
-          yield* git(cwd, ["add", "t3.json"]);
+          yield* writeTextFile(
+            cwd,
+            ZAIN_PROJECT_FILE_NAME,
+            `{ "worktreeSubmodules": "${fileMode}" }`,
+          );
+          yield* git(cwd, ["add", ZAIN_PROJECT_FILE_NAME]);
           yield* git(cwd, ["commit", "--allow-empty", "-m", `submodules: ${fileMode}`]);
           const worktreePath = pathService.join(worktreesDir, branch);
           const disabled = yield* Ref.make<"settings" | "t3.json" | false>(false);

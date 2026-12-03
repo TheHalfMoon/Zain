@@ -40,15 +40,19 @@ impl From<io::Error> for FencingEpochStoreError {
 }
 
 /// Load the last persisted fencing epoch, or [`FencingEpoch::INITIAL`] when absent.
-pub fn load_fencing_epoch(data_root: impl AsRef<Path>) -> Result<FencingEpoch, FencingEpochStoreError> {
+pub fn load_fencing_epoch(
+    data_root: impl AsRef<Path>,
+) -> Result<FencingEpoch, FencingEpochStoreError> {
     let path = data_root.as_ref().join(EPOCH_FILE_NAME);
     match std::fs::read_to_string(&path) {
         Ok(content) => {
             let trimmed = content.trim();
-            let value = trimmed.parse::<u64>().map_err(|_| FencingEpochStoreError::Parse {
-                path,
-                content: trimmed.to_string(),
-            })?;
+            let value = trimmed
+                .parse::<u64>()
+                .map_err(|_| FencingEpochStoreError::Parse {
+                    path,
+                    content: trimmed.to_string(),
+                })?;
             Ok(FencingEpoch::new(value))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(FencingEpoch::INITIAL),
@@ -57,7 +61,9 @@ pub fn load_fencing_epoch(data_root: impl AsRef<Path>) -> Result<FencingEpoch, F
 }
 
 /// Mint `last + 1`, persist with fsync, and return the new epoch.
-pub fn mint_fencing_epoch(data_root: impl AsRef<Path>) -> Result<FencingEpoch, FencingEpochStoreError> {
+pub fn mint_fencing_epoch(
+    data_root: impl AsRef<Path>,
+) -> Result<FencingEpoch, FencingEpochStoreError> {
     let data_root = data_root.as_ref();
     std::fs::create_dir_all(data_root)?;
     let last = load_fencing_epoch(data_root)?;

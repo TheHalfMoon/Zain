@@ -152,6 +152,17 @@ import {
   type CompiledClaudeModelSelection,
 } from "../../claudeModelOptions.ts";
 import * as ServerConfig from "../../config.ts";
+import {
+  CoreBridgeService,
+  isCoreBridgeMediationEnforced,
+} from "../../coreBridge/CoreBridgeService.ts";
+import { ProcessHost, spawnContainedNodeLikeProcess } from "../../process/ProcessHost.ts";
+import {
+  ProviderContainmentBypassService,
+  type ProviderContainmentBypassFlags,
+  buildClaudeContainmentProfile,
+  evaluateProviderToolContainment,
+} from "../../security/ProviderContainmentFloor.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { expandHomePath } from "@thehalfmoon/provider-core/server/pathExpansion";
@@ -523,6 +534,7 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
+  readonly mediated?: boolean | undefined;
 }
 
 export interface ClaudeAgentSdkQuerySession {
@@ -968,11 +980,42 @@ export const layerQueryRunner: Layer.Layer<
     const runFork = Effect.runForkWith(yield* Effect.context<never>());
     const hostEnvironment = yield* HostProcess.Environment;
     const portDiscovery = yield* PortScanner.PortDiscovery;
+    const layerCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+    const layerProcessHost = yield* Effect.serviceOption(ProcessHost);
+    const layerContainmentBypass = Option.getOrUndefined(
+      yield* Effect.serviceOption(ProviderContainmentBypassService),
+    );
 
     return ClaudeAgentSdkQueryRunner.of({
       allocateSessionId: random.uuidV4(),
       open: Effect.fn("ClaudeAgentSdkQueryRunner.open")(
         function* (input: ClaudeAgentSdkQueryOpenInput) {
+          const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+          const callProcessHost = yield* Effect.serviceOption(ProcessHost);
+          const callContainmentBypass = Option.getOrUndefined(
+            yield* Effect.serviceOption(ProviderContainmentBypassService),
+          );
+          const activeCoreBridge = Option.isSome(callCoreBridge) ? callCoreBridge : layerCoreBridge;
+          const activeProcessHost = Option.isSome(callProcessHost)
+            ? callProcessHost
+            : layerProcessHost;
+          const containmentBypass = callContainmentBypass ?? layerContainmentBypass;
+          const coreBridgeEnforced = Option.isSome(activeCoreBridge)
+            ? yield* isCoreBridgeMediationEnforced(activeCoreBridge.value)
+            : false;
+          const requiresContainment =
+            platform === "win32" &&
+            (input.mediated === true || coreBridgeEnforced) &&
+            containmentBypass?.skipProcessHostContainment !== true;
+          if (requiresContainment && Option.isNone(activeProcessHost)) {
+            return yield* queryRunnerError(
+              new Error(
+                "ProcessHost PH-01 is required on Windows when Core mediation is enforced, but ProcessHost service is absent.",
+              ),
+              "open",
+            );
+          }
+          const containmentActive = requiresContainment && Option.isSome(activeProcessHost);
           const protocolLogger = makeClaudeAgentSdkProtocolLogger({
             nativeEventLogger,
             threadId: input.threadId,
@@ -1040,6 +1083,23 @@ export const layerQueryRunner: Layer.Layer<
                 let stderrDone = () => {};
                 stderrClosed = new Promise((resolve) => (stderrDone = resolve));
                 return spawnClaudeProcessGroup(spawnOptions, stopScope, appendStderr, stderrDone);
+              }
+              if (containmentActive && Option.isSome(activeProcessHost)) {
+                const sanitizedEnv = Object.fromEntries(
+                  Object.entries(spawnOptions.env ?? {}).filter(
+                    (entry): entry is [string, string] => typeof entry[1] === "string",
+                  ),
+                );
+                return spawnContainedNodeLikeProcess({
+                  processHost: activeProcessHost.value,
+                  runFork,
+                  program: spawnOptions.command,
+                  args: spawnOptions.args,
+                  cwd: spawnOptions.cwd,
+                  env: sanitizedEnv,
+                  signal: spawnOptions.signal,
+                  onStderrText: (chunk) => options.stderr?.(chunk),
+                }) as unknown as ClaudeSpawnedProcess;
               }
               const child = NodeChildProcess.spawn(spawnOptions.command, spawnOptions.args, {
                 cwd: spawnOptions.cwd,
@@ -1554,6 +1614,11 @@ export function makeClaudeQueryOptions(input: {
   readonly coreRuntimeGrant?:
     | ProviderAdapter.ProviderAdapterV2RuntimePolicy["coreRuntimeGrant"]
     | undefined;
+  readonly dataRoot?: string | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly containmentBypass?: ProviderContainmentBypassFlags | undefined;
+  readonly mediationEnforced?: boolean | undefined;
+  readonly preToolUseHook?: HookCallback | undefined;
   readonly canUseTool?: CanUseTool;
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
@@ -1635,6 +1700,46 @@ export function makeClaudeQueryOptions(input: {
       (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
         ? "bypassPermissions"
         : unclampedBaseMode));
+  const additionalDirectories = [
+    ...(input.cwd === null ? [] : [input.cwd]),
+    ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
+    ...claudeLaunchArgDirectories(input.settings?.launchArgs),
+  ];
+  const isMediated = input.coreRuntimeGrant?.mediated === true || input.mediationEnforced === true;
+  const containmentProfile = buildClaudeContainmentProfile({
+    workspaceRoot: input.cwd,
+    dataRoot: input.dataRoot,
+    mediated: isMediated,
+    additionalDirectories,
+    allowedSystemDirectories: input.attachmentsDir === undefined ? [] : [input.attachmentsDir],
+    platform: input.platform ?? HostProcess.Platform.defaultValue(),
+    bypass: input.containmentBypass,
+  });
+  const baseSettings =
+    requestThinkingSummaries && typeof effectiveQuerySettings !== "string"
+      ? ({ ...effectiveQuerySettings, showThinkingSummaries: true } as ClaudeSdkSettings)
+      : effectiveQuerySettings;
+  const containedSettings =
+    containmentProfile.denyRules.length > 0 && typeof baseSettings !== "string"
+      ? ({
+          ...baseSettings,
+          permissions: {
+            ...baseSettings?.permissions,
+            deny: [...(baseSettings?.permissions?.deny ?? []), ...containmentProfile.denyRules],
+          },
+        } as ClaudeSdkSettings)
+      : baseSettings;
+  const mergedHooks: ClaudeQueryOptions["hooks"] =
+    input.preToolUseHook !== undefined || deviceInstructions
+      ? {
+          ...(input.preToolUseHook !== undefined
+            ? { PreToolUse: [{ hooks: [input.preToolUseHook] }] }
+            : {}),
+          ...(deviceInstructions
+            ? { SubagentStart: [{ hooks: [subagentDeviceInstructions] }] }
+            : {}),
+        }
+      : undefined;
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -1658,17 +1763,18 @@ export function makeClaudeQueryOptions(input: {
     ...(requestThinkingSummaries
       ? {
           thinking: { type: "adaptive" as const, display: "summarized" as const },
-          settings:
-            typeof effectiveQuerySettings === "string"
-              ? effectiveQuerySettings
-              : {
-                  ...effectiveQuerySettings,
-                  showThinkingSummaries: true,
-                },
         }
-      : effectiveQuerySettings === undefined
-        ? {}
-        : { settings: effectiveQuerySettings }),
+      : {}),
+    ...(containedSettings === undefined ? {} : { settings: containedSettings }),
+    ...(containmentProfile.denyRules.length > 0
+      ? {
+          managedSettings: {
+            permissions: {
+              deny: [...containmentProfile.denyRules],
+            },
+          },
+        }
+      : {}),
     ...(input.onUserDialog === undefined ? {} : { onUserDialog: input.onUserDialog }),
     ...(input.onElicitation === undefined ? {} : { onElicitation: input.onElicitation }),
     ...(input.supportedDialogKinds === undefined
@@ -1694,19 +1800,108 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(deviceInstructions
-      ? { hooks: { SubagentStart: [{ hooks: [subagentDeviceInstructions] }] } }
-      : {}),
+    ...(mergedHooks === undefined ? {} : { hooks: mergedHooks }),
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
   };
-  const additionalDirectories = [
-    ...(input.cwd === null ? [] : [input.cwd]),
-    ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
-    ...claudeLaunchArgDirectories(input.settings?.launchArgs),
-  ];
   const withDirectories =
-    additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
+    containmentProfile.additionalDirectories.length === 0
+      ? options
+      : { ...options, additionalDirectories: [...containmentProfile.additionalDirectories] };
   return input.cwd === null ? withDirectories : { ...withDirectories, cwd: input.cwd };
+}
+
+export function extractClaudeContainmentTarget(
+  toolName: string,
+  rawInput: Record<string, unknown>,
+): {
+  readonly toolKind: "read" | "write" | "exec";
+  readonly targetPaths: ReadonlyArray<string>;
+  readonly commandText: string | undefined;
+} {
+  const toolKind: "read" | "write" | "exec" =
+    toolName === "Read" ||
+    toolName === "Glob" ||
+    toolName === "Grep" ||
+    toolName === "NotebookRead" ||
+    toolName === "LS"
+      ? "read"
+      : toolName === "Write" ||
+          toolName === "Edit" ||
+          toolName === "MultiEdit" ||
+          toolName === "NotebookEdit"
+        ? "write"
+        : "exec";
+  const targetPaths: Array<string> = [];
+  for (const key of ["file_path", "notebook_path", "path", "filePath", "directory"]) {
+    const val = rawInput[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      targetPaths.push(val.trim());
+    }
+  }
+  if (Array.isArray(rawInput.edits)) {
+    for (const item of rawInput.edits) {
+      if (typeof item === "object" && item !== null) {
+        const fp = Reflect.get(item, "file_path") ?? Reflect.get(item, "path");
+        if (typeof fp === "string" && fp.trim().length > 0) {
+          targetPaths.push(fp.trim());
+        }
+      }
+    }
+  }
+  const cmd =
+    typeof rawInput.command === "string"
+      ? rawInput.command
+      : typeof rawInput.cmd === "string"
+        ? rawInput.cmd
+        : typeof rawInput.script === "string"
+          ? rawInput.script
+          : undefined;
+  return { toolKind, targetPaths, commandText: cmd };
+}
+
+/** Build a `PreToolUse` SDK hook enforcing `C-16` / `LED-06` containment on every tool call. */
+export function makeClaudePreToolUseContainmentHook(input: {
+  readonly workspaceRoot: string | null;
+  readonly dataRoot?: string | undefined;
+  readonly mediated: boolean;
+  readonly platform: NodeJS.Platform;
+  readonly bypass?: ProviderContainmentBypassFlags | undefined;
+}): HookCallback {
+  return (hookInput) => {
+    if (hookInput.hook_event_name !== "PreToolUse") {
+      return Promise.resolve({});
+    }
+    const rawInput =
+      typeof hookInput.tool_input === "object" &&
+      hookInput.tool_input !== null &&
+      !Array.isArray(hookInput.tool_input)
+        ? (hookInput.tool_input as Record<string, unknown>)
+        : {};
+    const target = extractClaudeContainmentTarget(hookInput.tool_name, rawInput);
+    const verdict = evaluateProviderToolContainment({
+      toolKind: target.toolKind,
+      targetPaths: target.targetPaths,
+      ...(target.commandText === undefined ? {} : { commandText: target.commandText }),
+      workspaceRoot: input.workspaceRoot,
+      dataRoot: input.dataRoot,
+      mediated: true,
+      hasOutOfWorktreeGrant: !input.mediated,
+      platform: input.platform,
+      bypass: input.bypass,
+    });
+    if (!verdict.allowed) {
+      return Promise.resolve({
+        decision: "block" as const,
+        reason: verdict.detail,
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse" as const,
+          permissionDecision: "deny" as const,
+          permissionDecisionReason: verdict.detail,
+        },
+      });
+    }
+    return Promise.resolve({});
+  };
 }
 
 /**
@@ -2683,6 +2878,7 @@ const CLAUDE_BYPASS_FULLY_AVAILABLE: ClaudeBypassAvailability = {
 export function claudeRuntimeQueryPolicyForRuntimePolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   availability: ClaudeBypassAvailability = CLAUDE_BYPASS_FULLY_AVAILABLE,
+  mediationEnforced = false,
 ): ClaudeRuntimeQueryPolicy {
   const coreGrant = runtimePolicy.coreRuntimeGrant;
   const rawMode = rawPermissionModeForClaudeRuntimePolicy(runtimePolicy);
@@ -2707,6 +2903,8 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
       : undefined;
   // acceptEdits approves edits before the callback; the callback must ask for everything else.
   const installPermissionCallback =
+    coreGrant?.mediated === true ||
+    mediationEnforced ||
     coreClampedToCallback ||
     downgraded ||
     (runtimePolicy.approvalPolicy === undefined
@@ -4686,6 +4884,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   ).pipe(Effect.provideService(Path.Path, path));
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
+  const capturedCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  const layerContainmentBypass = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProviderContainmentBypassService),
+  );
   const customHome =
     adapterOptions.settings.homePath.trim().length > 0 ||
     adapterOptions.environment.CLAUDE_CONFIG_DIR !== hostEnvironment.CLAUDE_CONFIG_DIR;
@@ -4918,25 +5120,43 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const queryPolicyForTurn = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
         ) {
+          const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+          const activeCoreBridge = Option.isSome(callCoreBridge)
+            ? callCoreBridge
+            : capturedCoreBridge;
+          const turnMediationEnforced =
+            turnInput.runtimePolicy.coreRuntimeGrant?.mediated === true ||
+            (Option.isSome(activeCoreBridge)
+              ? yield* isCoreBridgeMediationEnforced(activeCoreBridge.value)
+              : false);
           if (
             permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) !== "bypassPermissions"
           ) {
-            return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy);
+            return claudeRuntimeQueryPolicyForRuntimePolicy(
+              turnInput.runtimePolicy,
+              CLAUDE_BYPASS_FULLY_AVAILABLE,
+              turnMediationEnforced,
+            );
           }
           const cwd = turnInput.runtimePolicy.cwd;
           if (bypassCache === null || bypassCache.cwd !== cwd) {
             const resolved = yield* resolveBypassAvailability(cwd).pipe(Effect.option);
             if (Option.isNone(resolved)) {
-              return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy, {
-                bypassDisabled: true,
-                autoDisabled: false,
-              });
+              return claudeRuntimeQueryPolicyForRuntimePolicy(
+                turnInput.runtimePolicy,
+                {
+                  bypassDisabled: true,
+                  autoDisabled: false,
+                },
+                turnMediationEnforced,
+              );
             }
             bypassCache = { cwd, availability: resolved.value };
           }
           return claudeRuntimeQueryPolicyForRuntimePolicy(
             turnInput.runtimePolicy,
             bypassCache.availability,
+            turnMediationEnforced,
           );
         });
         const openedNativeThreads = yield* Ref.make(new Set<string>());
@@ -9932,6 +10152,38 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             } satisfies PermissionResult;
           }
 
+          const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+          const activeCoreBridge = Option.isSome(callCoreBridge)
+            ? callCoreBridge
+            : capturedCoreBridge;
+          const containmentBypass =
+            Option.getOrUndefined(yield* Effect.serviceOption(ProviderContainmentBypassService)) ??
+            layerContainmentBypass;
+          const mediationEnforced = Option.isSome(activeCoreBridge)
+            ? yield* isCoreBridgeMediationEnforced(activeCoreBridge.value)
+            : false;
+          const isMediated =
+            context.input.runtimePolicy.coreRuntimeGrant?.mediated === true || mediationEnforced;
+          const containmentTarget = extractClaudeContainmentTarget(toolName, toolInput);
+          const containmentVerdict = evaluateProviderToolContainment({
+            toolKind: containmentTarget.toolKind,
+            targetPaths: containmentTarget.targetPaths,
+            commandText: containmentTarget.commandText,
+            workspaceRoot: context.input.runtimePolicy.cwd,
+            dataRoot: Option.isSome(activeCoreBridge) ? activeCoreBridge.value.dataRoot : undefined,
+            mediated: true,
+            hasOutOfWorktreeGrant: !isMediated,
+            platform: hostPlatform,
+            bypass: containmentBypass,
+          });
+          if (!containmentVerdict.allowed) {
+            return {
+              behavior: "deny",
+              message: containmentVerdict.detail,
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
+
           const nativeRequestId = callbackOptions.toolUseID;
           const nativeToolInput = claudeNativeToolInputFromRecord(toolInput);
           const heldForEcho = context.heldRootFrames.length > 0;
@@ -10554,6 +10806,28 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             turnInput.runtimePolicy.cwd,
             launchArgSettings,
           );
+          const callCoreBridgeOption = yield* Effect.serviceOption(CoreBridgeService);
+          const turnCoreBridge = Option.isSome(callCoreBridgeOption)
+            ? callCoreBridgeOption
+            : capturedCoreBridge;
+          const turnContainmentBypass =
+            Option.getOrUndefined(yield* Effect.serviceOption(ProviderContainmentBypassService)) ??
+            layerContainmentBypass;
+          const turnMediationEnforced =
+            turnInput.runtimePolicy.coreRuntimeGrant?.mediated === true ||
+            (Option.isSome(turnCoreBridge)
+              ? yield* isCoreBridgeMediationEnforced(turnCoreBridge.value)
+              : false);
+          const turnDataRoot = Option.isSome(turnCoreBridge)
+            ? turnCoreBridge.value.dataRoot
+            : undefined;
+          const preToolUseHook = makeClaudePreToolUseContainmentHook({
+            workspaceRoot: turnInput.runtimePolicy.cwd,
+            dataRoot: turnDataRoot,
+            mediated: turnMediationEnforced,
+            platform: hostPlatform,
+            bypass: turnContainmentBypass,
+          });
           const queryOptions = makeClaudeQueryOptions({
             modelSelection: turnInput.modelSelection,
             nativeThreadId,
@@ -10585,6 +10859,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(turnInput.runtimePolicy.coreRuntimeGrant === undefined
               ? {}
               : { coreRuntimeGrant: turnInput.runtimePolicy.coreRuntimeGrant }),
+            ...(turnDataRoot === undefined ? {} : { dataRoot: turnDataRoot }),
+            platform: hostPlatform,
+            ...(turnContainmentBypass === undefined
+              ? {}
+              : { containmentBypass: turnContainmentBypass }),
+            mediationEnforced: turnMediationEnforced,
+            preToolUseHook,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}
               : {
@@ -10604,6 +10885,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             .open({
               threadId: turnInput.threadId,
               providerSessionId: input.providerSessionId,
+              mediated: turnMediationEnforced,
               options: queryOptions,
             })
             .pipe(

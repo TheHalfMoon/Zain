@@ -58,7 +58,11 @@ const RAW_OUTBOUND_CHUNK_BYTES: usize = 36 * 1024;
 
 fn outbound_envelope_meta(
     envelope: &::zain_contracts::ProtocolEnvelope,
-) -> Option<(::zain_contracts::ProtocolVersion, ::zain_contracts::Principal, u64)> {
+) -> Option<(
+    ::zain_contracts::ProtocolVersion,
+    ::zain_contracts::Principal,
+    u64,
+)> {
     match envelope {
         ::zain_contracts::ProtocolEnvelope::Response(resp) => match resp {
             ::zain_contracts::ResponseEnvelope::Health(f) => {
@@ -132,16 +136,17 @@ fn write_outbound_envelope(
         let chunks: Vec<&[u8]> = encoded_json.chunks(RAW_OUTBOUND_CHUNK_BYTES).collect();
         let total = chunks.len();
         for (idx, slice) in chunks.into_iter().enumerate() {
-            let chunk = ::zain_contracts::ProtocolEnvelope::Chunk(::zain_contracts::ChunkEnvelope {
-                protocol_version: ::zain_contracts::ProtocolVersion::V2,
-                principal,
-                launch_id,
-                fencing_epoch: Some(fencing_epoch),
-                stream_id,
-                seq: u32::try_from(idx).unwrap_or(u32::MAX),
-                last: idx + 1 == total,
-                bytes: ::zain_contracts::encode_chunk_base64(slice),
-            });
+            let chunk =
+                ::zain_contracts::ProtocolEnvelope::Chunk(::zain_contracts::ChunkEnvelope {
+                    protocol_version: ::zain_contracts::ProtocolVersion::V2,
+                    principal,
+                    launch_id,
+                    fencing_epoch: Some(fencing_epoch),
+                    stream_id,
+                    seq: u32::try_from(idx).unwrap_or(u32::MAX),
+                    last: idx + 1 == total,
+                    bytes: ::zain_contracts::encode_chunk_base64(slice),
+                });
             write_protocol_frame(stdout, &chunk)?;
         }
         return Ok(());
@@ -617,27 +622,27 @@ fn handle_inbound(
             };
             match finished {
                 None => Ok(None),
-                Some(payload) => match ::serde_json::from_slice::<::zain_contracts::ProtocolEnvelope>(
-                    &payload,
-                ) {
-                    Ok(inner) => handle_inbound(
-                        state,
-                        ledger,
-                        chunks,
-                        data_root,
-                        fencing_epoch,
-                        inner,
-                        depth.saturating_add(1),
-                    ),
-                    Err(err) => Ok(Some(protocol_error_envelope(
-                        chunk.protocol_version,
-                        chunk.principal,
-                        chunk.launch_id,
-                        None,
-                        ::zain_contracts::ProtocolErrorCode::MalformedMessage,
-                        &format!("invalid reassembled envelope: {err}"),
-                    ))),
-                },
+                Some(payload) => {
+                    match ::serde_json::from_slice::<::zain_contracts::ProtocolEnvelope>(&payload) {
+                        Ok(inner) => handle_inbound(
+                            state,
+                            ledger,
+                            chunks,
+                            data_root,
+                            fencing_epoch,
+                            inner,
+                            depth.saturating_add(1),
+                        ),
+                        Err(err) => Ok(Some(protocol_error_envelope(
+                            chunk.protocol_version,
+                            chunk.principal,
+                            chunk.launch_id,
+                            None,
+                            ::zain_contracts::ProtocolErrorCode::MalformedMessage,
+                            &format!("invalid reassembled envelope: {err}"),
+                        ))),
+                    }
+                }
             }
         }
         ::zain_contracts::ProtocolEnvelope::Response(_)
@@ -712,14 +717,15 @@ fn main() -> ::std::process::ExitCode {
             ::zain_core::effect_spike_rpc::run_effect_spike_rpc(PathBuf::from(root))
         }
         Some("--fs-gate") => {
-            let Some(root) = args.next() else {
+            let fs_gate_args: Vec<String> = args.collect();
+            if fs_gate_args.is_empty() {
                 let _ = ::std::writeln!(
                     ::std::io::stderr(),
-                    "usage: zain-core --fs-gate <root>"
+                    "usage: zain-core --fs-gate <root> [--allow-cloud-reparse] [--quota-available-bytes <u64> --quota-total-bytes <u64>] | check-disk-reserve --root <path>"
                 );
                 return ::std::process::ExitCode::from(2);
-            };
-            ::zain_core::host_cli::run_fs_gate(PathBuf::from(root))
+            }
+            ::zain_core::host_cli::run_fs_gate_cli(&fs_gate_args)
         }
         Some("--process-host") => {
             let mut parent_pid: Option<u32> = None;
@@ -757,10 +763,7 @@ fn main() -> ::std::process::ExitCode {
         }
         Some("--data-root") => {
             let Some(root) = args.next() else {
-                let _ = ::std::writeln!(
-                    ::std::io::stderr(),
-                    "usage: zain-core --data-root <path>"
-                );
+                let _ = ::std::writeln!(::std::io::stderr(), "usage: zain-core --data-root <path>");
                 return ::std::process::ExitCode::from(2);
             };
             match run_with_data_root(PathBuf::from(root)) {

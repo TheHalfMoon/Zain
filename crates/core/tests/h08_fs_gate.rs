@@ -7,7 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use zain_core::{FsGateError, FsGateRoot};
+use zain_core::{DiskQuotaOverride, FsGateError, FsGateRoot};
+
+const HEALTHY_TEST_QUOTA: Option<DiskQuotaOverride> = Some(DiskQuotaOverride {
+    available_bytes: 50_000_000_000,
+    total_bytes: 200_000_000_000,
+});
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -46,7 +51,8 @@ fn fsg01_to_09_object_authority_operations_and_reparse_isolation() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside_dir, root_dir.join("junc")).expect("symlink");
 
-    let gate = FsGateRoot::open(&root_dir).expect("open gate");
+    let gate =
+        FsGateRoot::open_with_options(&root_dir, false, HEALTHY_TEST_QUOTA).expect("open gate");
 
     // FSG-01..04: read, create/write, rename, delete through junction/reparse point all fail closed.
     assert!(matches!(
@@ -75,15 +81,20 @@ fn fsg01_to_09_object_authority_operations_and_reparse_isolation() {
         .expect("read good.txt");
     assert_eq!(data, b"hello-h08");
     let renamed_id = gate
-        .rename_within_root("nested/created/good.txt", "nested/created/renamed.txt", false)
+        .rename_within_root(
+            "nested/created/good.txt",
+            "nested/created/renamed.txt",
+            false,
+        )
         .expect("rename within root");
     assert_eq!(renamed_id.file_id, obj1.file_id);
     gate.delete_file("nested/created/renamed.txt", Some(renamed_id))
         .expect("delete with matching preimage");
-    assert!(gate
-        .stat_object("nested/created/renamed.txt")
-        .expect("stat deleted")
-        .is_none());
+    assert!(
+        gate.stat_object("nested/created/renamed.txt")
+            .expect("stat deleted")
+            .is_none()
+    );
 
     // FSG-05 & FSG-07: hardlink refusal on confidential read & in-place write; invalid names blocked.
     std::fs::hard_link(outside_dir.join("outside.txt"), root_dir.join("hl.txt"))
@@ -96,7 +107,14 @@ fn fsg01_to_09_object_authority_operations_and_reparse_isolation() {
         gate.write_in_place_checked("hl.txt", b"hijack"),
         Err(FsGateError::HardlinkRejected { link_count: 2 })
     ));
-    for bad in ["../out.txt", "nested/foo.txt:stream", "NUL", "COM1.txt", "trailing. ", "dot."] {
+    for bad in [
+        "../out.txt",
+        "nested/foo.txt:stream",
+        "NUL",
+        "COM1.txt",
+        "trailing. ",
+        "dot.",
+    ] {
         assert!(
             matches!(
                 gate.write_atomic(bad, b"x", None),
@@ -131,7 +149,9 @@ fn fsg01_to_09_object_authority_operations_and_reparse_isolation() {
             && out.status.success()
         {
             let short_name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if short_name.contains('~') && !short_name.eq_ignore_ascii_case("long_filename_alias_target.txt") {
+            if short_name.contains('~')
+                && !short_name.eq_ignore_ascii_case("long_filename_alias_target.txt")
+            {
                 assert!(matches!(
                     gate.read_bytes(&short_name, true),
                     Err(FsGateError::InvalidName(_))
@@ -227,6 +247,10 @@ fn zain_core_fs_gate_cli_mode_executes_and_fails_closed() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_zain-core"))
         .arg("--fs-gate")
         .arg(&root_dir)
+        .arg("--quota-available-bytes")
+        .arg("50000000000")
+        .arg("--quota-total-bytes")
+        .arg("200000000000")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -239,7 +263,11 @@ fn zain_core_fs_gate_cli_mode_executes_and_fails_closed() {
         .write_all(write_req.to_string().as_bytes())
         .expect("write json");
     let output = child.wait_with_output().expect("wait output");
-    assert!(output.status.success(), "valid fs-gate op must succeed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "valid fs-gate op must succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("parse json");
     assert_eq!(parsed.get("ok").and_then(|v| v.as_bool()), Some(true));
     assert_eq!(
@@ -255,6 +283,10 @@ fn zain_core_fs_gate_cli_mode_executes_and_fails_closed() {
     let mut esc_child = Command::new(env!("CARGO_BIN_EXE_zain-core"))
         .arg("--fs-gate")
         .arg(&root_dir)
+        .arg("--quota-available-bytes")
+        .arg("50000000000")
+        .arg("--quota-total-bytes")
+        .arg("200000000000")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -267,8 +299,98 @@ fn zain_core_fs_gate_cli_mode_executes_and_fails_closed() {
         .write_all(esc_req.to_string().as_bytes())
         .expect("write esc");
     let esc_out = esc_child.wait_with_output().expect("wait esc");
-    assert!(!esc_out.status.success(), "junction escape must fail closed");
+    assert!(
+        !esc_out.status.success(),
+        "junction escape must fail closed"
+    );
+    let esc_err: serde_json::Value =
+        serde_json::from_slice(&esc_out.stderr).expect("parse esc err");
+    assert_eq!(
+        esc_err.get("code").and_then(|v| v.as_str()),
+        Some("reparse_point_rejected")
+    );
     assert!(!outside_dir.join("pwn.txt").exists());
+
+    // Z-19 R1: --fs-gate check-disk-reserve fails closed on exhausted quota and passes on healthy quota.
+    let reserve_fail = Command::new(env!("CARGO_BIN_EXE_zain-core"))
+        .args([
+            "--fs-gate",
+            "check-disk-reserve",
+            "--root",
+            &root_dir.to_string_lossy(),
+            "--write-bytes",
+            "1024",
+            "--quota-available-bytes",
+            "4000000000",
+            "--quota-total-bytes",
+            "20000000000",
+        ])
+        .output()
+        .expect("spawn check-disk-reserve low");
+    assert!(!reserve_fail.status.success());
+    let reserve_err: serde_json::Value =
+        serde_json::from_slice(&reserve_fail.stderr).expect("parse reserve err");
+    assert_eq!(
+        reserve_err.get("code").and_then(|v| v.as_str()),
+        Some("disk_reserve_exhausted")
+    );
+
+    let reserve_ok = Command::new(env!("CARGO_BIN_EXE_zain-core"))
+        .args([
+            "--fs-gate",
+            "check-disk-reserve",
+            "--root",
+            &root_dir.to_string_lossy(),
+            "--write-bytes",
+            "1024",
+            "--quota-available-bytes",
+            "50000000000",
+            "--quota-total-bytes",
+            "200000000000",
+        ])
+        .output()
+        .expect("spawn check-disk-reserve healthy");
+    assert!(reserve_ok.status.success());
+
+    // Privileged options in stdin JSON must be rejected fail-closed with invalid_request.
+    for injected_req in [
+        serde_json::json!({
+            "op": "stat",
+            "path": "sub/file.txt",
+            "allow_cloud_reparse": true,
+        }),
+        serde_json::json!({
+            "op": "check_disk_reserve",
+            "write_bytes": 1,
+            "quota_override": { "available_bytes": 999999999999u64, "total_bytes": 999999999999u64 },
+        }),
+    ] {
+        let mut inj_child = Command::new(env!("CARGO_BIN_EXE_zain-core"))
+            .arg("--fs-gate")
+            .arg(&root_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn injected stdin privilege test");
+        inj_child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(injected_req.to_string().as_bytes())
+            .expect("write injected req");
+        let inj_out = inj_child.wait_with_output().expect("wait inj out");
+        assert!(
+            !inj_out.status.success(),
+            "stdin JSON privileged flag injection must fail closed"
+        );
+        let inj_err: serde_json::Value =
+            serde_json::from_slice(&inj_out.stderr).expect("parse inj err");
+        assert_eq!(
+            inj_err.get("code").and_then(|v| v.as_str()),
+            Some("invalid_request")
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&base);
 }

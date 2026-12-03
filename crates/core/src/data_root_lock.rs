@@ -139,7 +139,9 @@ fn try_lock_exclusive(file: &File) -> Result<(), LockAttemptError> {
         }
         match GetLastError() {
             ERROR_LOCK_VIOLATION | ERROR_IO_PENDING => Err(LockAttemptError::WouldBlock),
-            code => Err(LockAttemptError::Io(io::Error::from_raw_os_error(code as i32))),
+            code => Err(LockAttemptError::Io(io::Error::from_raw_os_error(
+                code as i32,
+            ))),
         }
     }
 }
@@ -172,13 +174,7 @@ fn unlock_exclusive(file: &File) -> io::Result<()> {
     // SAFETY: same handle/overlapped contract as LockFileEx above.
     unsafe {
         let mut overlapped: Overlapped = zeroed();
-        let ok = UnlockFileEx(
-            file.as_raw_handle(),
-            0,
-            u32::MAX,
-            u32::MAX,
-            &mut overlapped,
-        );
+        let ok = UnlockFileEx(file.as_raw_handle(), 0, u32::MAX, u32::MAX, &mut overlapped);
         if ok == 0 {
             Err(io::Error::last_os_error())
         } else {

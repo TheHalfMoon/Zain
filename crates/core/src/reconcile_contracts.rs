@@ -64,7 +64,9 @@ fn canonical_contract_class(effect_class: &str) -> &'static str {
         "git.pr.merge"
     } else if matches!(effect_class, "api.idempotent" | "api.keyed") {
         "api.idempotent"
-    } else if matches!(effect_class, "ci.rerun" | "api.keyless") || effect_class.starts_with("webhook.") {
+    } else if matches!(effect_class, "ci.rerun" | "api.keyless")
+        || effect_class.starts_with("webhook.")
+    {
         "keyless_webhook_or_ci"
     } else if effect_class == "browser.navigate" {
         "browser.navigate"
@@ -74,7 +76,11 @@ fn canonical_contract_class(effect_class: &str) -> &'static str {
         "continuation.fire"
     } else if matches!(
         effect_class,
-        "browser.click" | "browser.form.submit" | "browser.upload" | "process.spawn" | "terminal.input"
+        "browser.click"
+            | "browser.form.submit"
+            | "browser.upload"
+            | "process.spawn"
+            | "terminal.input"
     ) || effect_class.starts_with("browser.input.")
         || effect_class.starts_with("browser.devtools.")
     {
@@ -123,14 +129,20 @@ pub(crate) fn evaluate_reconciliation_contract_impl(
                 ExecutionOutcome::Applied
             } else if ev.staged_object_present == Some(true)
                 && non_empty(&ev.recorded_staged_object_id).is_some()
-                && non_empty_eq(&ev.current_target_object_id, &ev.recorded_preimage_object_id)
+                && non_empty_eq(
+                    &ev.current_target_object_id,
+                    &ev.recorded_preimage_object_id,
+                )
                 && (bypass.skip_quiescence_check || ev.executor_quiescent == Some(true))
             {
                 ExecutionOutcome::NotApplied
             } else if bypass.use_content_hash_without_staged_object
                 && ev.executor_quiescent == Some(true)
                 && non_empty(&ev.recorded_preimage_object_id).is_some()
-                && non_empty_eq(&ev.current_target_object_id, &ev.recorded_preimage_object_id)
+                && non_empty_eq(
+                    &ev.current_target_object_id,
+                    &ev.recorded_preimage_object_id,
+                )
             {
                 ExecutionOutcome::NotApplied
             } else {
@@ -142,8 +154,10 @@ pub(crate) fn evaluate_reconciliation_contract_impl(
                 || non_empty_eq(&ev.current_target_object_id, &ev.recorded_staged_object_id)
             {
                 ExecutionOutcome::Applied
-            } else if non_empty_eq(&ev.current_target_object_id, &ev.recorded_preimage_object_id)
-                && ev.staged_object_present == Some(false)
+            } else if non_empty_eq(
+                &ev.current_target_object_id,
+                &ev.recorded_preimage_object_id,
+            ) && ev.staged_object_present == Some(false)
                 && (bypass.skip_quiescence_check || ev.executor_quiescent == Some(true))
             {
                 ExecutionOutcome::NotApplied
@@ -393,7 +407,10 @@ mod tests {
             ContentObservation::ContentEquivalent,
         );
         assert_eq!(eval_rec07.outcome, ExecutionOutcome::Unknown);
-        assert_eq!(eval_rec07.content_observation, ContentObservation::ContentEquivalent);
+        assert_eq!(
+            eval_rec07.content_observation,
+            ContentObservation::ContentEquivalent
+        );
         assert_eq!(
             evaluate_reconciliation_contract_impl(
                 "fs.edit",
@@ -492,7 +509,10 @@ mod tests {
             ContentObservation::NotObserved,
         );
         assert_eq!(push_eval.outcome, ExecutionOutcome::Unknown);
-        assert_eq!(push_eval.content_observation, ContentObservation::ContentEquivalent);
+        assert_eq!(
+            push_eval.content_observation,
+            ContentObservation::ContentEquivalent
+        );
 
         // REC-04: absent PR search stays UNKNOWN (eventually consistent).
         let pr_absent = ReconcileObservationEvidenceWire {
@@ -631,7 +651,10 @@ mod tests {
             ContentObservation::ContentEquivalent,
         );
         assert_eq!(stale_eval.outcome, ExecutionOutcome::Unknown);
-        assert_eq!(stale_eval.content_observation, ContentObservation::NotObserved);
+        assert_eq!(
+            stale_eval.content_observation,
+            ContentObservation::NotObserved
+        );
         assert_eq!(
             evaluate_reconciliation_contract_impl(
                 "git.pr.merge",

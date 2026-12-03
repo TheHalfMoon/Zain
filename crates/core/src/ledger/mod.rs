@@ -43,7 +43,10 @@ impl std::fmt::Display for LedgerHashError {
         match self {
             Self::EmptyField { field } => write!(f, "ledger envelope field `{field}` is empty"),
             Self::InvalidHexDigest { field } => {
-                write!(f, "ledger envelope field `{field}` is not a sha256 hex digest")
+                write!(
+                    f,
+                    "ledger envelope field `{field}` is not a sha256 hex digest"
+                )
             }
         }
     }
@@ -126,7 +129,10 @@ fn hex_lower(bytes: &[u8]) -> String {
 }
 
 /// Verify a candidate hash matches the envelope columns.
-pub fn verify_envelope_hash(envelope: &LedgerEnvelope, hash: &str) -> Result<bool, LedgerHashError> {
+pub fn verify_envelope_hash(
+    envelope: &LedgerEnvelope,
+    hash: &str,
+) -> Result<bool, LedgerHashError> {
     Ok(envelope_hash(envelope)? == hash)
 }
 

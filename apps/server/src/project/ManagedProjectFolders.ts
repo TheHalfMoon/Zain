@@ -22,6 +22,11 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import {
+  checkVolumeDiskReserve,
+  guardWorkspaceNotOneDriveSynced,
+  quarantineAndDeletePath,
+} from "../security/DestructiveOperationGuards.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProjectService from "./ProjectService.ts";
 
@@ -422,8 +427,30 @@ const make = Effect.gen(function* () {
   const createNamedProject: ManagedProjectFolders["Service"]["createNamedProject"] = Effect.fn(
     "ManagedProjectFolders.createNamedProject",
   )(function* (input) {
+    yield* guardWorkspaceNotOneDriveSynced(
+      namedProjectsRoot,
+      "ManagedProjectFolders.createNamedProject",
+    ).pipe(
+      Effect.mapError((cause) => new NamedProjectFolderError({ folder: namedProjectsRoot, cause })),
+    );
+    yield* checkVolumeDiskReserve(
+      namedProjectsRoot,
+      0,
+      "ManagedProjectFolders.createNamedProject",
+    ).pipe(
+      Effect.mapError((cause) => new NamedProjectFolderError({ folder: namedProjectsRoot, cause })),
+    );
     const workspaceRoot = yield* claimNamedFolder(input.name);
-    const removeFolder = fileSystem.remove(workspaceRoot, { recursive: true }).pipe(Effect.ignore);
+    const removeFolder = quarantineAndDeletePath({
+      targetPath: workspaceRoot,
+      activeWorkspaceRoot: workspaceRoot,
+      quarantineBaseDir: path.join(config.baseDir, ".zain-quarantine"),
+      allowInternalGitDirForRollback: true,
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.ignore,
+    );
     const prepared = yield* Effect.all([
       scaffoldRepository(workspaceRoot, input.name).pipe(
         Effect.mapError((cause) => new NamedProjectFolderError({ folder: workspaceRoot, cause })),

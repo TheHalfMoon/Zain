@@ -14,6 +14,7 @@ import * as Queue from "effect/Queue";
 import { TestClock } from "effect/testing";
 
 import * as ServerSettings from "../serverSettings.ts";
+import { DiskSpaceProbe } from "../security/DestructiveOperationGuards.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectService from "./ProjectService.ts";
@@ -76,24 +77,33 @@ const makeHarness = Effect.fn(function* (options: {
       ),
     ),
   );
-  const start = runner.runForThread({
-    threadId,
-    worktreePath: "/repo/.zain-ide/worktrees/feature",
-    observeCompletion: { onOutputLine: (line) => Queue.offer(outputLines, line) },
-    project: {
-      id: ProjectId.make("project-1"),
-      workspaceRoot: "/repo",
-      scripts: [
-        {
-          id: "setup",
-          name: "Setup",
-          command: "vp i",
-          icon: "configure",
-          runOnWorktreeCreate: true,
-        },
-      ],
-    },
-  });
+  const start = runner
+    .runForThread({
+      threadId,
+      worktreePath: "/repo/.zain-ide/worktrees/feature",
+      observeCompletion: { onOutputLine: (line) => Queue.offer(outputLines, line) },
+      project: {
+        id: ProjectId.make("project-1"),
+        workspaceRoot: "/repo",
+        scripts: [
+          {
+            id: "setup",
+            name: "Setup",
+            command: "vp i",
+            icon: "configure",
+            runOnWorktreeCreate: true,
+          },
+        ],
+      },
+    })
+    .pipe(
+      Effect.provide(
+        DiskSpaceProbe.layerFixedQuota({
+          availableBytes: 50_000_000_000,
+          totalBytes: 200_000_000_000,
+        }),
+      ),
+    );
   const emit = (terminalEvent: TerminalEvent) =>
     Effect.forEach([...listeners], (listener) => listener(terminalEvent), { discard: true });
   return { start, listeners, writes, outputLines, emit };

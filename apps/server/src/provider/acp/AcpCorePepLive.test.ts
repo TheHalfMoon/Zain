@@ -33,13 +33,14 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type * as EffectAcpClient from "effect-acp/client";
 
 import { CoreBridgeService } from "../../coreBridge/CoreBridgeService.ts";
-import { FsGate } from "../../fsGate/FsGate.ts";
+import { FsGate, FsGateTestQuotaService } from "../../fsGate/FsGate.ts";
 import {
   OrchestrationEventStore,
   layer as orchestrationEventStoreLayer,
 } from "../../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { ProcessHost } from "../../process/ProcessHost.ts";
+import { ProviderContainmentBypassService } from "../../security/ProviderContainmentFloor.ts";
 import * as DocumentText from "../DocumentText.ts";
 import { AcpCorePepLive, makeAcpCorePepLayer } from "./AcpCorePepLive.ts";
 
@@ -68,7 +69,15 @@ function makeBaseLayers(input: {
     Layer.succeed(HostProcess.HomeDirectory, input.tmpRoot),
   );
   const processHostLayer = ProcessHost.layer.pipe(Layer.provide(hostLayer));
-  const fsGateLayer = FsGate.layer.pipe(Layer.provide(Layer.mergeAll(hostLayer, processHostLayer)));
+  const fsGateLayer = FsGate.layer.pipe(
+    Layer.provide(Layer.mergeAll(hostLayer, processHostLayer)),
+    Layer.provide(
+      Layer.succeed(FsGateTestQuotaService, {
+        availableBytes: 50_000_000_000,
+        totalBytes: 200_000_000_000,
+      }),
+    ),
+  );
   const coreLayer = CoreBridgeService.layer.pipe(Layer.provide(hostLayer));
   const database = SqlitePersistence.layerMemory;
   const eventStoreLayer = orchestrationEventStoreLayer.pipe(Layer.provide(database));
@@ -570,7 +579,13 @@ it.live(
               }),
           });
           expect(NodeFS.existsSync(escapedPath)).toBe(true);
-        }).pipe(Effect.provide(mutantLayers), Effect.scoped);
+        }).pipe(
+          Effect.provide(mutantLayers),
+          Effect.provideService(ProviderContainmentBypassService, {
+            skipOutOfWorktreeProviderFloor: true,
+          }),
+          Effect.scoped,
+        );
       } finally {
         NodeFS.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
       }

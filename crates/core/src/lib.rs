@@ -19,17 +19,26 @@ pub mod project;
 pub mod reconcile_contracts;
 pub mod state;
 
-pub use fs_gate::{FileObjectId, FsGateError, FsGateRoot, FsGateWriteReceipt};
+pub use fs_gate::{
+    DiskQuotaOverride, DiskReserveStatus, FileObjectId, FsGateError, FsGateRoot,
+    FsGateWriteReceipt, MIN_DISK_RESERVE_BYTES, check_path_disk_reserve,
+    compute_disk_reserve_bytes, is_cloud_reparse_tag,
+};
 pub use process_host::{
     JobContainedChild, ProcessHostError, ProcessIdentity, ProcessWaitHandle, QuiescenceStatus,
     SpawnContainedOptions, attest_quiescence, classify_escape_risk, spawn_parent_death_watchdog,
 };
 pub use reconcile_contracts::{ReconciliationEvaluation, evaluate_reconciliation_contract};
 
+pub use effect_engine::{
+    ContentObservation, EffectError, ExecutionOutcome, ReplayClass as EffectReplayClass,
+    dispatch_effect, list_open_dispatches, propose_effect, reconcile_effects, report_effect,
+    set_project_policy,
+};
 pub use effect_spike::{
     DecisionKind, DispatchRequest, DispatchResult, EFFECT_CLASS_ACP_FS_WRITE,
     EFFECT_CLASS_CODEX_APPROVAL_EXEC, EffectSpikeCore, OpenDispatch, OutcomeClass, ProposeRequest,
-    ProposeResult, RECEIPTS_FILE, ReportRequest, ReportResult, ReplayClass, SPIKE_RECEIPT_SCHEMA,
+    ProposeResult, RECEIPTS_FILE, ReplayClass, ReportRequest, ReportResult, SPIKE_RECEIPT_SCHEMA,
     SpikeError,
 };
 pub use evidence_store::{
@@ -38,6 +47,9 @@ pub use evidence_store::{
     StoreDefect, StoreError, StoreLock, build_manifest, busy_error_code, content_digest,
     now_unix_millis, redacted_summary, safe_path_segment,
 };
+pub use fencing_epoch_store::{
+    EPOCH_FILE_NAME, FencingEpochStoreError, load_fencing_epoch, mint_fencing_epoch,
+};
 pub use identity::{
     IdentityCandidate, IdentityError, OPAQUE_ID_RANDOM_BYTES, ProjectMatchFacts,
     RESERVATION_KEY_VERSION, ReservationRecovery, allocate_generation_id, allocate_project_id,
@@ -45,30 +57,22 @@ pub use identity::{
     compare_match_strength, complete_reservation, match_strength_rank, recover_reservation,
     resolve_identity,
 };
+pub use ledger::{
+    HashHex, LEDGER_DB_FILE_NAME, LEDGER_ENVELOPE_VERSION, LEDGER_SCHEMA_VERSION,
+    LedgerChainSummary, LedgerEnvelope, LedgerExportBundle, LedgerHashError, LedgerStore,
+    LedgerStoreError, StoredDispatch, StoredGrant, StoredPolicy, envelope_hash, genesis_prev_hash,
+    payload_digest, verify_envelope_hash,
+};
+pub use policy::{
+    ExplicitDecision, MANDATORY_CRITICAL_SCOPES, PermissionMode, PolicyDecision, PolicyEvalInput,
+    PolicyRule, ProjectPolicy, RuleEffect, evaluate_policy,
+};
 pub use project::{
     DataRootInputs, DataRootObservation, DataRootSource, MAX_PATH_COMPONENT_OBSERVATIONS,
     NonGitProjectRoot, PathEntryKind, PathMetadataObservation, PathMetadataTrail,
     ProjectObservationError, ProjectRootBasis, classify_path_io_error, lexical_absolute_path,
     machine_path_from_path, observe_non_git_project_root, observe_path_metadata,
     observe_project_locator, platform_data_root,
-};
-pub use effect_engine::{
-    ContentObservation, EffectError, ExecutionOutcome, ReplayClass as EffectReplayClass,
-    dispatch_effect, list_open_dispatches, propose_effect, reconcile_effects, report_effect,
-    set_project_policy,
-};
-pub use fencing_epoch_store::{
-    EPOCH_FILE_NAME, FencingEpochStoreError, load_fencing_epoch, mint_fencing_epoch,
-};
-pub use ledger::{
-    HashHex, LEDGER_DB_FILE_NAME, LEDGER_ENVELOPE_VERSION, LEDGER_SCHEMA_VERSION,
-    LedgerChainSummary, LedgerEnvelope, LedgerExportBundle, LedgerHashError, LedgerStore,
-    LedgerStoreError, StoredDispatch, StoredGrant, StoredPolicy, envelope_hash,
-    genesis_prev_hash, payload_digest, verify_envelope_hash,
-};
-pub use policy::{
-    ExplicitDecision, MANDATORY_CRITICAL_SCOPES, PermissionMode, PolicyDecision, PolicyEvalInput,
-    PolicyRule, ProjectPolicy, RuleEffect, evaluate_policy,
 };
 pub use state::{
     CoreProfile, HandshakeState, MAX_HEALTH_WATCHES, MAX_IN_FLIGHT_REQUESTS, MAX_TERMINAL_RESULTS,

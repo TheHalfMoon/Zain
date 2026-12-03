@@ -166,27 +166,13 @@ pub struct OpenDispatch {
 pub enum SpikeError {
     Io(String),
     EmptyField(&'static str),
-    OperationInputConflict {
-        logical_operation_id: String,
-    },
-    UnknownGrant {
-        grant_id: String,
-    },
-    GrantNotAllow {
-        grant_id: String,
-    },
-    AlreadyDispatched {
-        grant_id: String,
-    },
-    UnknownDispatch {
-        dispatch_id: String,
-    },
-    AlreadyReported {
-        dispatch_id: String,
-    },
-    CorruptReceipt {
-        detail: String,
-    },
+    OperationInputConflict { logical_operation_id: String },
+    UnknownGrant { grant_id: String },
+    GrantNotAllow { grant_id: String },
+    AlreadyDispatched { grant_id: String },
+    UnknownDispatch { dispatch_id: String },
+    AlreadyReported { dispatch_id: String },
+    CorruptReceipt { detail: String },
 }
 
 impl fmt::Display for SpikeError {
@@ -349,10 +335,7 @@ impl EffectSpikeCore {
         require_nonempty("input_digest", &request.input_digest)?;
         require_nonempty("principal", &request.principal)?;
 
-        if let Some(existing) = self
-            .grants_by_operation
-            .get(&request.logical_operation_id)
-        {
+        if let Some(existing) = self.grants_by_operation.get(&request.logical_operation_id) {
             if existing.effect_class != effect_class
                 || existing.decision != decision
                 || existing.input_digest != request.input_digest
@@ -444,11 +427,12 @@ impl EffectSpikeCore {
             input_digest,
             replay_class,
         ) = {
-            let grant = self.grants_by_operation.get(&op_id).ok_or_else(|| {
-                SpikeError::UnknownGrant {
-                    grant_id: request.grant_id.clone(),
-                }
-            })?;
+            let grant =
+                self.grants_by_operation
+                    .get(&op_id)
+                    .ok_or_else(|| SpikeError::UnknownGrant {
+                        grant_id: request.grant_id.clone(),
+                    })?;
             if grant.decision != DecisionKind::Allow {
                 return Err(SpikeError::GrantNotAllow {
                     grant_id: request.grant_id,
@@ -520,11 +504,12 @@ impl EffectSpikeCore {
     pub fn report(&mut self, request: ReportRequest) -> Result<ReportResult, SpikeError> {
         require_nonempty("dispatch_id", &request.dispatch_id)?;
         let (dispatch_id, logical_operation_id, effect_class) = {
-            let dispatch = self.dispatches_by_id.get(&request.dispatch_id).ok_or_else(
-                || SpikeError::UnknownDispatch {
+            let dispatch = self
+                .dispatches_by_id
+                .get(&request.dispatch_id)
+                .ok_or_else(|| SpikeError::UnknownDispatch {
                     dispatch_id: request.dispatch_id.clone(),
-                },
-            )?;
+                })?;
             if dispatch.reported {
                 return Err(SpikeError::AlreadyReported {
                     dispatch_id: request.dispatch_id,
@@ -592,10 +577,7 @@ impl EffectSpikeCore {
     /// Models the post-crash recovery conclusion after a gap between dispatch
     /// and report (Inc3 process-loss harness). RECONCILABLE / NEVER open
     /// dispatches become UNKNOWN; they are never auto-continued.
-    pub fn mark_open_unknown(
-        &mut self,
-        dispatch_id: &str,
-    ) -> Result<ReportResult, SpikeError> {
+    pub fn mark_open_unknown(&mut self, dispatch_id: &str) -> Result<ReportResult, SpikeError> {
         let open = self
             .open_dispatches()
             .into_iter()
@@ -718,7 +700,8 @@ impl EffectSpikeCore {
                 };
                 self.grants_by_id
                     .insert(grant_id, logical_operation_id.clone());
-                self.grants_by_operation.insert(logical_operation_id, record);
+                self.grants_by_operation
+                    .insert(logical_operation_id, record);
             }
             "effect.dispatch" => {
                 let dispatch_id = required_field(line, "dispatch_id")?;
@@ -771,9 +754,11 @@ impl EffectSpikeCore {
             }
             "effect.report" => {
                 let dispatch_id = required_field(line, "dispatch_id")?;
-                let outcome = OutcomeClass::parse(&required_field(line, "outcome")?)
-                    .ok_or_else(|| SpikeError::CorruptReceipt {
-                        detail: "unknown outcome".into(),
+                let outcome =
+                    OutcomeClass::parse(&required_field(line, "outcome")?).ok_or_else(|| {
+                        SpikeError::CorruptReceipt {
+                            detail: "unknown outcome".into(),
+                        }
                     })?;
                 let dispatch = self.dispatches_by_id.get_mut(&dispatch_id).ok_or_else(|| {
                     SpikeError::CorruptReceipt {

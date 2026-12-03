@@ -22,6 +22,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { CoreCallerAuthority } from "../coreBridge/CoreSeamMediation.ts";
+import {
+  checkVolumeDiskReserve,
+  guardWorkspaceNotOneDriveSynced,
+} from "../security/DestructiveOperationGuards.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -474,6 +478,17 @@ export const make = Effect.gen(function* () {
       projectId: String(project.id),
     };
     const { completionShell, commandLine } = yield* Effect.gen(function* () {
+      yield* guardWorkspaceNotOneDriveSynced(cwd, "ProjectSetupScriptRunner").pipe(
+        Effect.andThen(checkVolumeDiskReserve(cwd, 0, "ProjectSetupScriptRunner")),
+        Effect.mapError(
+          (cause) =>
+            new ProjectSetupScriptOperationError({
+              ...errorContext,
+              operation: "openTerminal",
+              cause,
+            }),
+        ),
+      );
       const shell = yield* terminalManager
         .open({
           threadId: input.threadId,

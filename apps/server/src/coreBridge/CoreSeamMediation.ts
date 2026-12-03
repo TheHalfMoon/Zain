@@ -102,6 +102,8 @@ export interface MediateServerEffectInput<A, ERun, R, EMediation = ERun> {
   readonly inputPayload: string;
   readonly scopes?: ReadonlyArray<string> | undefined;
   readonly opaqueNever?: boolean | undefined;
+  readonly authorizationGrantId?: string | undefined;
+  readonly requireExplicitGrant?: boolean | undefined;
   readonly mapMediationError: (reason: string, cause?: unknown) => EMediation;
   readonly onExecutionFailure?:
     | ((ctx: MediateServerEffectFailureContext<ERun>) => Effect.Effect<void>)
@@ -112,6 +114,10 @@ export interface MediateServerEffectInput<A, ERun, R, EMediation = ERun> {
 function resolveAuthorityProposalParams(
   authority: Option.Option<CoreCallerAuthorityShape>,
   baseScopes: ReadonlyArray<string> | undefined,
+  options?: {
+    readonly authorizationGrantId?: string | undefined;
+    readonly requireExplicitGrant?: boolean | undefined;
+  },
 ): {
   readonly principalId: string;
   readonly missionId?: string | undefined;
@@ -121,12 +127,16 @@ function resolveAuthorityProposalParams(
   readonly authorizationGrantId?: string | undefined;
 } {
   const scopes = [...(baseScopes ?? [])];
+  const explicitGrant = options?.authorizationGrantId;
+  const skipAutoAllow =
+    options?.requireExplicitGrant === true || scopes.includes("outside_mcp_write");
   if (Option.isNone(authority)) {
     return {
       principalId: "workbench-user",
       permissionMode: "auto",
       scopes,
-      ...(!scopes.includes("outside_mcp_write") ? { explicitDecision: "ALLOW" as const } : {}),
+      ...(!skipAutoAllow ? { explicitDecision: "ALLOW" as const } : {}),
+      ...(explicitGrant !== undefined ? { authorizationGrantId: explicitGrant } : {}),
     };
   }
   const auth = authority.value;
@@ -135,7 +145,8 @@ function resolveAuthorityProposalParams(
       principalId: auth.principalId,
       permissionMode: "auto",
       scopes,
-      ...(!scopes.includes("outside_mcp_write") ? { explicitDecision: "ALLOW" as const } : {}),
+      ...(!skipAutoAllow ? { explicitDecision: "ALLOW" as const } : {}),
+      ...(explicitGrant !== undefined ? { authorizationGrantId: explicitGrant } : {}),
     };
   }
   switch (auth.kind) {
@@ -143,14 +154,16 @@ function resolveAuthorityProposalParams(
       if (!scopes.includes("outside_mcp_write")) {
         scopes.push("outside_mcp_write");
       }
+      const grantId = explicitGrant ?? auth.coreGrantId;
       return {
         principalId: `mcp-client:${auth.sessionId}`,
         permissionMode: "manual",
         scopes,
-        ...(auth.coreGrantId !== undefined ? { authorizationGrantId: auth.coreGrantId } : {}),
+        ...(grantId !== undefined ? { authorizationGrantId: grantId } : {}),
       };
     }
-    case "agent-thread":
+    case "agent-thread": {
+      const grantId = explicitGrant ?? auth.coreGrantId;
       return {
         principalId: `agent:${auth.providerInstanceId}`,
         missionId: auth.threadId,
@@ -161,14 +174,17 @@ function resolveAuthorityProposalParams(
               ? "skip"
               : "auto",
         scopes,
+        ...(grantId !== undefined ? { authorizationGrantId: grantId } : {}),
       };
+    }
     case "zain-system":
       return {
         principalId: auth.principalId,
         ...(auth.missionId === undefined ? {} : { missionId: auth.missionId }),
         permissionMode: "auto",
         scopes,
-        explicitDecision: "ALLOW",
+        ...(!skipAutoAllow ? { explicitDecision: "ALLOW" as const } : {}),
+        ...(explicitGrant !== undefined ? { authorizationGrantId: explicitGrant } : {}),
       };
   }
 }
@@ -294,7 +310,10 @@ export const mediateServerEffect: <A, ERun, R, EMediation = ERun>(
       maybeProjectStore,
       maybeProjectionStore,
     );
-    const policyParams = resolveAuthorityProposalParams(authority, input.scopes);
+    const policyParams = resolveAuthorityProposalParams(authority, input.scopes, {
+      authorizationGrantId: input.authorizationGrantId,
+      requireExplicitGrant: input.requireExplicitGrant,
+    });
     const nonce = yield* randomUuidV4;
     const inputDigest = yield* sha256Hex(input.inputPayload);
     const logicalOperationId = `${input.operationPrefix}:${input.streamId}:${nonce}`;

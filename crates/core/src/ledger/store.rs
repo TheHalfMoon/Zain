@@ -385,8 +385,15 @@ impl LedgerStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut last_seq = 0_u64;
         for (kind, project_id, subject_id, principal, payload_json, ts) in events {
-            let (seq, hash) =
-                append_event_tx(&tx, kind, project_id, subject_id, principal, payload_json, ts)?;
+            let (seq, hash) = append_event_tx(
+                &tx,
+                kind,
+                project_id,
+                subject_id,
+                principal,
+                payload_json,
+                ts,
+            )?;
             apply_projection_event_tx(
                 &tx,
                 seq,
@@ -1237,7 +1244,10 @@ mod tests {
     fn open_append_and_verify_chain() {
         let root = temp_root();
         let mut store = LedgerStore::open(&root).expect("open");
-        assert_eq!(store.schema_version().expect("schema"), LEDGER_SCHEMA_VERSION);
+        assert_eq!(
+            store.schema_version().expect("schema"),
+            LEDGER_SCHEMA_VERSION
+        );
         let (seq1, _) = store
             .append_event(
                 "effect.propose",

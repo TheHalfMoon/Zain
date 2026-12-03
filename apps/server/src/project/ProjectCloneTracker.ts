@@ -17,6 +17,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -30,6 +31,13 @@ import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import {
+  DestructiveGuardBypassService,
+  type DestructiveGuardError,
+  DiskSpaceProbe,
+  checkVolumeDiskReserve,
+  guardWorkspaceNotOneDriveSynced,
+} from "../security/DestructiveOperationGuards.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 
 export class ProjectCloneTracker extends Context.Service<
@@ -215,9 +223,33 @@ export const make = Effect.gen(function* () {
     projectId: ProjectId,
     tracked: TrackedClone,
   ) {
+    yield* guardWorkspaceNotOneDriveSynced(
+      tracked.input.destinationPath,
+      "ProjectCloneTracker.clone",
+    );
+    yield* checkVolumeDiskReserve(
+      tracked.input.destinationPath,
+      0,
+      "ProjectCloneTracker.preflight",
+    );
+    const diskProbe = yield* Effect.serviceOption(DiskSpaceProbe);
+    const guardBypass = Option.getOrUndefined(
+      yield* Effect.serviceOption(DestructiveGuardBypassService),
+    );
+    const diskReserveAbort = yield* Deferred.make<never, DestructiveGuardError>();
     const pulses = yield* Queue.sliding<void>(1);
     yield* watchForStall(projectId, pulses).pipe(Effect.forkScoped);
-    return yield* repositories.cloneRepository(
+    const runMidCloneDiskCheck = checkVolumeDiskReserve(
+      tracked.input.destinationPath,
+      0,
+      "ProjectCloneTracker.running",
+    ).pipe(
+      Option.isSome(diskProbe) ? Effect.provideService(DiskSpaceProbe, diskProbe.value) : (e) => e,
+      guardBypass !== undefined
+        ? Effect.provideService(DestructiveGuardBypassService, guardBypass)
+        : (e) => e,
+    );
+    const cloneEffect = repositories.cloneRepository(
       {
         remoteUrl: tracked.input.cloneUrl,
         destinationPath: tracked.input.destinationPath,
@@ -225,10 +257,17 @@ export const make = Effect.gen(function* () {
       },
       {
         onProgress: (update) =>
-          Queue.offer(pulses, undefined).pipe(Effect.andThen(progress(projectId, update))),
+          runMidCloneDiskCheck.pipe(
+            Effect.catch((guardError) =>
+              Deferred.fail(diskReserveAbort, guardError).pipe(Effect.ignore),
+            ),
+            Effect.andThen(Queue.offer(pulses, undefined)),
+            Effect.andThen(progress(projectId, update)),
+          ),
         timeoutMs: null,
       },
     );
+    return yield* Effect.raceFirst(cloneEffect, Deferred.await(diskReserveAbort));
   }, Effect.scoped);
 
   /**
@@ -269,6 +308,22 @@ export const make = Effect.gen(function* () {
   const start: ProjectCloneTracker["Service"]["start"] = Effect.fn("ProjectCloneTracker.start")(
     function* (input, hooks) {
       const prepared = yield* repositories.prepareClone(input);
+      const mapStartGuardError = (err: DestructiveGuardError) =>
+        new SourceControlRepositoryError({
+          operation: "cloneRepository",
+          provider: input.provider ?? SourceControlProviderKind.make("unknown"),
+          detail: err.detail,
+          cause: err,
+        });
+      yield* guardWorkspaceNotOneDriveSynced(
+        prepared.destinationPath,
+        "ProjectCloneTracker.start",
+      ).pipe(Effect.mapError(mapStartGuardError));
+      yield* checkVolumeDiskReserve(
+        prepared.destinationPath,
+        0,
+        "ProjectCloneTracker.preflight",
+      ).pipe(Effect.mapError(mapStartGuardError));
       const startedAt = yield* nowIso;
       const snapshot: ProjectCloneSnapshot = {
         projectId: input.projectId,

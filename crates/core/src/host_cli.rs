@@ -18,7 +18,10 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use zain_contracts::{decode_chunk_base64, encode_chunk_base64};
 
-use crate::fs_gate::{FileObjectId, FsGateError, FsGateRoot, FsGateWriteReceipt};
+use crate::fs_gate::{
+    DiskQuotaOverride, FileObjectId, FsGateError, FsGateRoot, FsGateWriteReceipt,
+    check_path_disk_reserve,
+};
 use crate::process_host::{
     JobContainedChild, ProcessHostError, ProcessIdentity, ProcessWaitHandle, QuiescenceStatus,
     SpawnContainedOptions, attest_quiescence, classify_escape_risk, spawn_parent_death_watchdog,
@@ -102,6 +105,7 @@ fn fs_gate_error_code(err: &FsGateError) -> &'static str {
         FsGateError::InvalidPath(_) => "invalid_path",
         FsGateError::InvalidName(_) => "invalid_name",
         FsGateError::ReparsePointRejected(_) => "reparse_point_rejected",
+        FsGateError::CloudSyncedPlaceholderRejected { .. } => "cloud_reparse_rejected",
         FsGateError::CrossVolumeRejected { .. } => "cross_volume_rejected",
         FsGateError::CaseSensitiveDirectoryNotAllowed(_) => "case_sensitive_directory_not_allowed",
         FsGateError::HardlinkRejected { .. } => "hardlink_rejected",
@@ -111,6 +115,7 @@ fn fs_gate_error_code(err: &FsGateError) -> &'static str {
         FsGateError::NotADirectory(_) => "not_a_directory",
         FsGateError::EscapedRoot(_) => "escaped_root",
         FsGateError::TargetChangedBeforeReplace(_) => "target_changed_before_replace",
+        FsGateError::DiskReserveExhausted { .. } => "disk_reserve_exhausted",
         FsGateError::Io(_) => "io_error",
     }
 }
@@ -125,9 +130,12 @@ fn required_str<'a>(
 }
 
 fn execute_fs_gate_op(root: &FsGateRoot, req: &Value) -> Result<Value, (&'static str, String)> {
-    let map = req
-        .as_object()
-        .ok_or_else(|| ("invalid_request", "request must be a JSON object".to_string()))?;
+    let map = req.as_object().ok_or_else(|| {
+        (
+            "invalid_request",
+            "request must be a JSON object".to_string(),
+        )
+    })?;
     let op = required_str(map, "op")?;
     match op {
         "stat" => {
@@ -207,12 +215,282 @@ fn execute_fs_gate_op(root: &FsGateRoot, req: &Value) -> Result<Value, (&'static
                 .map_err(|e| (fs_gate_error_code(&e), e.to_string()))?;
             Ok(json!({ "ok": true }))
         }
+        "check_disk_reserve" => {
+            if map.contains_key("quota_override") {
+                return Err((
+                    "invalid_request",
+                    "privileged fs-gate options must be passed via CLI flags, not stdin JSON"
+                        .to_string(),
+                ));
+            }
+            let write_bytes = match map.get("write_bytes") {
+                Some(val) => parse_u64_flexible(val).map_err(|msg| ("invalid_request", msg))?,
+                None => 0,
+            };
+            let status = root
+                .check_disk_reserve(write_bytes)
+                .map_err(|e| (fs_gate_error_code(&e), e.to_string()))?;
+            Ok(json!({
+                "ok": true,
+                "available_bytes": status.available_bytes,
+                "total_bytes": status.total_bytes,
+                "required_reserve_bytes": status.required_reserve_bytes,
+            }))
+        }
         other => Err(("unknown_op", format!("unsupported fs-gate op `{other}`"))),
     }
 }
 
 /// Run one H-08 `fs-gate` request from stdin against `root` and print JSON output.
 pub fn run_fs_gate(root_path: PathBuf) -> ExitCode {
+    run_fs_gate_with_options(root_path, false, None)
+}
+
+pub fn run_fs_gate_cli(args: &[String]) -> ExitCode {
+    let Some(first) = args.first() else {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{}",
+            json!({"ok": false, "code": "invalid_args", "error": "usage: zain-core --fs-gate <root> [--allow-cloud-reparse] [--quota-available-bytes <u64> --quota-total-bytes <u64>] | check-disk-reserve --root <path>"})
+        );
+        return ExitCode::from(2);
+    };
+
+    if first == "check-disk-reserve" {
+        let mut root_path: Option<PathBuf> = None;
+        let mut write_bytes: u64 = 0;
+        let mut quota_avail: Option<u64> = None;
+        let mut quota_total: Option<u64> = None;
+        let mut idx = 1usize;
+        while idx < args.len() {
+            match args[idx].as_str() {
+                "--root" => {
+                    idx += 1;
+                    let Some(val) = args.get(idx) else {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "{}",
+                            json!({"ok": false, "code": "invalid_args", "error": "missing path after --root"})
+                        );
+                        return ExitCode::from(2);
+                    };
+                    root_path = Some(PathBuf::from(val));
+                }
+                "--write-bytes" => {
+                    idx += 1;
+                    let Some(raw) = args.get(idx) else {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "{}",
+                            json!({"ok": false, "code": "invalid_args", "error": "missing integer after --write-bytes"})
+                        );
+                        return ExitCode::from(2);
+                    };
+                    match raw.parse::<u64>() {
+                        Ok(v) => write_bytes = v,
+                        Err(err) => {
+                            let _ = writeln!(
+                                std::io::stderr(),
+                                "{}",
+                                json!({"ok": false, "code": "invalid_args", "error": format!("invalid --write-bytes `{raw}`: {err}")})
+                            );
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+                "--quota-available-bytes" => {
+                    idx += 1;
+                    let Some(raw) = args.get(idx) else {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "{}",
+                            json!({"ok": false, "code": "invalid_args", "error": "missing integer after --quota-available-bytes"})
+                        );
+                        return ExitCode::from(2);
+                    };
+                    match raw.parse::<u64>() {
+                        Ok(v) => quota_avail = Some(v),
+                        Err(err) => {
+                            let _ = writeln!(
+                                std::io::stderr(),
+                                "{}",
+                                json!({"ok": false, "code": "invalid_args", "error": format!("invalid --quota-available-bytes `{raw}`: {err}")})
+                            );
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+                "--quota-total-bytes" => {
+                    idx += 1;
+                    let Some(raw) = args.get(idx) else {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "{}",
+                            json!({"ok": false, "code": "invalid_args", "error": "missing integer after --quota-total-bytes"})
+                        );
+                        return ExitCode::from(2);
+                    };
+                    match raw.parse::<u64>() {
+                        Ok(v) => quota_total = Some(v),
+                        Err(err) => {
+                            let _ = writeln!(
+                                std::io::stderr(),
+                                "{}",
+                                json!({"ok": false, "code": "invalid_args", "error": format!("invalid --quota-total-bytes `{raw}`: {err}")})
+                            );
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+                other => {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "{}",
+                        json!({"ok": false, "code": "invalid_args", "error": format!("unknown check-disk-reserve flag `{other}`")})
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+            idx += 1;
+        }
+        let Some(root) = root_path else {
+            let _ = writeln!(
+                std::io::stderr(),
+                "{}",
+                json!({"ok": false, "code": "invalid_args", "error": "check-disk-reserve requires --root <path>"})
+            );
+            return ExitCode::from(2);
+        };
+        let quota_override = match (quota_avail, quota_total) {
+            (Some(available_bytes), Some(total_bytes)) => Some(DiskQuotaOverride {
+                available_bytes,
+                total_bytes,
+            }),
+            (None, None) => None,
+            _ => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "{}",
+                    json!({"ok": false, "code": "invalid_args", "error": "--quota-available-bytes and --quota-total-bytes must be provided together"})
+                );
+                return ExitCode::from(2);
+            }
+        };
+        return match check_path_disk_reserve(&root, write_bytes, quota_override, false) {
+            Ok(status) => {
+                let _ = writeln!(
+                    std::io::stdout(),
+                    "{}",
+                    json!({
+                        "ok": true,
+                        "available_bytes": status.available_bytes,
+                        "total_bytes": status.total_bytes,
+                        "required_reserve_bytes": status.required_reserve_bytes,
+                    })
+                );
+                let _ = std::io::stdout().flush();
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "{}",
+                    json!({"ok": false, "code": fs_gate_error_code(&err), "error": err.to_string()})
+                );
+                let _ = std::io::stderr().flush();
+                ExitCode::from(1)
+            }
+        };
+    }
+
+    let root_path = PathBuf::from(first);
+    let mut allow_cloud_reparse = false;
+    let mut quota_avail: Option<u64> = None;
+    let mut quota_total: Option<u64> = None;
+    let mut idx = 1usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--allow-cloud-reparse" => {
+                allow_cloud_reparse = true;
+            }
+            "--quota-available-bytes" => {
+                idx += 1;
+                let Some(raw) = args.get(idx) else {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "{}",
+                        json!({"ok": false, "code": "invalid_args", "error": "missing integer after --quota-available-bytes"})
+                    );
+                    return ExitCode::from(2);
+                };
+                match raw.parse::<u64>() {
+                    Ok(v) => quota_avail = Some(v),
+                    Err(err) => {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "{}",
+                            json!({"ok": false, "code": "invalid_args", "error": format!("invalid --quota-available-bytes `{raw}`: {err}")})
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--quota-total-bytes" => {
+                idx += 1;
+                let Some(raw) = args.get(idx) else {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "{}",
+                        json!({"ok": false, "code": "invalid_args", "error": "missing integer after --quota-total-bytes"})
+                    );
+                    return ExitCode::from(2);
+                };
+                match raw.parse::<u64>() {
+                    Ok(v) => quota_total = Some(v),
+                    Err(err) => {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "{}",
+                            json!({"ok": false, "code": "invalid_args", "error": format!("invalid --quota-total-bytes `{raw}`: {err}")})
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            other => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "{}",
+                    json!({"ok": false, "code": "invalid_args", "error": format!("unknown --fs-gate flag `{other}`")})
+                );
+                return ExitCode::from(2);
+            }
+        }
+        idx += 1;
+    }
+    let quota_override = match (quota_avail, quota_total) {
+        (Some(available_bytes), Some(total_bytes)) => Some(DiskQuotaOverride {
+            available_bytes,
+            total_bytes,
+        }),
+        (None, None) => None,
+        _ => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "{}",
+                json!({"ok": false, "code": "invalid_args", "error": "--quota-available-bytes and --quota-total-bytes must be provided together"})
+            );
+            return ExitCode::from(2);
+        }
+    };
+    run_fs_gate_with_options(root_path, allow_cloud_reparse, quota_override)
+}
+
+fn run_fs_gate_with_options(
+    root_path: PathBuf,
+    allow_cloud_reparse: bool,
+    quota_override: Option<DiskQuotaOverride>,
+) -> ExitCode {
     let mut input = String::new();
     if let Err(err) = std::io::stdin().read_to_string(&mut input) {
         let _ = writeln!(
@@ -233,7 +511,19 @@ pub fn run_fs_gate(root_path: PathBuf) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let gate = match FsGateRoot::open(&root_path) {
+    if req.get("allow_cloud_reparse").is_some() || req.get("quota_override").is_some() {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{}",
+            json!({
+                "ok": false,
+                "code": "invalid_request",
+                "error": "privileged fs-gate options must be passed via CLI flags, not stdin JSON"
+            })
+        );
+        return ExitCode::from(1);
+    }
+    let gate = match FsGateRoot::open_with_options(&root_path, allow_cloud_reparse, quota_override) {
         Ok(root) => root,
         Err(err) => {
             let _ = writeln!(
@@ -405,7 +695,9 @@ fn err_resp(req_id: Option<&Value>, code: &str, message: impl Into<String>) -> V
     )
 }
 
-fn parse_spawn_options(map: &serde_json::Map<String, Value>) -> Result<SpawnContainedOptions, String> {
+fn parse_spawn_options(
+    map: &serde_json::Map<String, Value>,
+) -> Result<SpawnContainedOptions, String> {
     let program = map
         .get("program")
         .and_then(Value::as_str)
@@ -442,7 +734,10 @@ fn parse_spawn_options(map: &serde_json::Map<String, Value>) -> Result<SpawnCont
         args,
         cwd,
         env,
-        clear_env: map.get("clear_env").and_then(Value::as_bool).unwrap_or(false),
+        clear_env: map
+            .get("clear_env")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         conpty: map.get("conpty").and_then(Value::as_bool).unwrap_or(false),
         conpty_cols: map
             .get("conpty_cols")
@@ -489,10 +784,18 @@ fn handle_process_host_request(
             let args: Vec<String> = map
                 .get("args")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
                 .unwrap_or_default();
             let reason = classify_escape_risk(program, &args);
-            Some(with_id(req_id.as_ref(), json!({ "ok": true, "escape_reason": reason })))
+            Some(with_id(
+                req_id.as_ref(),
+                json!({ "ok": true, "escape_reason": reason }),
+            ))
         }
         "spawn" => {
             let opts = match parse_spawn_options(map) {
@@ -556,10 +859,18 @@ fn handle_process_host_request(
         }
         "write_stdin" => {
             let Some(hid) = map.get("handle_id").and_then(Value::as_u64) else {
-                return Some(err_resp(req_id.as_ref(), "invalid_request", "missing `handle_id`"));
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "missing `handle_id`",
+                ));
             };
             let Ok(mut guard) = children.lock() else {
-                return Some(err_resp(req_id.as_ref(), "internal_error", "children lock poisoned"));
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "internal_error",
+                    "children lock poisoned",
+                ));
             };
             let Some(entry) = guard.get_mut(&hid) else {
                 return Some(err_resp(
@@ -598,10 +909,18 @@ fn handle_process_host_request(
         }
         "drain_output" => {
             let Some(hid) = map.get("handle_id").and_then(Value::as_u64) else {
-                return Some(err_resp(req_id.as_ref(), "invalid_request", "missing `handle_id`"));
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "missing `handle_id`",
+                ));
             };
             let Ok(guard) = children.lock() else {
-                return Some(err_resp(req_id.as_ref(), "internal_error", "children lock poisoned"));
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "internal_error",
+                    "children lock poisoned",
+                ));
             };
             let Some(entry) = guard.get(&hid) else {
                 return Some(err_resp(
@@ -637,7 +956,11 @@ fn handle_process_host_request(
         }
         "wait" => {
             let Some(hid) = map.get("handle_id").and_then(Value::as_u64) else {
-                return Some(err_resp(req_id.as_ref(), "invalid_request", "missing `handle_id`"));
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "missing `handle_id`",
+                ));
             };
             let timeout_ms = map
                 .get("timeout_ms")
@@ -743,10 +1066,18 @@ fn handle_process_host_request(
         }
         "terminate" => {
             let Some(hid) = map.get("handle_id").and_then(Value::as_u64) else {
-                return Some(err_resp(req_id.as_ref(), "invalid_request", "missing `handle_id`"));
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "missing `handle_id`",
+                ));
             };
             let Ok(mut guard) = children.lock() else {
-                return Some(err_resp(req_id.as_ref(), "internal_error", "children lock poisoned"));
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "internal_error",
+                    "children lock poisoned",
+                ));
             };
             let Some(entry) = guard.get_mut(&hid) else {
                 return Some(err_resp(
@@ -772,14 +1103,81 @@ fn handle_process_host_request(
                 ),
             })
         }
+        "resize_pty" => {
+            let Some(hid) = map.get("handle_id").and_then(Value::as_u64) else {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "missing `handle_id`",
+                ));
+            };
+            let Some(cols) = map
+                .get("cols")
+                .and_then(Value::as_u64)
+                .and_then(|v| u16::try_from(v).ok())
+            else {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "missing u16 `cols`",
+                ));
+            };
+            let Some(rows) = map
+                .get("rows")
+                .and_then(Value::as_u64)
+                .and_then(|v| u16::try_from(v).ok())
+            else {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "missing u16 `rows`",
+                ));
+            };
+            let Ok(guard) = children.lock() else {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "internal_error",
+                    "children lock poisoned",
+                ));
+            };
+            let Some(entry) = guard.get(&hid) else {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "unknown_handle",
+                    format!("unknown handle_id {hid}"),
+                ));
+            };
+            let Some(child) = entry.child.as_ref() else {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "unknown_handle",
+                    format!("closed handle_id {hid}"),
+                ));
+            };
+            Some(match child.resize_pseudo_console(cols, rows) {
+                Ok(()) => with_id(req_id.as_ref(), json!({ "ok": true })),
+                Err(err) => err_resp(
+                    req_id.as_ref(),
+                    process_host_error_code(&err),
+                    err.to_string(),
+                ),
+            })
+        }
         "close" => {
             let Some(hid) = map.get("handle_id").and_then(Value::as_u64) else {
-                return Some(err_resp(req_id.as_ref(), "invalid_request", "missing `handle_id`"));
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "missing `handle_id`",
+                ));
             };
             let removed_entry = children.lock().ok().and_then(|mut g| g.remove(&hid));
             let removed = removed_entry.is_some();
             drop(removed_entry);
-            Some(with_id(req_id.as_ref(), json!({ "ok": true, "removed": removed })))
+            Some(with_id(
+                req_id.as_ref(),
+                json!({ "ok": true, "removed": removed }),
+            ))
         }
         "attest_quiescence" => {
             let escape_flagged = map
@@ -840,9 +1238,10 @@ fn handle_process_host_request(
                 }
             }
             Some(match attest_quiescence(&ids, escape_flagged) {
-                QuiescenceStatus::Terminated => {
-                    with_id(req_id.as_ref(), json!({ "ok": true, "status": "terminated" }))
-                }
+                QuiescenceStatus::Terminated => with_id(
+                    req_id.as_ref(),
+                    json!({ "ok": true, "status": "terminated" }),
+                ),
                 QuiescenceStatus::Running => {
                     with_id(req_id.as_ref(), json!({ "ok": true, "status": "running" }))
                 }

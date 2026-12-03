@@ -1,15 +1,25 @@
+// @effect-diagnostics nodeBuiltinImport:off
 import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";
+import * as NodeStringDecoder from "node:string_decoder";
 
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 
 import * as PtyAdapter from "@thehalfmoon/shared/PtyAdapter";
+
+import {
+  CoreBridgeService,
+  isCoreBridgeMediationEnforced,
+} from "../coreBridge/CoreBridgeService.ts";
+import { type ContainedProcessHandle, ProcessHost } from "../process/ProcessHost.ts";
+import { ProviderContainmentBypassService } from "../security/ProviderContainmentFloor.ts";
 
 export class NodePtyModuleLoadError extends Schema.TaggedError<NodePtyModuleLoadError>()(
   "NodePtyModuleLoadError",
@@ -215,12 +225,112 @@ class NodePtyProcess implements PtyAdapter.PtyProcess {
   }
 }
 
+class ProcessHostPtyProcess implements PtyAdapter.PtyProcess {
+  private readonly handle: ContainedProcessHandle;
+  private readonly runFork: <A, E>(effect: Effect.Effect<A, E>) => void;
+  private readonly decoder = new NodeStringDecoder.StringDecoder("utf8");
+  private readonly dataListeners = new Set<(data: string) => void>();
+  private readonly exitListeners = new Set<(event: PtyAdapter.PtyExitEvent) => void>();
+  private readonly earlyChunks: Array<string> = [];
+  private exitEvent: PtyAdapter.PtyExitEvent | undefined;
+  private killed = false;
+
+  constructor(
+    handle: ContainedProcessHandle,
+    runFork: <A, E>(effect: Effect.Effect<A, E>) => void,
+  ) {
+    this.handle = handle;
+    this.runFork = runFork;
+  }
+
+  get pid(): number {
+    return this.handle.identity.pid;
+  }
+
+  pushOutputChunk(chunk: Buffer): void {
+    const text = this.decoder.write(chunk);
+    if (text.length === 0) return;
+    if (this.dataListeners.size === 0) {
+      if (this.earlyChunks.length < 256) {
+        this.earlyChunks.push(text);
+      }
+      return;
+    }
+    for (const listener of this.dataListeners) {
+      listener(text);
+    }
+  }
+
+  markExited(exitCode: number): void {
+    if (this.exitEvent !== undefined) return;
+    const tail = this.decoder.end();
+    if (tail.length > 0) {
+      if (this.dataListeners.size === 0) {
+        if (this.earlyChunks.length < 256) {
+          this.earlyChunks.push(tail);
+        }
+      } else {
+        for (const listener of this.dataListeners) {
+          listener(tail);
+        }
+      }
+    }
+    this.exitEvent = { exitCode, signal: null };
+    for (const listener of this.exitListeners) {
+      listener(this.exitEvent);
+    }
+    this.exitListeners.clear();
+  }
+
+  write(data: string): void {
+    this.runFork(this.handle.writeStdin(data, false).pipe(Effect.ignore));
+  }
+
+  resize(cols: number, rows: number): void {
+    this.runFork(this.handle.resizePty(cols, rows).pipe(Effect.ignore));
+  }
+
+  kill(_signal?: string): void {
+    if (this.killed || this.exitEvent !== undefined) return;
+    this.killed = true;
+    this.runFork(this.handle.terminate.pipe(Effect.ignore));
+  }
+
+  onData(callback: (data: string) => void): () => void {
+    this.dataListeners.add(callback);
+    while (this.earlyChunks.length > 0) {
+      const next = this.earlyChunks.shift();
+      if (next !== undefined) callback(next);
+    }
+    return () => {
+      this.dataListeners.delete(callback);
+    };
+  }
+
+  onExit(callback: (event: PtyAdapter.PtyExitEvent) => void): () => void {
+    if (this.exitEvent !== undefined) {
+      callback(this.exitEvent);
+      return () => {};
+    }
+    this.exitListeners.add(callback);
+    return () => {
+      this.exitListeners.delete(callback);
+    };
+  }
+}
+
 const make = Effect.fn("NodePtyAdapter.make")(function* () {
   const loadNodePtyModule = yield* NodePtyModuleLoaderRef;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const architecture = yield* HostProcess.Architecture;
+  const layerCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  const layerProcessHost = yield* Effect.serviceOption(ProcessHost);
+  const layerBypass = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProviderContainmentBypassService),
+  );
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
 
   const nodePty = yield* Effect.tryPromise({
     try: loadNodePtyModule,
@@ -245,11 +355,112 @@ const make = Effect.fn("NodePtyAdapter.make")(function* () {
   return PtyAdapter.PtyAdapter.of({
     spawn: Effect.fn("NodePtyAdapter.spawn")(function* (input) {
       yield* ensureNodePtySpawnHelperExecutableCached;
+      const callBypass = Option.getOrUndefined(
+        yield* Effect.serviceOption(ProviderContainmentBypassService),
+      );
+      const containmentBypass = callBypass ?? layerBypass;
+      const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+      const callProcessHost = yield* Effect.serviceOption(ProcessHost);
+      const activeCoreBridge = Option.isSome(callCoreBridge) ? callCoreBridge : layerCoreBridge;
+      const activeProcessHost = Option.isSome(callProcessHost) ? callProcessHost : layerProcessHost;
+      const mediationEnforced = Option.isSome(activeCoreBridge)
+        ? yield* isCoreBridgeMediationEnforced(activeCoreBridge.value)
+        : false;
+
       // ConPTY ignores node-pty's name option for TERM; set it explicitly to avoid missing/16-color values.
       const env =
         platform === "win32" && input.env["TERM"] === undefined
           ? { ...input.env, TERM: "xterm-256color" }
           : input.env;
+
+      if (
+        platform === "win32" &&
+        mediationEnforced &&
+        containmentBypass?.skipProcessHostContainment !== true &&
+        Option.isNone(activeProcessHost)
+      ) {
+        return yield* new PtyAdapter.PtySpawnError({
+          adapter: "process-host-conpty",
+          shell: input.shell,
+          cause: new Error(
+            "ProcessHost PH-01 is required on Windows when Core mediation is enforced, but ProcessHost service is absent.",
+          ),
+        });
+      }
+
+      if (
+        platform === "win32" &&
+        mediationEnforced &&
+        Option.isSome(activeProcessHost) &&
+        containmentBypass?.skipProcessHostContainment !== true
+      ) {
+        const sanitizedEnv = Object.fromEntries(
+          Object.entries(env).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+          ),
+        );
+        let processHostPty: ProcessHostPtyProcess | null = null;
+        const bufferedEarly: Array<Buffer> = [];
+        const onChunk = (chunk: Buffer) => {
+          if (processHostPty !== null) {
+            processHostPty.pushOutputChunk(chunk);
+          } else if (bufferedEarly.length < 256) {
+            bufferedEarly.push(chunk);
+          }
+        };
+        const handle = yield* activeProcessHost.value
+          .spawnContained({
+            program: input.shell,
+            args: input.args ?? [],
+            cwd: input.cwd,
+            env: sanitizedEnv,
+            conpty: true,
+            conptyCols: input.cols,
+            conptyRows: input.rows,
+            streamEvents: true,
+            onStdout: onChunk,
+            onStderr: onChunk,
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new PtyAdapter.PtySpawnError({
+                  adapter: "process-host-conpty",
+                  shell: input.shell,
+                  cause,
+                }),
+            ),
+          );
+        processHostPty = new ProcessHostPtyProcess(handle, runFork);
+        while (bufferedEarly.length > 0) {
+          const chunk = bufferedEarly.shift();
+          if (chunk !== undefined) processHostPty.pushOutputChunk(chunk);
+        }
+        const activePty = processHostPty;
+        runFork(
+          Effect.gen(function* () {
+            for (;;) {
+              const waited = yield* handle.wait(10_000);
+              if (waited.stdout.length > 0) activePty.pushOutputChunk(waited.stdout);
+              if (waited.stderr.length > 0) activePty.pushOutputChunk(waited.stderr);
+              if (waited.exited) {
+                yield* handle.close.pipe(Effect.ignore);
+                activePty.markExited(waited.exitCode ?? 0);
+                return;
+              }
+            }
+          }).pipe(
+            Effect.catch(() =>
+              handle.close.pipe(
+                Effect.ignore,
+                Effect.andThen(Effect.sync(() => activePty.markExited(1))),
+              ),
+            ),
+          ),
+        );
+        return activePty;
+      }
+
       const ptyProcess = yield* Effect.try({
         try: () => {
           const nativeProcess = nodePty.spawn(input.shell, input.args ?? [], {

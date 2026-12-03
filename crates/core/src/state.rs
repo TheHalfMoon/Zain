@@ -517,7 +517,10 @@ impl HandshakeState {
                 }))
             }
             OperationKind::Capabilities => {
-                let capabilities = self.profile.capabilities_for(pending.protocol_version).clone();
+                let capabilities = self
+                    .profile
+                    .capabilities_for(pending.protocol_version)
+                    .clone();
                 self.finish_request(pending.request_id);
                 Ok(ResponseEnvelope::Capabilities(ResponseFields {
                     protocol_version: pending.protocol_version,
@@ -677,11 +680,12 @@ impl HandshakeState {
 
 fn map_replay(result: Result<(), IdReplayError>) -> Result<(), StateError> {
     result.map_err(|error| match error {
-        IdReplayError::Replay { id, last }
-        | IdReplayError::NotStrictlyIncreasing { id, last } => StateError::ReplayOrNonMonotonic {
-            highest_accepted_command_id: last,
-            received: id,
-        },
+        IdReplayError::Replay { id, last } | IdReplayError::NotStrictlyIncreasing { id, last } => {
+            StateError::ReplayOrNonMonotonic {
+                highest_accepted_command_id: last,
+                received: id,
+            }
+        }
     })
 }
 
@@ -804,15 +808,11 @@ mod tests {
     };
 
     fn test_state() -> HandshakeState {
-        let caps = CapabilityList::try_from(vec![Capability::Health, Capability::HealthObservation])
-            .expect("caps fit budget");
+        let caps =
+            CapabilityList::try_from(vec![Capability::Health, Capability::HealthObservation])
+                .expect("caps fit budget");
         let profile = CoreProfile::with_v2_capabilities("0.0.0", "test-build", caps.clone(), caps);
-        HandshakeState::with_fencing_epoch(
-            7,
-            profile,
-            HealthStatus::Healthy,
-            FencingEpoch::new(3),
-        )
+        HandshakeState::with_fencing_epoch(7, profile, HealthStatus::Healthy, FencingEpoch::new(3))
     }
 
     fn v2_observe_req(request_id: u64, epoch: Option<FencingEpoch>) -> RequestEnvelope {
@@ -853,7 +853,9 @@ mod tests {
             .expect_err("V1 must reject V2-only ledger.verify operation");
         assert!(matches!(
             err,
-            StateError::UnsupportedOperationForVersion { protocol_version: 1 }
+            StateError::UnsupportedOperationForVersion {
+                protocol_version: 1
+            }
         ));
     }
 
@@ -895,9 +897,7 @@ mod tests {
         let first = state
             .accept_request(v2_health_req(5, epoch))
             .expect("initial cmd_id=5 accepted");
-        state
-            .dispatch_request(first)
-            .expect("dispatch cmd_id=5");
+        state.dispatch_request(first).expect("dispatch cmd_id=5");
 
         let replayed = v2_health_req(5, epoch);
         assert!(matches!(

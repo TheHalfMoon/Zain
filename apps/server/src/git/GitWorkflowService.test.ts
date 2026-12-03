@@ -10,6 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import { CheckpointRef } from "@thehalfmoon/contracts";
 
 import * as ServerConfig from "../config.ts";
+import { DiskSpaceProbe } from "../security/DestructiveOperationGuards.ts";
 import * as CheckpointQuarantine from "../vcs/CheckpointQuarantine.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as GitManager from "./GitManager.ts";
@@ -32,6 +33,12 @@ const workflowTestLayer = (prefix: string) =>
       ServerConfig.layerTest(process.cwd(), { prefix }).pipe(
         Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
+    ),
+    Layer.provideMerge(
+      DiskSpaceProbe.layerFixedQuota({
+        availableBytes: 50_000_000_000,
+        totalBytes: 200_000_000_000,
+      }),
     ),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
@@ -145,5 +152,52 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
         assert.strictEqual(removed.action, "deleted");
         assert.isFalse(yield* fileSystem.exists(untrackedPath));
       }).pipe(Effect.scoped, Effect.provide(workflowTestLayer("zain-workflow-reject-ref-"))),
+  );
+
+  it.effect(
+    "deletes newly created post-checkpoint files inside a linked git worktree during rejectCheckpointSelection",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workflow = yield* GitWorkflowService.GitWorkflowService;
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const parentDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "zain-workflow-linked-reject-",
+        });
+        const mainRepo = path.join(parentDir, "main-repo");
+        const worktreeDir = path.join(parentDir, "linked-wt");
+        yield* fileSystem.makeDirectory(mainRepo, { recursive: true });
+        yield* git.execute({ operation: "test.init", cwd: mainRepo, args: ["init", "-b", "main"] });
+        yield* fileSystem.writeFileString(path.join(mainRepo, "base.txt"), "base\n");
+        for (const args of [
+          ["add", "base.txt"],
+          ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init"],
+          ["worktree", "add", "-b", "feat/linked-reject", worktreeDir, "HEAD"],
+        ]) {
+          yield* git.execute({ operation: "test.setupRepo", cwd: mainRepo, args });
+        }
+        assert.strictEqual((yield* fileSystem.stat(path.join(worktreeDir, ".git"))).type, "File");
+
+        const addedFile = path.join(worktreeDir, "new-post-turn.txt");
+        yield* fileSystem.writeFileString(addedFile, "new file in linked worktree\n");
+        const removed = yield* workflow.rejectCheckpointSelection({
+          cwd: worktreeDir,
+          relativePath: "new-post-turn.txt",
+          checkpointRef: CheckpointRef.make("HEAD"),
+          selection: { kind: "file" },
+        });
+        assert.strictEqual(removed.action, "deleted");
+        assert.isFalse(yield* fileSystem.exists(addedFile));
+        const quarantineRoot = path.join(mainRepo, ".git", "zain-checkpoint-quarantine");
+        const quarantineDirs = yield* fileSystem.readDirectory(quarantineRoot);
+        assert.strictEqual(quarantineDirs.length, 1);
+        assert.strictEqual(
+          yield* fileSystem.readFileString(
+            path.join(quarantineRoot, quarantineDirs[0]!, "new-post-turn.txt"),
+          ),
+          "new file in linked worktree\n",
+        );
+      }).pipe(Effect.scoped, Effect.provide(workflowTestLayer("zain-workflow-linked-reject-"))),
   );
 });

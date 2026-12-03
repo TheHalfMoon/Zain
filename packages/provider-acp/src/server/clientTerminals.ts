@@ -132,6 +132,7 @@ export interface AcpClientTerminalsOptions {
     | undefined;
   readonly forceKillAfter?: Duration.Input | undefined;
   readonly corePep?: AcpCorePepServiceShape | undefined;
+  readonly requireContainedSpawn?: (() => boolean) | undefined;
 }
 
 function acpTerminalCommand(input: {
@@ -288,6 +289,14 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
               ),
             );
             return { terminalId };
+          }
+
+          if (options.requireContainedSpawn?.() === true) {
+            yield* Scope.close(terminalScope, Exit.void).pipe(Effect.ignore);
+            return yield* terminalRequestError(
+              `Refusing uncontained ACP terminal/create '${request.command}' on mediated Windows host without ProcessHost.`,
+              new Error("ProcessHost unavailable for mediated ACP terminal"),
+            );
           }
 
           const child = yield* restore(

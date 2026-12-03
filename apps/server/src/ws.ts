@@ -586,7 +586,7 @@ function projectFileFailureContext(
       return {
         failure: "operation_failed",
         resolvedPath: error.resolvedPath,
-        operation: error.operation,
+        ...(error.operation === "delete-file" ? {} : { operation: error.operation }),
         operationPath: error.operationPath,
       };
     case "WorkspaceFilePathEscapeError":

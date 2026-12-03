@@ -21,6 +21,7 @@ import { CheckpointRef, GitCommandError, VcsProcessExitError } from "@thehalfmoo
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { symlinksSupported } from "@thehalfmoon/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
+import { DiskSpaceProbe } from "../security/DestructiveOperationGuards.ts";
 import { gitCommandDuration, gitCommandsTotal } from "../observability/Metrics.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -37,6 +38,12 @@ const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
 const layerGitContract = Layer.mergeAll(GitVcsDriver.layerVcs, GitVcsDriver.layer).pipe(
   Layer.provide(layerServerConfig),
   Layer.provideMerge(VcsProcess.layer),
+  Layer.provideMerge(
+    DiskSpaceProbe.layerFixedQuota({
+      availableBytes: 50_000_000_000,
+      totalBytes: 200_000_000_000,
+    }),
+  ),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 const layerGitCaptureContract = Layer.merge(

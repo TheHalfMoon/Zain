@@ -12,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import * as ServerConfig from "../config.ts";
+import { DiskSpaceProbe } from "../security/DestructiveOperationGuards.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
@@ -65,6 +66,12 @@ const layerTest = Layer.empty.pipe(
   Layer.provideMerge(
     ServerConfig.ServerConfig.layerTest(process.cwd(), {
       prefix: "zain-workspace-files-test-",
+    }),
+  ),
+  Layer.provideMerge(
+    DiskSpaceProbe.layerFixedQuota({
+      availableBytes: 50_000_000_000,
+      totalBytes: 200_000_000_000,
     }),
   ),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -804,6 +811,79 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           expect(yield* fileSystem.readFileString(path.join(cwd, relativePath))).toBe("ok\n");
         }
       }),
+    );
+  });
+
+  describe("deleteFile", () => {
+    it.effect("deletes files inside linked git worktrees by quarantining into gitCommonDir", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const vcsProcess = yield* VcsProcess.VcsProcess;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const parentDir = yield* makeTempDir;
+        const mainRepo = path.join(parentDir, "main-repo");
+        const worktreeDir = path.join(parentDir, "linked-wt");
+        yield* fileSystem.makeDirectory(mainRepo, { recursive: true });
+        for (const args of [
+          ["init", "-b", "main"],
+          ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+          ["worktree", "add", "-b", "feat/linked-del", worktreeDir, "HEAD"],
+        ]) {
+          yield* vcsProcess.run({
+            operation: "WorkspaceFileSystem.test.linkedWorktree",
+            command: "git",
+            cwd: mainRepo,
+            args,
+            timeoutMs: 30_000,
+          });
+        }
+        const gitPointerStat = yield* fileSystem.stat(path.join(worktreeDir, ".git"));
+        expect(gitPointerStat.type).toBe("File");
+
+        yield* workspaceFileSystem.writeFile({
+          cwd: worktreeDir,
+          relativePath: "nested/ephemeral.txt",
+          contents: "delete-me\n",
+        });
+        yield* workspaceFileSystem.deleteFile({
+          cwd: worktreeDir,
+          relativePath: "nested/ephemeral.txt",
+        });
+
+        expect(yield* fileSystem.exists(path.join(worktreeDir, "nested/ephemeral.txt"))).toBe(
+          false,
+        );
+        const quarantineRoot = path.join(mainRepo, ".git", "zain-checkpoint-quarantine");
+        const quarantineDirs = yield* fileSystem.readDirectory(quarantineRoot);
+        expect(quarantineDirs.length).toBe(1);
+        expect(
+          yield* fileSystem.readFileString(
+            path.join(quarantineRoot, quarantineDirs[0]!, "nested/ephemeral.txt"),
+          ),
+        ).toBe("delete-me\n");
+      }).pipe(Effect.provide(VcsProcess.layer)),
+    );
+
+    it.effect(
+      "deletes files in non-git workspaces under .zain-quarantine without creating .git",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          yield* workspaceFileSystem.writeFile({
+            cwd,
+            relativePath: "scratch.txt",
+            contents: "scratch\n",
+          });
+          yield* workspaceFileSystem.deleteFile({ cwd, relativePath: "scratch.txt" });
+
+          expect(yield* fileSystem.exists(path.join(cwd, "scratch.txt"))).toBe(false);
+          expect(yield* fileSystem.exists(path.join(cwd, ".git"))).toBe(false);
+          expect(yield* fileSystem.exists(path.join(cwd, ".zain-quarantine"))).toBe(true);
+        }),
     );
   });
 });

@@ -2,6 +2,7 @@
 import type { ProviderRequestKind, RuntimeMode } from "@thehalfmoon/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
+import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type * as EffectAcpErrors from "effect-acp/errors";
 import * as NodeFS from "node:fs";
@@ -73,6 +74,24 @@ export interface AcpCorePepServiceShape {
     readonly dispatchId: string;
     readonly outcome: "UNKNOWN" | "NOT_APPLIED";
   }) => Effect.Effect<void>;
+  readonly isMediationEnforced?: boolean | undefined;
+  readonly skipProcessHostContainmentForTest?: boolean | undefined;
+  readonly spawnContainedAgentProcess?:
+    | ChildProcessSpawner.ChildProcessSpawner["Service"]
+    | undefined;
+  readonly mediatePermissionRequest?: (input: {
+    readonly threadId: string;
+    readonly cwd: string | null;
+    readonly params: EffectAcpSchema.RequestPermissionRequest;
+    readonly toolKind?: string | null | undefined;
+    readonly mediated: boolean;
+  }) => Effect.Effect<
+    | { readonly allowed: true }
+    | {
+        readonly allowed: false;
+        readonly reason: string;
+      }
+  >;
 }
 
 export class AcpCorePepService extends Context.Service<AcpCorePepService, AcpCorePepServiceShape>()(

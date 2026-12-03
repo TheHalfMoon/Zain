@@ -66,6 +66,7 @@ import type * as EffectAcpProtocol from "effect-acp/protocol";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { formatReadToolLabel, formatSearchToolLabel } from "@thehalfmoon/shared/toolActivity";
+import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as ProviderHost from "@thehalfmoon/provider-core/server/ProviderHost";
 import { makeAcpMcpOverAcpBridge, type AcpMcpOverAcpBridge } from "./mcpOverAcpBridge.ts";
 import { mcpToolPresentation } from "@thehalfmoon/provider-core/server/mcpToolPresentation";
@@ -1284,10 +1285,11 @@ function selectPermissionOptionId(
 // Prefer allow-once; allow-always can persist beyond the session.
 function selectAutoApprovedPermissionOption(
   request: EffectAcpSchema.RequestPermissionRequest,
+  mediated = false,
 ): string | undefined {
   return (
     selectPermissionOptionId(request, "accept") ??
-    selectPermissionOptionId(request, "acceptForSession")
+    (mediated ? undefined : selectPermissionOptionId(request, "acceptForSession"))
   );
 }
 
@@ -1665,6 +1667,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const corePep = yield* Effect.serviceOption(AcpCorePepService);
+  const hostPlatform = Option.getOrElse(
+    yield* Effect.serviceOption(HostProcess.Platform),
+    HostProcess.Platform.defaultValue,
+  );
   const { flavor, selfInvocation: self } = options;
   const readMcpContext = (threadId: ThreadId | null) =>
     threadId === null
@@ -1775,6 +1781,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           terminalDispatches.delete(terminalId);
           return corePep.value.reportTerminalOutcome({ ...dispatch, outcome }).pipe(Effect.ignore);
         };
+        let latestRuntimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy =
+          input.runtimePolicy;
+        const isPolicyMediated = (
+          policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy = latestRuntimePolicy,
+        ): boolean =>
+          policy.coreRuntimeGrant?.mediated === true ||
+          (Option.isSome(corePep) && corePep.value.isMediationEnforced === true);
+        const requiresWindowsContainedSpawn = (
+          policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy = latestRuntimePolicy,
+        ): boolean =>
+          hostPlatform === "win32" &&
+          isPolicyMediated(policy) &&
+          !(Option.isSome(corePep) && corePep.value.skipProcessHostContainmentForTest === true);
         const clientTerminals: AcpClientTerminals | undefined =
           options.clientTerminals === undefined
             ? undefined
@@ -1783,6 +1802,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 environment: options.clientTerminals.environment,
                 shellCommands: options.clientTerminals.shellCommands,
                 corePep: Option.getOrUndefined(corePep),
+                requireContainedSpawn: () => requiresWindowsContainedSpawn(),
                 environmentForSession: (sessionId) => {
                   const remembered = terminalEnvironmentBySessionId.get(sessionId);
                   if (remembered !== undefined) return remembered;
@@ -1892,8 +1912,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           });
         // Client terminals run with server privileges; apply turn policy and prior user approvals.
         const clientPolicyGrants = makeAcpClientPolicyGrants();
-        let latestRuntimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy =
-          input.runtimePolicy;
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
         const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
         // Keyed by the agent's steer id; an injection can arrive before its send returns.
@@ -6525,14 +6543,37 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   // tool already seen under the same id so policy can tell a
                   // read from a write.
                   const knownKind = context?.tools.get(params.toolCall.toolCallId)?.kind;
-                  const disposition = dispositionFor(
-                    context?.input.runtimePolicy ?? latestRuntimePolicy,
+                  const effectivePolicy = context?.input.runtimePolicy ?? latestRuntimePolicy;
+                  const effectiveParams =
                     params.toolCall.kind == null && knownKind !== undefined
                       ? { ...params, toolCall: { ...params.toolCall, kind: knownKind } }
-                      : params,
-                  );
+                      : params;
+                  const isMediated = isPolicyMediated(effectivePolicy);
+                  if (
+                    Option.isSome(corePep) &&
+                    corePep.value.mediatePermissionRequest !== undefined
+                  ) {
+                    const pepVerdict = yield* corePep.value.mediatePermissionRequest({
+                      threadId: String(input.threadId ?? ""),
+                      cwd: effectivePolicy.cwd,
+                      params: effectiveParams,
+                      toolKind: effectiveParams.toolCall.kind ?? knownKind,
+                      mediated: isMediated,
+                    });
+                    if (!pepVerdict.allowed) {
+                      const rejectId = selectPermissionOptionId(params, "decline");
+                      return {
+                        _tag: "Immediate" as const,
+                        response:
+                          rejectId === undefined
+                            ? ({ outcome: { outcome: "cancelled" } } as const)
+                            : ({ outcome: { outcome: "selected", optionId: rejectId } } as const),
+                      };
+                    }
+                  }
+                  const disposition = dispositionFor(effectivePolicy, effectiveParams);
                   if (disposition === "allow") {
-                    const optionId = selectAutoApprovedPermissionOption(params);
+                    const optionId = selectAutoApprovedPermissionOption(params, isMediated);
                     return {
                       _tag: "Immediate" as const,
                       response:
@@ -6607,13 +6648,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               // allow_always saves a workspace rule) cannot be answered with
               // it by a stale client or a hand-made respond call.
               const offeredOptions = flavor.approvalOptions?.(params);
+              const isMediated = isPolicyMediated(context.input.runtimePolicy);
               const decision =
                 answered === "acceptForSession" &&
-                offeredOptions !== undefined &&
-                !offeredOptions.some((option) => option.decision === "acceptForSession")
+                (isMediated ||
+                  (offeredOptions !== undefined &&
+                    !offeredOptions.some((option) => option.decision === "acceptForSession")))
                   ? "accept"
                   : answered;
               if (
+                !isMediated &&
                 parsedPermission.kind !== "unknown" &&
                 (decision === "accept" || decision === "acceptForSession")
               ) {
@@ -6887,12 +6931,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const mcpContext = yield* readMcpContext(threadId);
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
+          const agentSpawner = requiresWindowsContainedSpawn()
+            ? Option.isSome(corePep) && corePep.value.spawnContainedAgentProcess !== undefined
+              ? corePep.value.spawnContainedAgentProcess
+              : yield* new EffectAcpErrors.AcpTransportError({
+                  detail:
+                    "ProcessHost PH-01 is required on Windows when Core mediation is enforced, but contained ACP spawner is absent.",
+                  cause: new Error("ProcessHost PH-01 unavailable for ACP runtime"),
+                })
+            : childProcessSpawner;
           runtime = yield* flavor
             .makeRuntime(makeRuntimeInput(runtimeGeneration, mcpContext, resumeSessionId))
             .pipe(
               Effect.provideService(Scope.Scope, runtimeScope),
               Effect.provideService(SecureRandom.SecureRandom, random),
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, agentSpawner),
               Effect.provideService(AgentScope, agentScope),
               Effect.provideService(AgentScopeThreadId, threadId ?? undefined),
             );
@@ -6959,6 +7012,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const startup = Effect.gen(function* () {
             const mcpContext = yield* readMcpContext(threadId);
             replacementMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, replacementScope);
+            const agentSpawner = requiresWindowsContainedSpawn()
+              ? Option.isSome(corePep) && corePep.value.spawnContainedAgentProcess !== undefined
+                ? corePep.value.spawnContainedAgentProcess
+                : yield* new EffectAcpErrors.AcpTransportError({
+                    detail:
+                      "ProcessHost PH-01 is required on Windows when Core mediation is enforced, but contained ACP spawner is absent.",
+                    cause: new Error("ProcessHost PH-01 unavailable for replacement ACP runtime"),
+                  })
+              : childProcessSpawner;
             const replacementRuntime = yield* flavor
               .makeRuntime(
                 makeRuntimeInput(
@@ -6971,7 +7033,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               .pipe(
                 Effect.provideService(Scope.Scope, replacementScope),
                 Effect.provideService(SecureRandom.SecureRandom, random),
-                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, agentSpawner),
                 Effect.provideService(AgentScope, agentScope),
                 Effect.provideService(AgentScopeThreadId, threadId ?? undefined),
               );

@@ -14,6 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { DiskSpaceProbe } from "../security/DestructiveOperationGuards.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as ProjectCloneTracker from "./ProjectCloneTracker.ts";
 import { parseGitCloneProgressLine } from "./gitCloneProgress.ts";
@@ -26,6 +27,11 @@ const startInput = {
   remoteUrl: "git@github.com:octocat/zain.git",
   destinationPath: "/workspace/zain",
 };
+
+const layerTestQuota = DiskSpaceProbe.layerFixedQuota({
+  availableBytes: 50_000_000_000,
+  totalBytes: 200_000_000_000,
+});
 
 function makeHarness(options?: {
   readonly clone?: SourceControlRepositoryService.SourceControlRepositoryService["Service"]["cloneRepository"];
@@ -61,6 +67,7 @@ function makeHarness(options?: {
         discardClone: (destination) => Effect.sync(() => void discarded.push(destination)),
       }),
     ),
+    Layer.provideMerge(layerTestQuota),
   );
   return { layer, hooks, created, cloned, discarded };
 }
@@ -242,6 +249,7 @@ describe("ProjectCloneTracker", () => {
           discardClone: () => Effect.void,
         }),
       ),
+      Layer.provideMerge(layerTestQuota),
     );
     return Effect.gen(function* () {
       const tracker = yield* ProjectCloneTracker.ProjectCloneTracker;
@@ -297,6 +305,7 @@ describe("ProjectCloneTracker", () => {
             ),
         }),
       ),
+      Layer.provideMerge(layerTestQuota),
     );
     return Effect.gen(function* () {
       const tracker = yield* ProjectCloneTracker.ProjectCloneTracker;

@@ -43,6 +43,7 @@ import {
   splitNullSeparatedGitStdoutPaths,
 } from "./GitVcsDriverCore.ts";
 import { quarantineUntrackedBeforeClean } from "./CheckpointQuarantine.ts";
+import { DestructiveGuardBypassService } from "../security/DestructiveOperationGuards.ts";
 import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
 import { CoreSeamBypassService, mediateServerEffect } from "../coreBridge/CoreSeamMediation.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -459,7 +460,19 @@ const WORKSPACE_GIT_HARDENED_CONFIG_ARGS = [
   "core.fsmonitor=false",
   "-c",
   "core.untrackedCache=false",
+  "-c",
+  "maintenance.auto=false",
+  "-c",
+  "gc.auto=0",
 ] as const;
+
+export function getReadOnlyGitHardenedConfigArgs(bypass?: {
+  readonly skipReadOnlyGitMaintenanceGuard?: boolean | undefined;
+}): ReadonlyArray<string> {
+  return bypass?.skipReadOnlyGitMaintenanceGuard === true
+    ? ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"]
+    : WORKSPACE_GIT_HARDENED_CONFIG_ARGS;
+}
 
 const nowFreshness = Effect.fn("GitVcsDriver.nowFreshness")(function* () {
   const now = yield* DateTime.now;
@@ -616,12 +629,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       run: input.run,
     });
   });
-  const isInsideWorkTree: VcsDriver.VcsDriver["Service"]["isInsideWorkTree"] = (cwd) =>
-    gitCommand(
+  const isInsideWorkTree: VcsDriver.VcsDriver["Service"]["isInsideWorkTree"] = Effect.fn(
+    "isInsideWorkTree",
+  )(function* (cwd) {
+    const bypass = Option.getOrUndefined(
+      yield* Effect.serviceOption(DestructiveGuardBypassService),
+    );
+    return yield* gitCommand(
       vcsProcess,
       "GitVcsDriver.isInsideWorkTree",
       cwd,
-      ["rev-parse", "--is-inside-work-tree"],
+      [...getReadOnlyGitHardenedConfigArgs(bypass), "rev-parse", "--is-inside-work-tree"],
       {
         allowNonZeroExit: true,
         timeoutMs: 5_000,
@@ -631,6 +649,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       Effect.map((result) => result.exitCode === 0 && result.stdout.trim() === "true"),
       Effect.catchIf(isMissingExecutable, () => Effect.succeed(false)),
     );
+  });
 
   const execute: VcsDriver.VcsDriver["Service"]["execute"] = (input) =>
     gitCommand(vcsProcess, input.operation, input.cwd, input.args, {
@@ -648,12 +667,22 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   const detectRepository: VcsDriver.VcsDriver["Service"]["detectRepository"] = Effect.fn(
     "detectRepository",
   )(function* (cwd) {
+    const bypass = Option.getOrUndefined(
+      yield* Effect.serviceOption(DestructiveGuardBypassService),
+    );
+    const hardenedArgs = getReadOnlyGitHardenedConfigArgs(bypass);
     // One spawn answers all three; outside a work tree it exits non-zero or prints "false".
     const result = yield* gitCommand(
       vcsProcess,
       "GitVcsDriver.detectRepository",
       cwd,
-      ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-common-dir"],
+      [
+        ...hardenedArgs,
+        "rev-parse",
+        "--is-inside-work-tree",
+        "--show-toplevel",
+        "--git-common-dir",
+      ],
       {
         allowNonZeroExit: true,
         timeoutMs: 5_000,
@@ -666,10 +695,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     // A newline inside a path breaks the line framing; ask for each path on its own.
     if (lines.length !== 3) {
       const root = yield* gitCommand(vcsProcess, "GitVcsDriver.detectRepository", cwd, [
+        ...hardenedArgs,
         "rev-parse",
         "--show-toplevel",
       ]);
       const gitCommonDir = yield* gitCommand(vcsProcess, "GitVcsDriver.detectRepository", cwd, [
+        ...hardenedArgs,
         "rev-parse",
         "--git-common-dir",
       ]).pipe(Effect.orElseSucceed(() => null));
@@ -689,13 +720,18 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     };
   });
 
-  const listWorkspaceFiles: VcsDriver.VcsDriver["Service"]["listWorkspaceFiles"] = (cwd) =>
-    gitCommand(
+  const listWorkspaceFiles: VcsDriver.VcsDriver["Service"]["listWorkspaceFiles"] = Effect.fn(
+    "listWorkspaceFiles",
+  )(function* (cwd) {
+    const bypass = Option.getOrUndefined(
+      yield* Effect.serviceOption(DestructiveGuardBypassService),
+    );
+    return yield* gitCommand(
       vcsProcess,
       "GitVcsDriver.listWorkspaceFiles",
       cwd,
       [
-        ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
+        ...getReadOnlyGitHardenedConfigArgs(bypass),
         "ls-files",
         "--cached",
         "--others",
@@ -730,14 +766,18 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ),
       ),
     );
+  });
 
   const listRemotes: VcsDriver.VcsDriver["Service"]["listRemotes"] = Effect.fn("listRemotes")(
     function* (cwd) {
+      const bypass = Option.getOrUndefined(
+        yield* Effect.serviceOption(DestructiveGuardBypassService),
+      );
       const result = yield* gitCommand(
         vcsProcess,
         "GitVcsDriver.listRemotes",
         cwd,
-        ["remote", "-v"],
+        [...getReadOnlyGitHardenedConfigArgs(bypass), "remote", "-v"],
         {
           allowNonZeroExit: true,
           timeoutMs: 5_000,
@@ -784,6 +824,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       return relativePaths;
     }
 
+    const bypass = Option.getOrUndefined(
+      yield* Effect.serviceOption(DestructiveGuardBypassService),
+    );
+    const hardenedArgs = getReadOnlyGitHardenedConfigArgs(bypass);
     const ignoredPaths = new Set<string>();
     const chunks = chunkPathsForGitCheckIgnore(relativePaths);
 
@@ -792,7 +836,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         vcsProcess,
         "GitVcsDriver.filterIgnoredPaths",
         cwd,
-        [...WORKSPACE_GIT_HARDENED_CONFIG_ARGS, "check-ignore", "--no-index", "-z", "--stdin"],
+        [...hardenedArgs, "check-ignore", "--no-index", "-z", "--stdin"],
         {
           stdin: `${chunk.join("\0")}\0`,
           allowNonZeroExit: true,

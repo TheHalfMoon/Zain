@@ -139,6 +139,7 @@ import { CoreBridgeService } from "./coreBridge/CoreBridgeService.ts";
 import { FsGate } from "./fsGate/FsGate.ts";
 import { ProcessHost } from "./process/ProcessHost.ts";
 import { AcpCorePepLive } from "./provider/acp/AcpCorePepLive.ts";
+import { DiskSpaceProbe } from "./security/DestructiveOperationGuards.ts";
 import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
 import * as RelayDeliveryProof from "./scheduledTasks/RelayDeliveryProof.ts";
 import * as HeldHooksWaker from "./relay/HeldHooksWaker.ts";
@@ -245,8 +246,6 @@ const layerProviderEventLoggers = Layer.effect(
     return { native: store.logger("native"), canonical: store.logger("canonical") };
   }),
 );
-
-const layerPtyAdapter = NodePtyAdapter.layer;
 
 const layerServerSettings = ServerSettings.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
@@ -377,11 +376,19 @@ const layerCoreEventInfrastructure = RuntimeLayer.layerEventInfrastructure.pipe(
 const layerCoreSeamServices = Layer.mergeAll(
   CoreBridgeService.layer,
   ProcessHost.layer,
+  DiskSpaceProbe.layerOs,
   layerCoreEventInfrastructure,
   Layer.merge(ProjectionStoreV2.layer, ProjectStore.layer).pipe(Layer.provide(layerPersistence)),
 );
 
-const layerGitVcsDriver = GitVcsDriver.layer.pipe(Layer.provide(layerCoreSeamServices));
+const layerPtyAdapter = NodePtyAdapter.layer.pipe(
+  Layer.provide(Layer.merge(CoreBridgeService.layer, ProcessHost.layer)),
+);
+
+const layerGitVcsDriver = GitVcsDriver.layer.pipe(
+  Layer.provide(layerCoreSeamServices),
+  Layer.provideMerge(DiskSpaceProbe.layerOs),
+);
 
 const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(
   Layer.provide(VcsProjectConfig.layer),
@@ -452,6 +459,7 @@ const layerSourceControlRepositoryService = SourceControlRepositoryService.layer
 
 const layerProjectCloneTracker = ProjectCloneTracker.layer.pipe(
   Layer.provide(layerSourceControlRepositoryService),
+  Layer.provide(DiskSpaceProbe.layerOs),
 );
 
 const layerKnownWorkspaces = KnownWorkspaces.layer.pipe(
@@ -518,6 +526,8 @@ const layerWorkspaceFileSystem = WorkspaceFileSystem.layer.pipe(
   Layer.provide(WorkspacePaths.layer),
   Layer.provide(layerWorkspaceEntries),
   Layer.provide(layerKnownWorkspaces),
+  Layer.provide(DiskSpaceProbe.layerOs),
+  Layer.provide(layerCoreSeamServices),
 );
 
 const layerWorkspace = Layer.mergeAll(
@@ -741,6 +751,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(CodexManagedTokenBroker.layer),
   Layer.provideMerge(CoreBridgeService.layer),
   Layer.provideMerge(ProcessHost.layer),
+  Layer.provideMerge(DiskSpaceProbe.layerOs),
   Layer.provideMerge(layerFsGate),
   Layer.provideMerge(layerAcpCorePep),
   Layer.provideMerge(layerServerEnvironment),

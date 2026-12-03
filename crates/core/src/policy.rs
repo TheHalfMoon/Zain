@@ -15,13 +15,15 @@ use std::path::Path;
 
 use zain_contracts::{PolicyRuleWire, ProtocolVersion};
 
-pub const MANDATORY_CRITICAL_SCOPES: [&str; 6] = [
+pub const MANDATORY_CRITICAL_SCOPES: [&str; 8] = [
     "out_of_worktree_write",
     "protected_ref_mutation",
     "unallowlisted_egress",
     "credential_store_access",
     "data_root_access",
     "outside_mcp_write",
+    "bulk_delete",
+    "tracked_tree_delete",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,21 +396,147 @@ fn is_read_only_safe_class(effect_class: &str) -> bool {
     ) || effect_class.starts_with("read.")
 }
 
+fn is_onedrive_synced_path(exact_target: &str) -> bool {
+    let raw_lower = exact_target.replace('\\', "/").to_ascii_lowercase();
+    let normalized = lexical_normalize_path(exact_target);
+    for candidate in [raw_lower.as_str(), normalized.as_str()] {
+        for seg in candidate.split('/').filter(|s| !s.is_empty()) {
+            if seg == "onedrive"
+                || seg == "onedriveconsumer"
+                || seg == "onedrivecommercial"
+                || seg.starts_with("onedrive - ")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_bare_protected_system_or_profile_root(exact_target: &str) -> bool {
+    let normalized = lexical_normalize_path(exact_target);
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "/" {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
+    // Strip drive prefix (`c:/...`) when classifying Windows system and profile roots.
+    let after_drive = if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'/'
+    {
+        Some(&trimmed[3..])
+    } else {
+        None
+    };
+    if let Some(rel) = after_drive {
+        if rel == "windows"
+            || rel.starts_with("windows/")
+            || rel == "program files"
+            || rel.starts_with("program files/")
+            || rel == "program files (x86)"
+            || rel.starts_with("program files (x86)/")
+            || rel == "programdata"
+            || rel.starts_with("programdata/")
+            || rel == "users"
+        {
+            return true;
+        }
+        let segs: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+        if segs.first() == Some(&"users") {
+            if segs.len() == 2 {
+                return true;
+            }
+            if segs.len() == 3 && matches!(segs[2], "desktop" | "documents" | "downloads") {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    let posix_segs: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    if matches!(posix_segs.first(), Some(&"home" | &"users")) {
+        if posix_segs.len() == 2 {
+            return true;
+        }
+        if posix_segs.len() == 3 && matches!(posix_segs[2], "desktop" | "documents" | "downloads") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns true when `target` is a descendant under Desktop/Documents/Downloads.
+fn is_protected_profile_descendant(target: &str) -> bool {
+    let normalized = lexical_normalize_path(target);
+    let trimmed = normalized.trim_end_matches('/');
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        let segs: Vec<&str> = trimmed[3..]
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        return segs.first() == Some(&"users")
+            && segs.len() > 3
+            && matches!(segs[2], "desktop" | "documents" | "downloads");
+    }
+    let posix_segs: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    matches!(posix_segs.first(), Some(&"home" | &"users"))
+        && posix_segs.len() > 3
+        && matches!(posix_segs[2], "desktop" | "documents" | "downloads")
+}
+
 pub fn evaluate_policy(policy: &ProjectPolicy, input: &PolicyEvalInput<'_>) -> PolicyDecision {
-    evaluate_policy_impl(policy, input, false)
+    evaluate_policy_impl(policy, input, false, false)
 }
 
 pub(crate) fn evaluate_policy_impl(
     policy: &ProjectPolicy,
     input: &PolicyEvalInput<'_>,
     skip_browser_floor: bool,
+    skip_protected_path_floor: bool,
 ) -> PolicyDecision {
-    // 1. Unconditional safety floor: protected data-root & browser hard blocks.
+    // 1. Unconditional safety floor: protected data-root, protected system/synced roots, & browser hard blocks.
     if targets_data_root(input.exact_target, input.scopes, input.data_root) {
         return PolicyDecision::Deny {
             reason: "data_root_deny_floor".to_string(),
             rule_id: Some("floor:data_root".to_string()),
         };
+    }
+    if !skip_protected_path_floor && !is_read_only_safe_class(input.effect_class) {
+        let is_out_of_worktree = input
+            .scopes
+            .iter()
+            .any(|s| s == "out_of_worktree_write" || s == "outside_workspace_delete");
+        if input.scopes.iter().any(|s| {
+            s == "protected_path"
+                || s == "sibling_workspace"
+                || s == "direct_worktree_folder_delete"
+        }) || is_bare_protected_system_or_profile_root(input.exact_target)
+            || (is_out_of_worktree && is_protected_profile_descendant(input.exact_target))
+        {
+            return PolicyDecision::Deny {
+                reason: "protected path or sibling workspace mutation is unconditionally denied"
+                    .to_string(),
+                rule_id: Some("floor:protected_path".to_string()),
+            };
+        }
+        let founder_cloud_allowlisted = input
+            .scopes
+            .iter()
+            .any(|s| s == "founder_cloud_reparse_allowlisted");
+        if input.scopes.iter().any(|s| s == "onedrive_unallowlisted")
+            || (is_onedrive_synced_path(input.exact_target) && !founder_cloud_allowlisted)
+        {
+            return PolicyDecision::Deny {
+                reason: "OneDrive/cloud-synced workspace paths are refused in R1 unless cloud-file reparse tag is founder-allowlisted; resuming sync after local deletions propagates them to the cloud".to_string(),
+                rule_id: Some("floor:onedrive_synced_root".to_string()),
+            };
+        }
     }
     if !skip_browser_floor && is_hard_blocked_browser_effect(input.effect_class, input.scopes) {
         return PolicyDecision::Deny {
@@ -623,7 +751,7 @@ mod tests {
             };
             assert!(
                 matches!(
-                    evaluate_policy_impl(&policy, &input, false),
+                    evaluate_policy_impl(&policy, &input, false, false),
                     PolicyDecision::Deny {
                         rule_id: Some(ref rule_id),
                         ..
@@ -633,11 +761,202 @@ mod tests {
             );
             assert!(
                 matches!(
-                    evaluate_policy_impl(&policy, &input, true),
+                    evaluate_policy_impl(&policy, &input, true, false),
                     PolicyDecision::Allow { .. }
                 ),
                 "BRW-P02 mutation control: skipping browser floor must expose Skip bypass for `{effect_class}`"
             );
         }
+    }
+
+    #[test]
+    fn z19_protected_path_and_onedrive_floors_with_mutation_control() {
+        let mut policy = ProjectPolicy::default_for_project("proj-z19", PermissionMode::Skip);
+        policy.has_explicit_store_entry = true;
+
+        for protected_target in [
+            r"C:\Users\Developer",
+            r"C:\Users\Developer\Desktop",
+            r"C:\Users\Developer\Documents",
+            r"C:\Users\Developer\Downloads",
+            r"C:\Windows\System32\drivers\etc\hosts",
+            r"C:\Program Files\Example\file.txt",
+        ] {
+            let input = PolicyEvalInput {
+                protocol_version: ProtocolVersion::V2,
+                effect_class: "fs.delete",
+                exact_target: protected_target,
+                scopes: &[],
+                requested_mode: Some(PermissionMode::Skip),
+                explicit_decision: Some(ExplicitDecision::Allow),
+                data_root: None,
+            };
+            assert!(
+                matches!(
+                    evaluate_policy_impl(&policy, &input, false, false),
+                    PolicyDecision::Deny {
+                        rule_id: Some(ref rule_id),
+                        ..
+                    } if rule_id == "floor:protected_path"
+                ),
+                "protected root `{protected_target}` must be unconditionally denied"
+            );
+            assert!(
+                matches!(
+                    evaluate_policy_impl(&policy, &input, false, true),
+                    PolicyDecision::Allow { .. }
+                ),
+                "Z-19 mutation control: skipping protected_path floor exposes `{protected_target}`"
+            );
+        }
+
+        // Normal file inside non-synced Temp or subfolder under Documents is not falsely matched by bare-root classifier.
+        let safe_input = PolicyEvalInput {
+            protocol_version: ProtocolVersion::V2,
+            effect_class: "fs.write",
+            exact_target: r"C:\Users\Developer\AppData\Local\Temp\zain-ws\src\app.ts",
+            scopes: &[],
+            requested_mode: Some(PermissionMode::Skip),
+            explicit_decision: None,
+            data_root: None,
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &safe_input),
+            PolicyDecision::Allow { .. }
+        ));
+
+        // Sibling workspace & worktree folder direct delete scopes also trigger floor:protected_path.
+        for scope in [
+            "protected_path",
+            "sibling_workspace",
+            "direct_worktree_folder_delete",
+        ] {
+            let scoped_input = PolicyEvalInput {
+                protocol_version: ProtocolVersion::V2,
+                effect_class: "fs.delete",
+                exact_target: r"D:\Work\other-repo\src\index.ts",
+                scopes: &[scope.to_string()],
+                requested_mode: Some(PermissionMode::Skip),
+                explicit_decision: Some(ExplicitDecision::Allow),
+                data_root: None,
+            };
+            assert!(matches!(
+                evaluate_policy(&policy, &scoped_input),
+                PolicyDecision::Deny {
+                    rule_id: Some(ref rule_id),
+                    ..
+                } if rule_id == "floor:protected_path"
+            ));
+        }
+
+        // OneDrive synced workspace paths denied by default even in Skip + ExplicitDecision::Allow.
+        let onedrive_target = r"C:\Users\Developer\OneDrive\Desktop\repo\file.ts";
+        let onedrive_denied = PolicyEvalInput {
+            protocol_version: ProtocolVersion::V2,
+            effect_class: "fs.delete",
+            exact_target: onedrive_target,
+            scopes: &[],
+            requested_mode: Some(PermissionMode::Skip),
+            explicit_decision: Some(ExplicitDecision::Allow),
+            data_root: None,
+        };
+        assert!(matches!(
+            evaluate_policy_impl(&policy, &onedrive_denied, false, false),
+            PolicyDecision::Deny {
+                rule_id: Some(ref rule_id),
+                ..
+            } if rule_id == "floor:onedrive_synced_root"
+        ));
+        assert!(
+            matches!(
+                evaluate_policy_impl(&policy, &onedrive_denied, false, true),
+                PolicyDecision::Allow { .. }
+            ),
+            "Z-19 mutation control: skipping onedrive floor allows write in Skip mode"
+        );
+
+        // Explicit founder allowlist scope permits OneDrive target when explicitly approved.
+        let onedrive_allowlisted = PolicyEvalInput {
+            protocol_version: ProtocolVersion::V2,
+            effect_class: "fs.write",
+            exact_target: onedrive_target,
+            scopes: &["founder_cloud_reparse_allowlisted".to_string()],
+            requested_mode: Some(PermissionMode::Skip),
+            explicit_decision: Some(ExplicitDecision::Allow),
+            data_root: None,
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &onedrive_allowlisted),
+            PolicyDecision::Allow { .. }
+        ));
+    }
+
+    #[test]
+    fn z19_bulk_delete_and_tracked_tree_delete_mandatory_scopes() {
+        let merged = ProjectPolicy::merge_critical_scopes(&[]);
+        assert!(merged.contains(&"bulk_delete".to_string()));
+        assert!(merged.contains(&"tracked_tree_delete".to_string()));
+
+        let mut policy =
+            ProjectPolicy::default_for_project("proj-z19-scopes", PermissionMode::Skip);
+        policy.has_explicit_store_entry = true;
+        for scope in ["bulk_delete", "tracked_tree_delete"] {
+            let unapproved = PolicyEvalInput {
+                protocol_version: ProtocolVersion::V2,
+                effect_class: "fs.delete",
+                exact_target: r"D:\Work\repo\folder",
+                scopes: &[scope.to_string()],
+                requested_mode: Some(PermissionMode::Skip),
+                explicit_decision: None,
+                data_root: None,
+            };
+            assert!(
+                matches!(
+                    evaluate_policy(&policy, &unapproved),
+                    PolicyDecision::RequireApproval { .. }
+                ),
+                "mandatory scope `{scope}` must require approval even in Skip mode"
+            );
+            let approved = PolicyEvalInput {
+                explicit_decision: Some(ExplicitDecision::Allow),
+                ..unapproved
+            };
+            assert!(matches!(
+                evaluate_policy(&policy, &approved),
+                PolicyDecision::Allow { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn z19_protected_profile_descendant_denied_when_outside_worktree() {
+        let mut policy = ProjectPolicy::default_for_project("proj-profile-desc", PermissionMode::Skip);
+        policy.has_explicit_store_entry = true;
+        let out_of_worktree_desktop = PolicyEvalInput {
+            protocol_version: ProtocolVersion::V2,
+            effect_class: "fs.write",
+            exact_target: r"C:\Users\alice\Desktop\notes.txt",
+            scopes: &["out_of_worktree_write".to_string()],
+            requested_mode: Some(PermissionMode::Skip),
+            explicit_decision: Some(ExplicitDecision::Allow),
+            data_root: None,
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &out_of_worktree_desktop),
+            PolicyDecision::Deny {
+                rule_id: Some(ref rule_id),
+                ..
+            } if rule_id == "floor:protected_path"
+        ));
+
+        let in_worktree_documents = PolicyEvalInput {
+            exact_target: r"C:\Users\alice\Documents\repo\src\lib.rs",
+            scopes: &[],
+            ..out_of_worktree_desktop
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &in_worktree_documents),
+            PolicyDecision::Allow { .. }
+        ));
     }
 }

@@ -8,8 +8,39 @@
 
 use std::fmt;
 use std::io;
-#[cfg(any(unix, test))]
-use std::path::{Path, PathBuf};
+
+/// Minimum free-space floor (`5 GB` SI, matching `Z-19` proposed value `max(5 GB, 10% of volume)`).
+pub const MIN_DISK_RESERVE_BYTES: u64 = 5_000_000_000;
+
+/// Compute the required free-space reserve `max(5 GB, 10% of volume)`.
+pub const fn compute_disk_reserve_bytes(total_bytes: u64) -> u64 {
+    let ten_percent = total_bytes / 10;
+    if ten_percent > MIN_DISK_RESERVE_BYTES {
+        ten_percent
+    } else {
+        MIN_DISK_RESERVE_BYTES
+    }
+}
+
+/// Deterministic volume quota snapshot (used for small-quota tests and isolated fixtures).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskQuotaOverride {
+    pub available_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskReserveStatus {
+    pub available_bytes: u64,
+    pub total_bytes: u64,
+    pub required_reserve_bytes: u64,
+}
+
+/// Returns true for Windows Cloud Files / OneDrive Files On-Demand reparse tags (`IO_REPARSE_TAG_CLOUD`..`IO_REPARSE_TAG_CLOUD_F` and `IO_REPARSE_TAG_CLOUD_ROOT`).
+pub const fn is_cloud_reparse_tag(reparse_tag: u32) -> bool {
+    let masked = reparse_tag & 0xFFFF_0FFF;
+    masked == 0x9000_001A || masked == 0x9000_001B
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileObjectId {
@@ -30,15 +61,29 @@ pub enum FsGateError {
     InvalidPath(String),
     InvalidName(String),
     ReparsePointRejected(String),
-    CrossVolumeRejected { expected: u64, actual: u64 },
+    CloudSyncedPlaceholderRejected {
+        path: String,
+        reparse_tag: u32,
+    },
+    CrossVolumeRejected {
+        expected: u64,
+        actual: u64,
+    },
     CaseSensitiveDirectoryNotAllowed(String),
-    HardlinkRejected { link_count: u32 },
+    HardlinkRejected {
+        link_count: u32,
+    },
     NotFound(String),
     AlreadyExists(String),
     NotAFile(String),
     NotADirectory(String),
     EscapedRoot(String),
     TargetChangedBeforeReplace(String),
+    DiskReserveExhausted {
+        available_bytes: u64,
+        required_reserve_bytes: u64,
+        write_bytes: u64,
+    },
     Io(io::Error),
 }
 
@@ -48,6 +93,10 @@ impl fmt::Display for FsGateError {
             Self::InvalidPath(msg) => write!(f, "fs-gate invalid path: {msg}"),
             Self::InvalidName(msg) => write!(f, "fs-gate invalid component name: {msg}"),
             Self::ReparsePointRejected(msg) => write!(f, "fs-gate reparse point rejected: {msg}"),
+            Self::CloudSyncedPlaceholderRejected { path, reparse_tag } => write!(
+                f,
+                "fs-gate OneDrive/cloud placeholder reparse point rejected for `{path}` (tag=0x{reparse_tag:08x}; founder allowlist required)"
+            ),
             Self::CrossVolumeRejected { expected, actual } => write!(
                 f,
                 "fs-gate cross-volume mount rejected (expected serial {expected}, actual {actual})"
@@ -65,8 +114,19 @@ impl fmt::Display for FsGateError {
             Self::NotADirectory(msg) => write!(f, "fs-gate component is not a directory: {msg}"),
             Self::EscapedRoot(msg) => write!(f, "fs-gate resolved object escaped root: {msg}"),
             Self::TargetChangedBeforeReplace(msg) => {
-                write!(f, "fs-gate target object identity changed before replace: {msg}")
+                write!(
+                    f,
+                    "fs-gate target object identity changed before replace: {msg}"
+                )
             }
+            Self::DiskReserveExhausted {
+                available_bytes,
+                required_reserve_bytes,
+                write_bytes,
+            } => write!(
+                f,
+                "fs-gate disk reserve exhausted: available={available_bytes} bytes minus write={write_bytes} bytes is below required reserve={required_reserve_bytes} bytes"
+            ),
             Self::Io(err) => write!(f, "fs-gate io error: {err}"),
         }
     }
@@ -83,6 +143,8 @@ impl From<io::Error> for FsGateError {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct FsGateBypassFlags {
     pub(crate) skip_reparse_check: bool,
+    pub(crate) skip_cloud_reparse_check: bool,
+    pub(crate) skip_disk_reserve_check: bool,
     pub(crate) skip_hardlink_check: bool,
     pub(crate) allow_ancestor_delete_share: bool,
     pub(crate) skip_name_check: bool,
@@ -185,9 +247,8 @@ fn parse_relative_components(
 
 fn temp_file_name() -> Result<String, FsGateError> {
     let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).map_err(|err| {
-        FsGateError::Io(io::Error::other(format!("getrandom failed: {err}")))
-    })?;
+    getrandom::fill(&mut bytes)
+        .map_err(|err| FsGateError::Io(io::Error::other(format!("getrandom failed: {err}"))))?;
     let mut hex = String::with_capacity(16);
     for b in bytes {
         use std::fmt::Write as _;
@@ -199,7 +260,8 @@ fn temp_file_name() -> Result<String, FsGateError> {
 #[cfg(windows)]
 mod platform {
     use super::{
-        FileObjectId, FsGateBypassFlags, FsGateError, FsGateWriteReceipt,
+        DiskQuotaOverride, DiskReserveStatus, FileObjectId, FsGateBypassFlags, FsGateError,
+        FsGateWriteReceipt, compute_disk_reserve_bytes, is_cloud_reparse_tag,
         parse_relative_components, temp_file_name,
     };
     use std::ffi::c_void;
@@ -235,6 +297,7 @@ mod platform {
     const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
     const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const NT_FILE_RENAME_INFORMATION_CLASS: u32 = 10;
+    const FILE_ATTRIBUTE_TAG_INFO_CLASS: u32 = 9;
     const FILE_ID_INFO_CLASS: u32 = 18;
     const FILE_CASE_SENSITIVE_INFO_CLASS: u32 = 71;
     const FLAG_CASE_SENSITIVE_DIR: u32 = 0x0000_0001;
@@ -305,6 +368,12 @@ mod platform {
         flags: u32,
     }
 
+    #[repr(C)]
+    struct FileAttributeTagInfo {
+        file_attributes: u32,
+        reparse_tag: u32,
+    }
+
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CreateFileW(
@@ -316,6 +385,12 @@ mod platform {
             dw_flags_and_attributes: u32,
             h_template_file: RawHandle,
         ) -> RawHandle;
+        fn GetDiskFreeSpaceExW(
+            lp_directory_name: *const u16,
+            lp_free_bytes_available_to_caller: *mut u64,
+            lp_total_number_of_bytes: *mut u64,
+            lp_total_number_of_free_bytes: *mut u64,
+        ) -> i32;
         fn GetFinalPathNameByHandleW(
             h_file: RawHandle,
             lpsz_file_path: *mut u16,
@@ -409,6 +484,8 @@ mod platform {
         root_final_prefix: String,
         root_object_id: FileObjectId,
         root_path: PathBuf,
+        allow_cloud_reparse: bool,
+        quota_override: Option<DiskQuotaOverride>,
     }
 
     fn wide_nul(path: &Path) -> Vec<u16> {
@@ -454,7 +531,9 @@ mod platform {
         }
     }
 
-    fn query_handle_info(handle: RawHandle) -> Result<(ByHandleFileInformation, FileObjectId), FsGateError> {
+    fn query_handle_info(
+        handle: RawHandle,
+    ) -> Result<(ByHandleFileInformation, FileObjectId), FsGateError> {
         // SAFETY: `handle` is an open handle and structs are zero-initialized POD.
         unsafe {
             let mut info: ByHandleFileInformation = zeroed();
@@ -600,6 +679,95 @@ mod platform {
         }
     }
 
+    fn query_reparse_tag(handle: RawHandle) -> Option<u32> {
+        // SAFETY: `handle` is an open handle and `FileAttributeTagInfo` is stack-allocated POD.
+        unsafe {
+            let mut info: FileAttributeTagInfo = zeroed();
+            let ok = GetFileInformationByHandleEx(
+                handle,
+                FILE_ATTRIBUTE_TAG_INFO_CLASS,
+                (&mut info as *mut FileAttributeTagInfo).cast::<c_void>(),
+                size_of::<FileAttributeTagInfo>() as u32,
+            );
+            if ok != 0 {
+                Some(info.reparse_tag)
+            } else {
+                None
+            }
+        }
+    }
+
+    pub(super) fn check_reparse_policy(
+        tag: Option<u32>,
+        label: &str,
+        allow_cloud_reparse: bool,
+        bypass: FsGateBypassFlags,
+    ) -> Result<(), FsGateError> {
+        if bypass.skip_reparse_check {
+            return Ok(());
+        }
+        if let Some(reparse_tag) = tag
+            && is_cloud_reparse_tag(reparse_tag)
+        {
+            if allow_cloud_reparse || bypass.skip_cloud_reparse_check {
+                return Ok(());
+            }
+            return Err(FsGateError::CloudSyncedPlaceholderRejected {
+                path: label.to_string(),
+                reparse_tag,
+            });
+        }
+        Err(FsGateError::ReparsePointRejected(label.to_string()))
+    }
+
+    pub(super) fn query_volume_space(path: &Path) -> Result<(u64, u64), FsGateError> {
+        let mut cursor = Some(path);
+        while let Some(dir) = cursor {
+            if dir.exists() {
+                let wide = wide_nul(dir);
+                let mut available: u64 = 0;
+                let mut total: u64 = 0;
+                let mut total_free: u64 = 0;
+                // SAFETY: `wide` is NUL-terminated UTF-16 and output pointers are valid stack locals.
+                let ok = unsafe {
+                    GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, &mut total_free)
+                };
+                if ok != 0 {
+                    return Ok((available, total));
+                }
+                return Err(FsGateError::Io(io::Error::last_os_error()));
+            }
+            cursor = dir.parent();
+        }
+        Err(FsGateError::NotFound(path.display().to_string()))
+    }
+
+    pub fn check_path_disk_reserve(
+        path: &Path,
+        write_bytes: u64,
+        quota_override: Option<DiskQuotaOverride>,
+        skip_check: bool,
+    ) -> Result<DiskReserveStatus, FsGateError> {
+        let (available_bytes, total_bytes) = match quota_override {
+            Some(q) => (q.available_bytes, q.total_bytes),
+            None => query_volume_space(path)?,
+        };
+        let required_reserve_bytes = compute_disk_reserve_bytes(total_bytes);
+        let status = DiskReserveStatus {
+            available_bytes,
+            total_bytes,
+            required_reserve_bytes,
+        };
+        if !skip_check && available_bytes.saturating_sub(write_bytes) < required_reserve_bytes {
+            return Err(FsGateError::DiskReserveExhausted {
+                available_bytes,
+                required_reserve_bytes,
+                write_bytes,
+            });
+        }
+        Ok(status)
+    }
+
     pub(super) fn validate_opened_handle(
         root: &FsGateRoot,
         handle: RawHandle,
@@ -607,11 +775,16 @@ mod platform {
         bypass: FsGateBypassFlags,
     ) -> Result<(ByHandleFileInformation, FileObjectId), FsGateError> {
         let (info, obj_id) = query_handle_info(handle)?;
-        if !bypass.skip_reparse_check && (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        if !bypass.skip_reparse_check
+            && (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
         {
-            return Err(FsGateError::ReparsePointRejected(
-                expected_component.unwrap_or("<root>").to_string(),
-            ));
+            let tag = query_reparse_tag(handle);
+            check_reparse_policy(
+                tag,
+                expected_component.unwrap_or("<root>"),
+                root.allow_cloud_reparse,
+                bypass,
+            )?;
         }
         if obj_id.volume_serial != root.root_object_id.volume_serial {
             return Err(FsGateError::CrossVolumeRejected {
@@ -693,6 +866,14 @@ mod platform {
 
     impl FsGateRoot {
         pub fn open(root: impl AsRef<Path>) -> Result<Self, FsGateError> {
+            Self::open_with_options(root, false, None)
+        }
+
+        pub fn open_with_options(
+            root: impl AsRef<Path>,
+            allow_cloud_reparse: bool,
+            quota_override: Option<DiskQuotaOverride>,
+        ) -> Result<Self, FsGateError> {
             let root = root.as_ref();
             let wide = wide_nul(root);
             // SAFETY: `wide` is NUL-terminated UTF-16. Handle is checked before wrapping in `OwnedHandle`.
@@ -718,9 +899,13 @@ mod platform {
             };
             let (info, root_object_id) = query_handle_info(handle.as_raw_handle())?;
             if (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                return Err(FsGateError::ReparsePointRejected(
-                    root.display().to_string(),
-                ));
+                let tag = query_reparse_tag(handle.as_raw_handle());
+                check_reparse_policy(
+                    tag,
+                    &root.display().to_string(),
+                    allow_cloud_reparse,
+                    FsGateBypassFlags::default(),
+                )?;
             }
             if (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 {
                 return Err(FsGateError::NotADirectory(root.display().to_string()));
@@ -732,7 +917,34 @@ mod platform {
                 root_final_prefix: normalize_root_prefix(&root_final),
                 root_object_id,
                 root_path: root.to_path_buf(),
+                allow_cloud_reparse,
+                quota_override,
             })
+        }
+
+        pub fn with_quota_override(mut self, quota_override: Option<DiskQuotaOverride>) -> Self {
+            self.quota_override = quota_override;
+            self
+        }
+
+        pub fn check_disk_reserve(
+            &self,
+            write_bytes: u64,
+        ) -> Result<DiskReserveStatus, FsGateError> {
+            self.check_disk_reserve_impl(write_bytes, FsGateBypassFlags::default())
+        }
+
+        pub(crate) fn check_disk_reserve_impl(
+            &self,
+            write_bytes: u64,
+            bypass: FsGateBypassFlags,
+        ) -> Result<DiskReserveStatus, FsGateError> {
+            check_path_disk_reserve(
+                &self.root_path,
+                write_bytes,
+                self.quota_override,
+                bypass.skip_disk_reserve_check,
+            )
         }
 
         pub fn root_path(&self) -> &Path {
@@ -904,6 +1116,7 @@ mod platform {
             bypass: FsGateBypassFlags,
             before_replace_hook: F,
         ) -> Result<FsGateWriteReceipt, FsGateError> {
+            self.check_disk_reserve_impl(bytes.len() as u64, bypass)?;
             let (parents, leaf) = parse_relative_components(rel_path, bypass.skip_name_check)?;
             let _guard = self.walk_parents(&parents, true, bypass)?;
             let parent_raw = _guard.parent(&self.root_handle);
@@ -1019,7 +1232,9 @@ mod platform {
                     DELETE | SYNCHRONIZE,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                     FILE_OPEN,
-                    FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+                    FILE_NON_DIRECTORY_FILE
+                        | FILE_OPEN_REPARSE_POINT
+                        | FILE_SYNCHRONOUS_IO_NONALERT,
                 )
             {
                 let _ = mark_delete_on_close(cleanup.as_raw_handle());
@@ -1041,6 +1256,7 @@ mod platform {
             bytes: &[u8],
             bypass: FsGateBypassFlags,
         ) -> Result<FileObjectId, FsGateError> {
+            self.check_disk_reserve_impl(bytes.len() as u64, bypass)?;
             let (parents, leaf) = parse_relative_components(rel_path, bypass.skip_name_check)?;
             let _guard = self.walk_parents(&parents, false, bypass)?;
             let parent_raw = _guard.parent(&self.root_handle);
@@ -1103,8 +1319,7 @@ mod platform {
         ) -> Result<FileObjectId, FsGateError> {
             let (from_parents, from_leaf) =
                 parse_relative_components(from_rel, bypass.skip_name_check)?;
-            let (to_parents, to_leaf) =
-                parse_relative_components(to_rel, bypass.skip_name_check)?;
+            let (to_parents, to_leaf) = parse_relative_components(to_rel, bypass.skip_name_check)?;
             let _from_guard = self.walk_parents(&from_parents, false, bypass)?;
             let _to_guard = self.walk_parents(&to_parents, true, bypass)?;
             let from_parent_raw = _from_guard.parent(&self.root_handle);
@@ -1140,7 +1355,12 @@ mod platform {
             {
                 return Err(FsGateError::AlreadyExists(to_rel.to_string()));
             }
-            replace_by_handle(src_handle.as_raw_handle(), to_parent_raw, &to_leaf, replace_existing)?;
+            replace_by_handle(
+                src_handle.as_raw_handle(),
+                to_parent_raw,
+                &to_leaf,
+                replace_existing,
+            )?;
             let (_, post_id) = query_handle_info(src_handle.as_raw_handle())?;
             Ok(post_id)
         }
@@ -1224,8 +1444,8 @@ mod platform {
 #[cfg(unix)]
 mod platform {
     use super::{
-        FileObjectId, FsGateBypassFlags, FsGateError, FsGateWriteReceipt,
-        parse_relative_components, temp_file_name,
+        DiskQuotaOverride, DiskReserveStatus, FileObjectId, FsGateBypassFlags, FsGateError,
+        FsGateWriteReceipt, compute_disk_reserve_bytes, parse_relative_components, temp_file_name,
     };
     use std::ffi::CString;
     use std::fs::File;
@@ -1284,15 +1504,141 @@ mod platform {
         root_fd: OwnedFd,
         root_object_id: FileObjectId,
         root_path: PathBuf,
+        #[allow(dead_code)]
+        allow_cloud_reparse: bool,
+        quota_override: Option<DiskQuotaOverride>,
+    }
+
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[repr(C)]
+    #[derive(Default)]
+    struct StatVfs {
+        f_bsize: u64,
+        f_frsize: u64,
+        f_blocks: u64,
+        f_bfree: u64,
+        f_bavail: u64,
+        f_files: u64,
+        f_ffree: u64,
+        f_favail: u64,
+        f_fsid: u64,
+        f_flag: u64,
+        f_namemax: u64,
+        __f_spare: [i32; 6],
+    }
+
+    #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
+    #[repr(C)]
+    #[derive(Default)]
+    struct StatVfs {
+        f_bsize: u64,
+        f_frsize: u64,
+        f_blocks: u32,
+        f_bfree: u32,
+        f_bavail: u32,
+        f_files: u32,
+        f_ffree: u32,
+        f_favail: u32,
+        f_fsid: u64,
+        f_flag: u64,
+        f_namemax: u64,
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    fn query_unix_volume_space(path: &Path) -> Result<DiskQuotaOverride, FsGateError> {
+        unsafe extern "C" {
+            fn statvfs(path: *const i8, buf: *mut StatVfs) -> i32;
+        }
+        let mut probe_path = if path.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            path.to_path_buf()
+        };
+        while !probe_path.exists() {
+            let Some(parent) = probe_path.parent() else {
+                break;
+            };
+            if parent.as_os_str().is_empty() {
+                probe_path = PathBuf::from(".");
+                break;
+            }
+            probe_path = parent.to_path_buf();
+        }
+        let c_path = CString::new(probe_path.as_os_str().as_bytes())
+            .map_err(|_| FsGateError::InvalidPath("NUL byte in path".to_string()))?;
+        let mut buf = StatVfs::default();
+        // SAFETY: `c_path` is a valid NUL-terminated string and `buf` is a zeroed `StatVfs` struct.
+        let rc = unsafe { statvfs(c_path.as_ptr(), &mut buf as *mut StatVfs) };
+        if rc != 0 {
+            return Err(FsGateError::Io(io::Error::last_os_error()));
+        }
+        let bsize = if buf.f_frsize > 0 {
+            buf.f_frsize
+        } else {
+            buf.f_bsize
+        };
+        Ok(DiskQuotaOverride {
+            available_bytes: u64::from(buf.f_bavail).saturating_mul(bsize),
+            total_bytes: u64::from(buf.f_blocks).saturating_mul(bsize),
+        })
+    }
+
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )))]
+    fn query_unix_volume_space(_path: &Path) -> Result<DiskQuotaOverride, FsGateError> {
+        Err(FsGateError::Io(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "volume disk reserve check unsupported on this Unix target without quota_override",
+        )))
+    }
+
+    pub fn check_path_disk_reserve(
+        path: &Path,
+        write_bytes: u64,
+        quota_override: Option<DiskQuotaOverride>,
+        skip_check: bool,
+    ) -> Result<DiskReserveStatus, FsGateError> {
+        let quota = match quota_override {
+            Some(q) => q,
+            None => query_unix_volume_space(path)?,
+        };
+        let required_reserve_bytes = compute_disk_reserve_bytes(quota.total_bytes);
+        if !skip_check && quota.available_bytes.saturating_sub(write_bytes) < required_reserve_bytes
+        {
+            return Err(FsGateError::DiskReserveExhausted {
+                available_bytes: quota.available_bytes,
+                required_reserve_bytes,
+                write_bytes,
+            });
+        }
+        Ok(DiskReserveStatus {
+            available_bytes: quota.available_bytes,
+            total_bytes: quota.total_bytes,
+            required_reserve_bytes,
+        })
     }
 
     fn cstr(s: &str) -> Result<CString, FsGateError> {
         CString::new(s).map_err(|_| FsGateError::InvalidName("NUL byte in name".to_string()))
     }
 
-    fn open_dir_at(dirfd: RawFd, comp: &str, create: bool, bypass: FsGateBypassFlags) -> Result<OwnedFd, FsGateError> {
+    fn open_dir_at(
+        dirfd: RawFd,
+        comp: &str,
+        create: bool,
+        bypass: FsGateBypassFlags,
+    ) -> Result<OwnedFd, FsGateError> {
         let cname = cstr(comp)?;
-        let nofollow = if bypass.skip_reparse_check { 0 } else { O_NOFOLLOW };
+        let nofollow = if bypass.skip_reparse_check {
+            0
+        } else {
+            O_NOFOLLOW
+        };
         let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | nofollow;
         // SAFETY: `cname` is valid NUL-terminated string.
         let mut fd = unsafe { openat(dirfd, cname.as_ptr(), flags) };
@@ -1322,11 +1668,24 @@ mod platform {
 
     impl FsGateRoot {
         pub fn open(root: impl AsRef<Path>) -> Result<Self, FsGateError> {
+            Self::open_with_options(root, false, None)
+        }
+
+        pub fn open_with_options(
+            root: impl AsRef<Path>,
+            allow_cloud_reparse: bool,
+            quota_override: Option<DiskQuotaOverride>,
+        ) -> Result<Self, FsGateError> {
             let path = root.as_ref();
             let cpath = CString::new(path.as_os_str().as_bytes())
                 .map_err(|_| FsGateError::InvalidPath("NUL byte in root path".to_string()))?;
             // SAFETY: `cpath` is valid NUL-terminated bytes.
-            let fd = unsafe { open(cpath.as_ptr(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) };
+            let fd = unsafe {
+                open(
+                    cpath.as_ptr(),
+                    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+                )
+            };
             if fd < 0 {
                 return Err(FsGateError::Io(io::Error::last_os_error()));
             }
@@ -1340,7 +1699,34 @@ mod platform {
                 root_fd: owned,
                 root_object_id,
                 root_path: path.to_path_buf(),
+                allow_cloud_reparse,
+                quota_override,
             })
+        }
+
+        pub fn with_quota_override(mut self, quota_override: Option<DiskQuotaOverride>) -> Self {
+            self.quota_override = quota_override;
+            self
+        }
+
+        pub fn check_disk_reserve(
+            &self,
+            write_bytes: u64,
+        ) -> Result<DiskReserveStatus, FsGateError> {
+            self.check_disk_reserve_impl(write_bytes, FsGateBypassFlags::default())
+        }
+
+        pub(crate) fn check_disk_reserve_impl(
+            &self,
+            write_bytes: u64,
+            bypass: FsGateBypassFlags,
+        ) -> Result<DiskReserveStatus, FsGateError> {
+            check_path_disk_reserve(
+                &self.root_path,
+                write_bytes,
+                self.quota_override,
+                bypass.skip_disk_reserve_check,
+            )
         }
 
         pub fn root_path(&self) -> &Path {
@@ -1351,10 +1737,17 @@ mod platform {
             self.root_object_id
         }
 
-        pub(super) fn walk_parents(&self, parents: &[String], create: bool, bypass: FsGateBypassFlags) -> Result<Vec<OwnedFd>, FsGateError> {
+        pub(super) fn walk_parents(
+            &self,
+            parents: &[String],
+            create: bool,
+            bypass: FsGateBypassFlags,
+        ) -> Result<Vec<OwnedFd>, FsGateError> {
             let mut guards = Vec::new();
             for comp in parents {
-                let parent_fd = guards.last().map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+                let parent_fd = guards
+                    .last()
+                    .map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
                 let dir_fd = open_dir_at(parent_fd, comp, create, bypass)?;
                 let (is_dir, obj_id) = fd_stat(dir_fd.as_raw_fd())?;
                 if !is_dir {
@@ -1375,16 +1768,26 @@ mod platform {
             self.stat_object_impl(rel_path, FsGateBypassFlags::default())
         }
 
-        pub(crate) fn stat_object_impl(&self, rel_path: &str, bypass: FsGateBypassFlags) -> Result<Option<FileObjectId>, FsGateError> {
+        pub(crate) fn stat_object_impl(
+            &self,
+            rel_path: &str,
+            bypass: FsGateBypassFlags,
+        ) -> Result<Option<FileObjectId>, FsGateError> {
             let (parents, leaf) = parse_relative_components(rel_path, bypass.skip_name_check)?;
             let guards = match self.walk_parents(&parents, false, bypass) {
                 Ok(g) => g,
                 Err(FsGateError::NotFound(_)) => return Ok(None),
                 Err(err) => return Err(err),
             };
-            let parent_fd = guards.last().map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+            let parent_fd = guards
+                .last()
+                .map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
             let cname = cstr(&leaf)?;
-            let nofollow = if bypass.skip_reparse_check { 0 } else { O_NOFOLLOW };
+            let nofollow = if bypass.skip_reparse_check {
+                0
+            } else {
+                O_NOFOLLOW
+            };
             // SAFETY: valid descriptors and CString.
             let fd = unsafe { openat(parent_fd, cname.as_ptr(), O_RDONLY | O_CLOEXEC | nofollow) };
             if fd < 0 {
@@ -1403,16 +1806,31 @@ mod platform {
             Ok(Some(id))
         }
 
-        pub fn read_bytes(&self, rel_path: &str, reject_hardlinks: bool) -> Result<(Vec<u8>, FileObjectId), FsGateError> {
+        pub fn read_bytes(
+            &self,
+            rel_path: &str,
+            reject_hardlinks: bool,
+        ) -> Result<(Vec<u8>, FileObjectId), FsGateError> {
             self.read_bytes_impl(rel_path, reject_hardlinks, FsGateBypassFlags::default())
         }
 
-        pub(crate) fn read_bytes_impl(&self, rel_path: &str, reject_hardlinks: bool, bypass: FsGateBypassFlags) -> Result<(Vec<u8>, FileObjectId), FsGateError> {
+        pub(crate) fn read_bytes_impl(
+            &self,
+            rel_path: &str,
+            reject_hardlinks: bool,
+            bypass: FsGateBypassFlags,
+        ) -> Result<(Vec<u8>, FileObjectId), FsGateError> {
             let (parents, leaf) = parse_relative_components(rel_path, bypass.skip_name_check)?;
             let guards = self.walk_parents(&parents, false, bypass)?;
-            let parent_fd = guards.last().map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+            let parent_fd = guards
+                .last()
+                .map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
             let cname = cstr(&leaf)?;
-            let nofollow = if bypass.skip_reparse_check { 0 } else { O_NOFOLLOW };
+            let nofollow = if bypass.skip_reparse_check {
+                0
+            } else {
+                O_NOFOLLOW
+            };
             // SAFETY: valid fd and cname.
             let fd = unsafe { openat(parent_fd, cname.as_ptr(), O_RDONLY | O_CLOEXEC | nofollow) };
             if fd < 0 {
@@ -1429,7 +1847,9 @@ mod platform {
                 return Err(FsGateError::NotAFile(rel_path.to_string()));
             }
             if reject_hardlinks && !bypass.skip_hardlink_check && id.link_count > 1 {
-                return Err(FsGateError::HardlinkRejected { link_count: id.link_count });
+                return Err(FsGateError::HardlinkRejected {
+                    link_count: id.link_count,
+                });
             }
             let mut file = File::from(owned);
             let mut buf = Vec::new();
@@ -1437,8 +1857,19 @@ mod platform {
             Ok((buf, id))
         }
 
-        pub fn write_atomic(&self, rel_path: &str, bytes: &[u8], expected_preimage: Option<FileObjectId>) -> Result<FsGateWriteReceipt, FsGateError> {
-            self.write_atomic_impl(rel_path, bytes, expected_preimage, FsGateBypassFlags::default(), || {})
+        pub fn write_atomic(
+            &self,
+            rel_path: &str,
+            bytes: &[u8],
+            expected_preimage: Option<FileObjectId>,
+        ) -> Result<FsGateWriteReceipt, FsGateError> {
+            self.write_atomic_impl(
+                rel_path,
+                bytes,
+                expected_preimage,
+                FsGateBypassFlags::default(),
+                || {},
+            )
         }
 
         pub(crate) fn write_atomic_impl<F: FnOnce()>(
@@ -1449,18 +1880,32 @@ mod platform {
             bypass: FsGateBypassFlags,
             before_replace_hook: F,
         ) -> Result<FsGateWriteReceipt, FsGateError> {
+            self.check_disk_reserve_impl(bytes.len() as u64, bypass)?;
             let (parents, leaf) = parse_relative_components(rel_path, bypass.skip_name_check)?;
             let guards = self.walk_parents(&parents, true, bypass)?;
-            let parent_fd = guards.last().map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+            let parent_fd = guards
+                .last()
+                .map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
             let initial_preimage = self.stat_object_impl(rel_path, bypass)?;
-            if let Some(expected) = expected_preimage && initial_preimage != Some(expected) {
-                return Err(FsGateError::TargetChangedBeforeReplace(rel_path.to_string()));
+            if let Some(expected) = expected_preimage
+                && initial_preimage != Some(expected)
+            {
+                return Err(FsGateError::TargetChangedBeforeReplace(
+                    rel_path.to_string(),
+                ));
             }
             let tmp_name = temp_file_name()?;
             let ctmp = cstr(&tmp_name)?;
             let cleaf = cstr(&leaf)?;
             // SAFETY: creating exclusive temp file under validated parent fd.
-            let fd = unsafe { openat(parent_fd, ctmp.as_ptr(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o644) };
+            let fd = unsafe {
+                openat(
+                    parent_fd,
+                    ctmp.as_ptr(),
+                    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+                    0o644,
+                )
+            };
             if fd < 0 {
                 return Err(FsGateError::Io(io::Error::last_os_error()));
             }
@@ -1474,33 +1919,71 @@ mod platform {
                 let current_id = self.stat_object_impl(rel_path, bypass)?;
                 if current_id != initial_preimage {
                     // SAFETY: remove orphaned temp file cleanly.
-                    unsafe { unlinkat(parent_fd, ctmp.as_ptr(), 0); }
-                    return Err(FsGateError::TargetChangedBeforeReplace(rel_path.to_string()));
+                    unsafe {
+                        unlinkat(parent_fd, ctmp.as_ptr(), 0);
+                    }
+                    return Err(FsGateError::TargetChangedBeforeReplace(
+                        rel_path.to_string(),
+                    ));
                 }
             }
             // SAFETY: both parent_fd and names validated.
             let rc = unsafe { renameat(parent_fd, ctmp.as_ptr(), parent_fd, cleaf.as_ptr()) };
             if rc != 0 {
-                unsafe { unlinkat(parent_fd, ctmp.as_ptr(), 0); }
+                unsafe {
+                    unlinkat(parent_fd, ctmp.as_ptr(), 0);
+                }
                 return Err(FsGateError::Io(io::Error::last_os_error()));
             }
-            let post_object_id = self.stat_object_impl(rel_path, bypass)?.ok_or_else(|| FsGateError::NotFound(rel_path.to_string()))?;
-            Ok(FsGateWriteReceipt { preimage_object_id: initial_preimage, staged_object_id, post_object_id })
+            let post_object_id = self
+                .stat_object_impl(rel_path, bypass)?
+                .ok_or_else(|| FsGateError::NotFound(rel_path.to_string()))?;
+            Ok(FsGateWriteReceipt {
+                preimage_object_id: initial_preimage,
+                staged_object_id,
+                post_object_id,
+            })
         }
 
-        pub fn write_in_place_checked(&self, rel_path: &str, bytes: &[u8]) -> Result<FileObjectId, FsGateError> {
+        pub fn write_in_place_checked(
+            &self,
+            rel_path: &str,
+            bytes: &[u8],
+        ) -> Result<FileObjectId, FsGateError> {
             self.write_in_place_checked_impl(rel_path, bytes, FsGateBypassFlags::default())
         }
 
-        pub(crate) fn write_in_place_checked_impl(&self, rel_path: &str, bytes: &[u8], bypass: FsGateBypassFlags) -> Result<FileObjectId, FsGateError> {
+        pub(crate) fn write_in_place_checked_impl(
+            &self,
+            rel_path: &str,
+            bytes: &[u8],
+            bypass: FsGateBypassFlags,
+        ) -> Result<FileObjectId, FsGateError> {
+            self.check_disk_reserve_impl(bytes.len() as u64, bypass)?;
             let (parents, leaf) = parse_relative_components(rel_path, bypass.skip_name_check)?;
             let guards = self.walk_parents(&parents, false, bypass)?;
-            let parent_fd = guards.last().map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+            let parent_fd = guards
+                .last()
+                .map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
             let cname = cstr(&leaf)?;
-            let trunc = if bypass.truncate_before_validate { O_TRUNC } else { 0 };
-            let nofollow = if bypass.skip_reparse_check { 0 } else { O_NOFOLLOW };
+            let trunc = if bypass.truncate_before_validate {
+                O_TRUNC
+            } else {
+                0
+            };
+            let nofollow = if bypass.skip_reparse_check {
+                0
+            } else {
+                O_NOFOLLOW
+            };
             // SAFETY: valid descriptor and cname.
-            let fd = unsafe { openat(parent_fd, cname.as_ptr(), O_RDWR | O_CLOEXEC | nofollow | trunc) };
+            let fd = unsafe {
+                openat(
+                    parent_fd,
+                    cname.as_ptr(),
+                    O_RDWR | O_CLOEXEC | nofollow | trunc,
+                )
+            };
             if fd < 0 {
                 return Err(FsGateError::Io(io::Error::last_os_error()));
             }
@@ -1511,7 +1994,9 @@ mod platform {
                 return Err(FsGateError::NotAFile(rel_path.to_string()));
             }
             if !bypass.skip_hardlink_check && id.link_count > 1 {
-                return Err(FsGateError::HardlinkRejected { link_count: id.link_count });
+                return Err(FsGateError::HardlinkRejected {
+                    link_count: id.link_count,
+                });
             }
             let mut file = File::from(owned);
             file.set_len(0)?;
@@ -1521,17 +2006,38 @@ mod platform {
             Ok(post_id)
         }
 
-        pub fn rename_within_root(&self, from_rel: &str, to_rel: &str, replace_existing: bool) -> Result<FileObjectId, FsGateError> {
-            self.rename_within_root_impl(from_rel, to_rel, replace_existing, FsGateBypassFlags::default())
+        pub fn rename_within_root(
+            &self,
+            from_rel: &str,
+            to_rel: &str,
+            replace_existing: bool,
+        ) -> Result<FileObjectId, FsGateError> {
+            self.rename_within_root_impl(
+                from_rel,
+                to_rel,
+                replace_existing,
+                FsGateBypassFlags::default(),
+            )
         }
 
-        pub(crate) fn rename_within_root_impl(&self, from_rel: &str, to_rel: &str, replace_existing: bool, bypass: FsGateBypassFlags) -> Result<FileObjectId, FsGateError> {
-            let (from_parents, from_leaf) = parse_relative_components(from_rel, bypass.skip_name_check)?;
+        pub(crate) fn rename_within_root_impl(
+            &self,
+            from_rel: &str,
+            to_rel: &str,
+            replace_existing: bool,
+            bypass: FsGateBypassFlags,
+        ) -> Result<FileObjectId, FsGateError> {
+            let (from_parents, from_leaf) =
+                parse_relative_components(from_rel, bypass.skip_name_check)?;
             let (to_parents, to_leaf) = parse_relative_components(to_rel, bypass.skip_name_check)?;
             let from_guards = self.walk_parents(&from_parents, false, bypass)?;
             let to_guards = self.walk_parents(&to_parents, true, bypass)?;
-            let from_fd = from_guards.last().map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
-            let to_fd = to_guards.last().map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+            let from_fd = from_guards
+                .last()
+                .map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+            let to_fd = to_guards
+                .last()
+                .map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
             if !replace_existing && self.stat_object_impl(to_rel, bypass)?.is_some() {
                 return Err(FsGateError::AlreadyExists(to_rel.to_string()));
             }
@@ -1542,21 +2048,37 @@ mod platform {
             if rc != 0 {
                 return Err(FsGateError::Io(io::Error::last_os_error()));
             }
-            self.stat_object_impl(to_rel, bypass)?.ok_or_else(|| FsGateError::NotFound(to_rel.to_string()))
+            self.stat_object_impl(to_rel, bypass)?
+                .ok_or_else(|| FsGateError::NotFound(to_rel.to_string()))
         }
 
-        pub fn delete_file(&self, rel_path: &str, expected_preimage: Option<FileObjectId>) -> Result<(), FsGateError> {
+        pub fn delete_file(
+            &self,
+            rel_path: &str,
+            expected_preimage: Option<FileObjectId>,
+        ) -> Result<(), FsGateError> {
             self.delete_file_impl(rel_path, expected_preimage, FsGateBypassFlags::default())
         }
 
-        pub(crate) fn delete_file_impl(&self, rel_path: &str, expected_preimage: Option<FileObjectId>, bypass: FsGateBypassFlags) -> Result<(), FsGateError> {
+        pub(crate) fn delete_file_impl(
+            &self,
+            rel_path: &str,
+            expected_preimage: Option<FileObjectId>,
+            bypass: FsGateBypassFlags,
+        ) -> Result<(), FsGateError> {
             let (parents, leaf) = parse_relative_components(rel_path, bypass.skip_name_check)?;
             let guards = self.walk_parents(&parents, false, bypass)?;
-            let parent_fd = guards.last().map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
-            if let Some(expected) = expected_preimage && !bypass.skip_final_object_id_recheck {
+            let parent_fd = guards
+                .last()
+                .map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+            if let Some(expected) = expected_preimage
+                && !bypass.skip_final_object_id_recheck
+            {
                 let current = self.stat_object_impl(rel_path, bypass)?;
                 if current != Some(expected) {
-                    return Err(FsGateError::TargetChangedBeforeReplace(rel_path.to_string()));
+                    return Err(FsGateError::TargetChangedBeforeReplace(
+                        rel_path.to_string(),
+                    ));
                 }
             }
             let cleaf = cstr(&leaf)?;
@@ -1570,18 +2092,25 @@ mod platform {
     }
 }
 
-pub use platform::FsGateRoot;
+pub use platform::{FsGateRoot, check_path_disk_reserve};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    const HEALTHY_TEST_QUOTA: Option<DiskQuotaOverride> = Some(DiskQuotaOverride {
+        available_bytes: 50_000_000_000,
+        total_bytes: 200_000_000_000,
+    });
 
     static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
     fn temp_workspace(label: &str) -> PathBuf {
         let id = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::temp_dir().join(format!("zain-fsg-unit-{label}-{}-{id}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("zain-fsg-unit-{label}-{}-{id}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("root")).expect("create root");
         std::fs::create_dir_all(base.join("outside")).expect("create outside");
@@ -1614,7 +2143,8 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside_dir, root_dir.join("escape")).expect("symlink");
 
-        let gate = FsGateRoot::open(&root_dir).expect("open root");
+        let gate =
+            FsGateRoot::open_with_options(&root_dir, false, HEALTHY_TEST_QUOTA).expect("open root");
         let blocked = gate
             .write_atomic("escape/pwn.txt", b"hijack", None)
             .expect_err("junction write must be refused");
@@ -1647,7 +2177,8 @@ mod tests {
         std::fs::create_dir_all(root_dir.join("anc/deep")).expect("create nested");
         std::fs::write(root_dir.join("anc/deep/target.txt"), b"precious").expect("seed target");
 
-        let gate = FsGateRoot::open(&root_dir).expect("open gate");
+        let gate =
+            FsGateRoot::open_with_options(&root_dir, false, HEALTHY_TEST_QUOTA).expect("open gate");
 
         // FSG-05: hardlinked confidential read + in-place write reject; fresh replace leaves outside intact.
         assert!(matches!(
@@ -1715,8 +2246,13 @@ mod tests {
                 None,
                 FsGateBypassFlags::default(),
                 || {
-                    assert!(std::fs::rename(root_dir.join("anc"), root_dir.join("anc_moved")).is_err());
-                    assert!(std::fs::rename(root_dir.join("anc/deep"), root_dir.join("anc/deep_moved")).is_err());
+                    assert!(
+                        std::fs::rename(root_dir.join("anc"), root_dir.join("anc_moved")).is_err()
+                    );
+                    assert!(
+                        std::fs::rename(root_dir.join("anc/deep"), root_dir.join("anc/deep_moved"))
+                            .is_err()
+                    );
                 },
             );
             assert!(res.is_ok());
@@ -1752,7 +2288,10 @@ mod tests {
                 },
             )
             .expect_err("FSG-08 must detect concurrent target replacement");
-        assert!(matches!(swap_err, FsGateError::TargetChangedBeforeReplace(_)));
+        assert!(matches!(
+            swap_err,
+            FsGateError::TargetChangedBeforeReplace(_)
+        ));
         assert_eq!(
             std::fs::read(root_dir.join("anc/deep/target.txt")).expect("read swapped"),
             b"concurrent-swapper"
@@ -1780,11 +2319,8 @@ mod tests {
         );
 
         // FSG-09: failed validation never truncates existing target, whereas truncate_before_validate destroys it.
-        std::fs::hard_link(
-            &outside_file,
-            root_dir.join("anc/deep/hard_trunc.txt"),
-        )
-        .expect("hardlink trunc");
+        std::fs::hard_link(&outside_file, root_dir.join("anc/deep/hard_trunc.txt"))
+            .expect("hardlink trunc");
         assert!(matches!(
             gate.write_in_place_checked("anc/deep/hard_trunc.txt", b"new"),
             Err(FsGateError::HardlinkRejected { .. })
@@ -1802,7 +2338,9 @@ mod tests {
             Err(FsGateError::HardlinkRejected { .. })
         ));
         assert!(
-            std::fs::read(&outside_file).expect("truncated by mutant").is_empty(),
+            std::fs::read(&outside_file)
+                .expect("truncated by mutant")
+                .is_empty(),
             "mutation control: truncate_before_validate destroys target before validation fails"
         );
 
@@ -1859,7 +2397,11 @@ mod tests {
             )
             .expect("seed long filename");
             let guard_dir = gate
-                .walk_parents(&["anc".into(), "deep".into()], false, FsGateBypassFlags::default())
+                .walk_parents(
+                    &["anc".into(), "deep".into()],
+                    false,
+                    FsGateBypassFlags::default(),
+                )
                 .expect("walk anc/deep");
             let h_file = platform::nt_open_relative(
                 guard_dir.parent(&gate.root_handle),
@@ -1903,5 +2445,171 @@ mod tests {
 
         drop(gate);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn disk_reserve_stop_small_quota_and_10pct_with_mutation_control() {
+        assert_eq!(
+            compute_disk_reserve_bytes(20_000_000_000),
+            MIN_DISK_RESERVE_BYTES
+        );
+        assert_eq!(compute_disk_reserve_bytes(100_000_000_000), 10_000_000_000);
+
+        let base = temp_workspace("quota");
+        let root_dir = base.join("root");
+
+        // Case 1: 20 GB volume -> reserve 5 GB; 4 GB available must stop write_atomic.
+        let low_gate = FsGateRoot::open_with_options(
+            &root_dir,
+            false,
+            Some(DiskQuotaOverride {
+                available_bytes: 4_000_000_000,
+                total_bytes: 20_000_000_000,
+            }),
+        )
+        .expect("open low-quota gate");
+        let err_5gb = low_gate
+            .write_atomic("blocked.txt", b"should-not-write", None)
+            .expect_err("Z-19 R1: free space < 5 GB floor must stop write_atomic");
+        assert!(matches!(
+            err_5gb,
+            FsGateError::DiskReserveExhausted {
+                available_bytes: 4_000_000_000,
+                required_reserve_bytes: 5_000_000_000,
+                ..
+            }
+        ));
+        assert!(!root_dir.join("blocked.txt").exists());
+
+        // Case 2: 100 GB volume -> reserve 10% (10 GB); 9 GB available stops write_atomic & write_in_place.
+        let pct_gate = FsGateRoot::open_with_options(
+            &root_dir,
+            false,
+            Some(DiskQuotaOverride {
+                available_bytes: 9_000_000_000,
+                total_bytes: 100_000_000_000,
+            }),
+        )
+        .expect("open 10pct-quota gate");
+        let err_10pct = pct_gate
+            .write_atomic("blocked_pct.txt", b"should-not-write", None)
+            .expect_err("Z-19 R1: free space < 10% reserve must stop write_atomic");
+        assert!(matches!(
+            err_10pct,
+            FsGateError::DiskReserveExhausted {
+                required_reserve_bytes: 10_000_000_000,
+                ..
+            }
+        ));
+
+        // Mutation control: skip_disk_reserve_check exposes write under exhausted quota.
+        let bypass = FsGateBypassFlags {
+            skip_disk_reserve_check: true,
+            ..Default::default()
+        };
+        pct_gate
+            .write_atomic_impl("bypassed.txt", b"mutant-wrote", None, bypass, || {})
+            .expect("mutation control: skipping disk reserve guard allows write below reserve");
+        assert!(root_dir.join("bypassed.txt").exists());
+
+        assert!(matches!(
+            pct_gate.write_in_place_checked("bypassed.txt", b"inplace-blocked"),
+            Err(FsGateError::DiskReserveExhausted { .. })
+        ));
+        assert_eq!(
+            std::fs::read(root_dir.join("bypassed.txt")).expect("read bypassed"),
+            b"mutant-wrote"
+        );
+
+        drop(pct_gate);
+        drop(low_gate);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cloud_reparse_tag_classification_and_rejection_with_mutation_control() {
+        assert!(is_cloud_reparse_tag(0x9000_001A));
+        assert!(is_cloud_reparse_tag(0x9000_301A));
+        assert!(is_cloud_reparse_tag(0x9000_F01A));
+        assert!(!is_cloud_reparse_tag(0xA000_0003)); // mount point / junction
+        assert!(!is_cloud_reparse_tag(0xA000_000C)); // symlink
+
+        // Cloud Files reparse tag rejected in R1 by default.
+        let denied = platform::check_reparse_policy(
+            Some(0x9000_301A),
+            "placeholder.txt",
+            false,
+            FsGateBypassFlags::default(),
+        )
+        .expect_err("Z-19 R3: cloud reparse point must be rejected by default");
+        assert!(matches!(
+            denied,
+            FsGateError::CloudSyncedPlaceholderRejected {
+                reparse_tag: 0x9000_301A,
+                ..
+            }
+        ));
+
+        // Explicit founder cloud reparse allowlist permits cloud placeholder tag...
+        platform::check_reparse_policy(
+            Some(0x9000_301A),
+            "placeholder.txt",
+            true,
+            FsGateBypassFlags::default(),
+        )
+        .expect("founder allowlisted cloud reparse permitted");
+
+        // ...while still refusing non-cloud reparse tags (junctions / symlinks) even when allow_cloud_reparse=true!
+        assert!(matches!(
+            platform::check_reparse_policy(
+                Some(0xA000_0003),
+                "junc",
+                true,
+                FsGateBypassFlags::default(),
+            ),
+            Err(FsGateError::ReparsePointRejected(_))
+        ));
+        assert!(matches!(
+            platform::check_reparse_policy(
+                Some(0xA000_000C),
+                "sym",
+                true,
+                FsGateBypassFlags::default(),
+            ),
+            Err(FsGateError::ReparsePointRejected(_))
+        ));
+
+        // Explicit founder allowlist also permits IO_REPARSE_TAG_CLOUD_ROOT (0x9000_001B)...
+        assert!(super::is_cloud_reparse_tag(0x9000_001A));
+        assert!(super::is_cloud_reparse_tag(0x9000_001B));
+        assert!(!super::is_cloud_reparse_tag(0xA000_0003));
+        assert!(!super::is_cloud_reparse_tag(0xA000_000C));
+        platform::check_reparse_policy(
+            Some(0x9000_001B),
+            "cloud-root",
+            false,
+            FsGateBypassFlags::default(),
+        )
+        .expect_err("Z-19 R3: cloud root reparse tag must be rejected by default");
+        platform::check_reparse_policy(
+            Some(0x9000_001B),
+            "cloud-root",
+            true,
+            FsGateBypassFlags::default(),
+        )
+        .expect("founder allowlisted cloud root reparse permitted");
+
+        // Mutation control: skipping cloud reparse check permits placeholder even when allow_cloud_reparse=false.
+        platform::check_reparse_policy(
+            Some(0x9000_001A),
+            "placeholder.txt",
+            false,
+            FsGateBypassFlags {
+                skip_cloud_reparse_check: true,
+                ..Default::default()
+            },
+        )
+        .expect("Z-19 mutation control: skip_cloud_reparse_check bypasses cloud reparse rejection");
     }
 }

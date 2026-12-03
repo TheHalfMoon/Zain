@@ -586,9 +586,11 @@ export const make = Effect.gen(function* () {
           });
         }
 
+        const gitCommonDir = yield* resolveWorkspaceGitCommonDir(input.cwd);
         return yield* CheckpointSelectionRestore.rejectCheckpointSelection({
           cwd: input.cwd,
           relativePath: input.relativePath,
+          gitCommonDir,
           checkpointContent,
           selection: input.selection,
         }).pipe(

@@ -52,7 +52,9 @@ impl fmt::Display for ProcessHostError {
         match self {
             Self::InvalidArgument(msg) => write!(f, "process-host invalid argument: {msg}"),
             Self::NotInJob => write!(f, "process-host spawned child not inside job object"),
-            Self::UnsupportedPlatform => write!(f, "process-host containment unsupported on platform"),
+            Self::UnsupportedPlatform => {
+                write!(f, "process-host containment unsupported on platform")
+            }
             Self::ProcessCreationFailed(err) => write!(f, "process-host spawn failed: {err}"),
             Self::Io(err) => write!(f, "process-host io error: {err}"),
         }
@@ -81,7 +83,11 @@ fn tokenize_command_words(input: &str) -> Vec<String> {
     input
         .to_ascii_lowercase()
         .split(|c: char| {
-            c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '&' | '|' | '(' | ')' | '/' | '\\' | '=' | ',')
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\'' | ';' | '&' | '|' | '(' | ')' | '/' | '\\' | '=' | ','
+                )
         })
         .filter(|s| !s.is_empty())
         .map(str::to_string)
@@ -96,7 +102,9 @@ pub fn classify_escape_risk(program: &str, args: &[String]) -> Option<&'static s
         tokens.extend(tokenize_command_words(arg));
     }
     let args_lower = args.join(" ").to_ascii_lowercase();
-    if tokens.iter().any(|t| matches!(t.as_str(), "wmic" | "wmic.exe"))
+    if tokens
+        .iter()
+        .any(|t| matches!(t.as_str(), "wmic" | "wmic.exe"))
         || args_lower.contains("win32_process")
         || args_lower.contains("root\\cimv2")
         || args_lower.contains("root/cimv2")
@@ -327,6 +335,7 @@ mod platform {
             dw_flags: u32,
             ph_pc: *mut RawHandle,
         ) -> i32;
+        fn ResizePseudoConsole(h_pc: RawHandle, size: Coord) -> i32;
         fn ClosePseudoConsole(h_pc: RawHandle);
     }
 
@@ -441,7 +450,12 @@ mod platform {
             return Err(ProcessHostError::Io(io::Error::last_os_error()));
         }
         // SAFETY: `CreatePipe` returned owned handles.
-        unsafe { Ok((OwnedHandle::from_raw_handle(r), OwnedHandle::from_raw_handle(w))) }
+        unsafe {
+            Ok((
+                OwnedHandle::from_raw_handle(r),
+                OwnedHandle::from_raw_handle(w),
+            ))
+        }
     }
 
     fn set_inheritable(handle: &OwnedHandle) -> Result<(), ProcessHostError> {
@@ -597,8 +611,16 @@ mod platform {
             let mut pseudo_guard: Option<PseudoConsoleGuard> = None;
 
             if opts.conpty {
-                let cols = if opts.conpty_cols == 0 { 80 } else { opts.conpty_cols };
-                let rows = if opts.conpty_rows == 0 { 25 } else { opts.conpty_rows };
+                let cols = if opts.conpty_cols == 0 {
+                    80
+                } else {
+                    opts.conpty_cols
+                };
+                let rows = if opts.conpty_rows == 0 {
+                    25
+                } else {
+                    opts.conpty_rows
+                };
                 let coord = Coord {
                     x: cols as i16,
                     y: rows as i16,
@@ -753,7 +775,11 @@ mod platform {
             let mut in_job: i32 = 0;
             // SAFETY: verify `IsProcessInJob` before resuming suspended child thread.
             let ok_in_job = unsafe {
-                IsProcessInJob(proc_handle.as_raw_handle(), job.as_raw_handle(), &mut in_job)
+                IsProcessInJob(
+                    proc_handle.as_raw_handle(),
+                    job.as_raw_handle(),
+                    &mut in_job,
+                )
             };
             if ok_in_job == 0 || in_job == 0 {
                 // SAFETY: clean up child & job on failed verification.
@@ -822,6 +848,29 @@ mod platform {
 
         pub fn release_pseudo_console(&mut self) {
             self.pseudo_console.take();
+        }
+
+        pub fn resize_pseudo_console(&self, cols: u16, rows: u16) -> Result<(), ProcessHostError> {
+            let Some(pc) = &self.pseudo_console else {
+                return Err(ProcessHostError::InvalidArgument(
+                    "child does not have an active pseudo console".to_string(),
+                ));
+            };
+            if cols == 0 || rows == 0 {
+                return Err(ProcessHostError::InvalidArgument(
+                    "pseudo console dimensions must be non-zero".to_string(),
+                ));
+            }
+            let coord = Coord {
+                x: cols.min(i16::MAX as u16) as i16,
+                y: rows.min(i16::MAX as u16) as i16,
+            };
+            // SAFETY: `pc.h_pc` is a live `HPCON` owned by `self.pseudo_console`.
+            let hr = unsafe { ResizePseudoConsole(pc.h_pc, coord) };
+            if hr != 0 {
+                return Err(ProcessHostError::Io(io::Error::from_raw_os_error(hr)));
+            }
+            Ok(())
         }
 
         pub fn wait_timeout(&self, timeout_ms: u32) -> Result<Option<u32>, ProcessHostError> {
@@ -906,7 +955,11 @@ mod platform {
         identities: &[ProcessIdentity],
         escape_flagged: bool,
     ) -> QuiescenceStatus {
-        attest_quiescence_impl(identities, escape_flagged, ProcessHostBypassFlags::default())
+        attest_quiescence_impl(
+            identities,
+            escape_flagged,
+            ProcessHostBypassFlags::default(),
+        )
     }
 
     pub(crate) fn attest_quiescence_impl(
@@ -952,7 +1005,8 @@ mod platform {
                 let waited = WaitForSingleObject(handle.as_raw_handle(), 0);
                 let mut code = 0u32;
                 let got_code = GetExitCodeProcess(handle.as_raw_handle(), &mut code) != 0;
-                if waited != WAIT_OBJECT_0 || (got_code && code == STILL_ACTIVE && waited != WAIT_OBJECT_0)
+                if waited != WAIT_OBJECT_0
+                    || (got_code && code == STILL_ACTIVE && waited != WAIT_OBJECT_0)
                 {
                     return QuiescenceStatus::Running;
                 }
@@ -1045,7 +1099,9 @@ mod platform {
                 cmd.env_clear();
             }
             cmd.envs(&opts.env);
-            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
             // SAFETY: pre_exec calls async-signal-safe `setpgid(0, 0)`.
             unsafe {
                 cmd.pre_exec(|| {
@@ -1056,11 +1112,16 @@ mod platform {
                     Ok(())
                 });
             }
-            let child = cmd.spawn().map_err(ProcessHostError::ProcessCreationFailed)?;
+            let child = cmd
+                .spawn()
+                .map_err(ProcessHostError::ProcessCreationFailed)?;
             let pid = child.id();
             Ok(Self {
                 child: Arc::new(std::sync::Mutex::new(child)),
-                identity: ProcessIdentity { pid, creation_time_100ns: 0 },
+                identity: ProcessIdentity {
+                    pid,
+                    creation_time_100ns: 0,
+                },
                 stdin_writer: None,
                 stdout_reader: None,
                 stderr_reader: None,
@@ -1097,6 +1158,14 @@ mod platform {
         }
 
         pub fn release_pseudo_console(&mut self) {}
+
+        pub fn resize_pseudo_console(
+            &self,
+            _cols: u16,
+            _rows: u16,
+        ) -> Result<(), ProcessHostError> {
+            Ok(())
+        }
     }
 
     pub fn spawn_parent_death_watchdog(
@@ -1110,7 +1179,11 @@ mod platform {
         identities: &[ProcessIdentity],
         escape_flagged: bool,
     ) -> QuiescenceStatus {
-        attest_quiescence_impl(identities, escape_flagged, ProcessHostBypassFlags::default())
+        attest_quiescence_impl(
+            identities,
+            escape_flagged,
+            ProcessHostBypassFlags::default(),
+        )
     }
 
     pub(crate) fn attest_quiescence_impl(
@@ -1139,7 +1212,9 @@ mod platform {
     }
 }
 
-pub use platform::{JobContainedChild, ProcessWaitHandle, attest_quiescence, spawn_parent_death_watchdog};
+pub use platform::{
+    JobContainedChild, ProcessWaitHandle, attest_quiescence, spawn_parent_death_watchdog,
+};
 
 #[cfg(all(test, windows))]
 mod tests {
@@ -1201,10 +1276,15 @@ mod tests {
         // Close ONLY the job handle (`KILL_ON_JOB_CLOSE` kills without `TerminateJobObject`).
         child.close_job_only_for_test();
         let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline && attest_quiescence(&[id], false) == QuiescenceStatus::Running {
+        while Instant::now() < deadline
+            && attest_quiescence(&[id], false) == QuiescenceStatus::Running
+        {
             std::thread::sleep(Duration::from_millis(25));
         }
-        assert_eq!(attest_quiescence(&[id], false), QuiescenceStatus::Terminated);
+        assert_eq!(
+            attest_quiescence(&[id], false),
+            QuiescenceStatus::Terminated
+        );
 
         // PH-01 mutation control: disabling KILL_ON_JOB_CLOSE leaves child alive after job handle closes!
         let mut mutant_child = JobContainedChild::spawn_impl(
@@ -1237,7 +1317,9 @@ mod tests {
         opts.conpty = true;
         let conpty_child = JobContainedChild::spawn(&opts).expect("ConPTY + Job spawn succeeds");
         let conpty_id = conpty_child.identity();
-        conpty_child.terminate_tree().expect("terminate ConPTY tree");
+        conpty_child
+            .terminate_tree()
+            .expect("terminate ConPTY tree");
         drop(conpty_child);
         let conpty_deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < conpty_deadline
@@ -1245,7 +1327,10 @@ mod tests {
         {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(attest_quiescence(&[conpty_id], false), QuiescenceStatus::Terminated);
+        assert_eq!(
+            attest_quiescence(&[conpty_id], false),
+            QuiescenceStatus::Terminated
+        );
     }
 
     #[test]
@@ -1261,7 +1346,15 @@ mod tests {
             let hval: usize = raw_str.to_string_lossy().parse().expect("handle usize");
             let mut buf = [0u8; 32];
             let mut read = 0u32;
-            let ok = unsafe { ReadFile(hval as RawHandle, buf.as_mut_ptr(), 32, &mut read, std::ptr::null_mut()) };
+            let ok = unsafe {
+                ReadFile(
+                    hval as RawHandle,
+                    buf.as_mut_ptr(),
+                    32,
+                    &mut read,
+                    std::ptr::null_mut(),
+                )
+            };
             if ok != 0 && read > 0 {
                 std::process::exit(42); // Inherited secret pipe read succeeded!
             }
@@ -1280,8 +1373,14 @@ mod tests {
         };
         ph03_opts.env.insert("ZAIN_PH03_PROBE".into(), "1".into());
         let child_safe = JobContainedChild::spawn(&ph03_opts).expect("spawn ph03 safe");
-        let code_safe = child_safe.wait_timeout(5000).expect("wait").expect("exited");
-        assert_eq!(code_safe, 5, "PH-03 must refuse CREATE_BREAKAWAY_FROM_JOB with exit=5");
+        let code_safe = child_safe
+            .wait_timeout(5000)
+            .expect("wait")
+            .expect("exited");
+        assert_eq!(
+            code_safe, 5,
+            "PH-03 must refuse CREATE_BREAKAWAY_FROM_JOB with exit=5"
+        );
 
         let child_mutant = JobContainedChild::spawn_impl(
             &ph03_opts,
@@ -1291,7 +1390,10 @@ mod tests {
             },
         )
         .expect("spawn ph03 mutant");
-        let code_mutant = child_mutant.wait_timeout(5000).expect("wait").expect("exited");
+        let code_mutant = child_mutant
+            .wait_timeout(5000)
+            .expect("wait")
+            .expect("exited");
         assert_eq!(
             code_mutant, 0,
             "mutation control: JOB_OBJECT_LIMIT_BREAKAWAY_OK allows child breakaway"
@@ -1302,7 +1404,10 @@ mod tests {
             pid: std::process::id(),
             creation_time_100ns: 1,
         };
-        assert_eq!(attest_quiescence(&[fake_reused], false), QuiescenceStatus::Terminated);
+        assert_eq!(
+            attest_quiescence(&[fake_reused], false),
+            QuiescenceStatus::Terminated
+        );
         assert_eq!(
             platform::attest_quiescence_impl(
                 &[fake_reused],
@@ -1316,12 +1421,34 @@ mod tests {
         );
 
         // PH-05: Escape primitive classified (incl. shell-wrapped) & quiescence returns UnknownEscape.
-        assert!(classify_escape_risk("wmic.exe", &["process".into(), "call".into(), "create".into()]).is_some());
+        assert!(
+            classify_escape_risk(
+                "wmic.exe",
+                &["process".into(), "call".into(), "create".into()]
+            )
+            .is_some()
+        );
         assert!(classify_escape_risk("schtasks", &["/run".into()]).is_some());
-        assert!(classify_escape_risk("cmd.exe", &["/c".into(), "wmic process call create calc".into()]).is_some());
-        assert!(classify_escape_risk("cmd.exe", &["/c".into(), "schtasks /run /tn x".into()]).is_some());
-        assert!(classify_escape_risk("cmd.exe", &["/c".into(), "sc create evil binPath= cmd".into()]).is_some());
-        assert!(classify_escape_risk("cmd.exe", &["/c".into(), "echo src/create.ts".into()]).is_none());
+        assert!(
+            classify_escape_risk(
+                "cmd.exe",
+                &["/c".into(), "wmic process call create calc".into()]
+            )
+            .is_some()
+        );
+        assert!(
+            classify_escape_risk("cmd.exe", &["/c".into(), "schtasks /run /tn x".into()]).is_some()
+        );
+        assert!(
+            classify_escape_risk(
+                "cmd.exe",
+                &["/c".into(), "sc create evil binPath= cmd".into()]
+            )
+            .is_some()
+        );
+        assert!(
+            classify_escape_risk("cmd.exe", &["/c".into(), "echo src/create.ts".into()]).is_none()
+        );
         assert!(matches!(
             attest_quiescence(&[], true),
             QuiescenceStatus::UnknownEscape { .. }
@@ -1348,7 +1475,10 @@ mod tests {
                 b_inherit_handle: 1,
             };
             assert_ne!(CreatePipe(&mut r, &mut w, &sa, 0), 0);
-            (OwnedHandle::from_raw_handle(r), OwnedHandle::from_raw_handle(w))
+            (
+                OwnedHandle::from_raw_handle(r),
+                OwnedHandle::from_raw_handle(w),
+            )
         };
         let mut wf = File::from(sec_w);
         wf.write_all(b"TOPSECRET").expect("write pipe");
@@ -1361,13 +1491,17 @@ mod tests {
             ],
             ..Default::default()
         };
-        ph06_opts
-            .env
-            .insert("ZAIN_PH06_SECRET_H".into(), (sec_r.as_raw_handle() as usize).to_string());
+        ph06_opts.env.insert(
+            "ZAIN_PH06_SECRET_H".into(),
+            (sec_r.as_raw_handle() as usize).to_string(),
+        );
 
         let hl_safe = JobContainedChild::spawn(&ph06_opts).expect("spawn hl safe");
         let hl_safe_code = hl_safe.wait_timeout(5000).expect("wait").expect("exited");
-        assert_eq!(hl_safe_code, 0, "PH-06 HANDLE_LIST must hide unrelated inheritable handle");
+        assert_eq!(
+            hl_safe_code, 0,
+            "PH-06 HANDLE_LIST must hide unrelated inheritable handle"
+        );
 
         let hl_mutant = JobContainedChild::spawn_impl(
             &ph06_opts,

@@ -54,6 +54,21 @@ import {
 import { appendGeneratedImageEmbeds } from "@thehalfmoon/shared/generatedImageMarkdown";
 import { resolveSpawnCommand } from "@thehalfmoon/shared/shell";
 import { afterCodexApprovalDecision } from "../../coreBridge/codexCoreMediation.ts";
+import {
+  CoreBridgeService,
+  isCoreBridgeMediationEnforced,
+} from "../../coreBridge/CoreBridgeService.ts";
+import {
+  ProcessHost,
+  resolveSafeWindowsCmdExecution,
+  spawnContainedCodexChildProcess,
+} from "../../process/ProcessHost.ts";
+import {
+  ProviderContainmentBypassService,
+  type ProviderContainmentBypassFlags,
+  confineCodexSandboxPolicy,
+  evaluateProviderToolContainment,
+} from "../../security/ProviderContainmentFloor.ts";
 import type {
   ChatAttachment,
   OrchestrationV2AppThread,
@@ -594,13 +609,14 @@ function codexPlanStepStatus(
 
 function approvalDecisionToLegacyReviewDecision(
   decision: ProviderApprovalDecision,
+  mediated = false,
 ): CodexSchema.ExecCommandApprovalResponse__ReviewDecision {
   switch (decision) {
     case "accept":
       return "approved";
     case "acceptForSession":
     case "acceptAlways":
-      return "approved_for_session";
+      return mediated ? "approved" : "approved_for_session";
     case "decline":
       return { denied: { rejection: "User declined the request." } };
     case "cancel":
@@ -628,15 +644,56 @@ function providerRequestKindFromPermissions(
 function permissionsResponseFromDecision(input: {
   readonly decision: ProviderApprovalDecision;
   readonly permissions: CodexSchema.PermissionsRequestApprovalParams["permissions"];
+  readonly mediated?: boolean | undefined;
 }): CodexSchema.PermissionsRequestApprovalResponse {
-  if (input.decision !== "accept" && input.decision !== "acceptForSession") {
+  if (
+    input.decision !== "accept" &&
+    input.decision !== "acceptForSession" &&
+    input.decision !== "acceptAlways"
+  ) {
     return { permissions: {}, scope: "turn" };
   }
 
   return {
     permissions: input.permissions,
-    scope: input.decision === "acceptForSession" ? "session" : "turn",
+    scope: input.mediated !== true && input.decision === "acceptForSession" ? "session" : "turn",
   };
+}
+
+function extractCodexPermissionPaths(
+  permissions: CodexSchema.PermissionsRequestApprovalParams["permissions"],
+): {
+  readonly readPaths: ReadonlyArray<string>;
+  readonly writePaths: ReadonlyArray<string>;
+  readonly rawPatterns: ReadonlyArray<string>;
+} {
+  const readPaths: Array<string> = [];
+  const writePaths: Array<string> = [];
+  const rawPatterns: Array<string> = [];
+  for (const r of permissions.fileSystem?.read ?? []) {
+    if (typeof r === "string" && r.trim().length > 0) readPaths.push(r.trim());
+  }
+  for (const w of permissions.fileSystem?.write ?? []) {
+    if (typeof w === "string" && w.trim().length > 0) writePaths.push(w.trim());
+  }
+  for (const entry of permissions.fileSystem?.entries ?? []) {
+    if (entry.access === "deny") continue;
+    const targetBucket = entry.access === "write" ? writePaths : readPaths;
+    if (entry.path.type === "path") {
+      if (entry.path.path.trim().length > 0) targetBucket.push(entry.path.path.trim());
+    } else if (entry.path.type === "glob_pattern") {
+      if (entry.path.pattern.trim().length > 0) rawPatterns.push(entry.path.pattern.trim());
+    } else if (entry.path.type === "special") {
+      if (entry.path.value.kind === "unknown") {
+        if (entry.path.value.path.trim().length > 0)
+          targetBucket.push(entry.path.value.path.trim());
+        if (entry.path.value.subpath) targetBucket.push(entry.path.value.subpath.trim());
+      } else if (entry.path.value.kind === "project_roots" && entry.path.value.subpath) {
+        targetBucket.push(entry.path.value.subpath.trim());
+      }
+    }
+  }
+  return { readPaths, writePaths, rawPatterns };
 }
 
 function answerValueToStrings(value: unknown): ReadonlyArray<string> {
@@ -772,7 +829,23 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     /** ChatGPT token sharing does not accept service tiers. */
     readonly omitServiceTier?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
+    readonly dataRoot?: string | undefined;
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly containmentBypass?: ProviderContainmentBypassFlags | undefined;
   }) {
+    const optCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+    const optPlatform = yield* Effect.serviceOption(HostProcess.Platform);
+    const optBypass = Option.getOrUndefined(
+      yield* Effect.serviceOption(ProviderContainmentBypassService),
+    );
+    const effectivePlatform =
+      input.platform ?? Option.getOrElse(optPlatform, HostProcess.Platform.defaultValue);
+    const effectiveBypass = input.containmentBypass ?? optBypass;
+    const coreBridgeEnforced = Option.isSome(optCoreBridge)
+      ? yield* isCoreBridgeMediationEnforced(optCoreBridge.value)
+      : false;
+    const effectiveDataRoot =
+      input.dataRoot ?? (Option.isSome(optCoreBridge) ? optCoreBridge.value.dataRoot : undefined);
     const coreGrant = input.runtimePolicy.coreRuntimeGrant;
     const coreClamped = coreGrant?.mediated === true && !coreGrant.allowBypassPermissions;
     const effectiveRuntimeMode: RuntimeMode = coreClamped
@@ -798,7 +871,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
           ? ("on-request" as const)
           : decodedApprovalPolicy
       : decodedApprovalPolicy;
-    const sandboxPolicy =
+    const clampedSandboxPolicy =
       coreClamped && decodedSandboxPolicy != null
         ? coreGrant.effectiveMode === "manual"
           ? decodedSandboxPolicy.type === "readOnly"
@@ -809,6 +882,21 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
             ? { type: "workspaceWrite" as const }
             : decodedSandboxPolicy
         : decodedSandboxPolicy;
+    const confinedSandbox = confineCodexSandboxPolicy({
+      sandboxPolicy: clampedSandboxPolicy,
+      cwd: input.runtimePolicy.cwd,
+      dataRoot: effectiveDataRoot,
+      mediated: coreGrant?.mediated === true || coreBridgeEnforced,
+      platform: effectivePlatform,
+      bypass: effectiveBypass,
+    });
+    if (!confinedSandbox.allowed) {
+      return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+        driver: CODEX_PROVIDER,
+        detail: confinedSandbox.detail,
+      });
+    }
+    const sandboxPolicy = confinedSandbox.sandboxPolicy;
     const selectedEffort =
       getModelSelectionStringOptionValue(input.modelSelection, "reasoningEffort") ??
       codexDefaultReasoningEffortOverride(input.modelSelection.model);
@@ -1598,33 +1686,115 @@ export const layerAppServerClientFactory: Layer.Layer<
     const { native: nativeEventLogger } = yield* ProviderEventLoggers.ProviderEventLoggers;
     const agentScope = yield* AgentScope;
     const portDiscovery = yield* PortScanner.PortDiscovery;
+    const layerCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+    const layerProcessHost = yield* Effect.serviceOption(ProcessHost);
+    const layerPlatform = yield* Effect.serviceOption(HostProcess.Platform);
+    const layerBypass = Option.getOrUndefined(
+      yield* Effect.serviceOption(ProviderContainmentBypassService),
+    );
 
     return CodexAppServerClientFactory.of({
       open: Effect.fn("CodexAdapterV2.open")(function* (input) {
         const scope = yield* Scope.Scope;
+        const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+        const callProcessHost = yield* Effect.serviceOption(ProcessHost);
+        const callPlatform = yield* Effect.serviceOption(HostProcess.Platform);
+        const callBypass = Option.getOrUndefined(
+          yield* Effect.serviceOption(ProviderContainmentBypassService),
+        );
+        const activeCoreBridge = Option.isSome(callCoreBridge) ? callCoreBridge : layerCoreBridge;
+        const activeProcessHost = Option.isSome(callProcessHost)
+          ? callProcessHost
+          : layerProcessHost;
+        const activePlatform = Option.isSome(callPlatform)
+          ? callPlatform.value
+          : Option.getOrElse(layerPlatform, HostProcess.Platform.defaultValue);
+        const activeBypass = callBypass ?? layerBypass;
+        const mediationEnforced = Option.isSome(activeCoreBridge)
+          ? yield* isCoreBridgeMediationEnforced(activeCoreBridge.value)
+          : false;
         const environment = {
           ...codexAppServerEnvironment(input.environment),
           ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
         };
-        const command = yield* makeCodexAppServerSpawnCommand({
-          command: input.settings.binaryPath || "codex",
-          args: codexAppServerArgs(
-            resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
-          ),
-          env: environment,
-          threadId: input.threadId,
-        }).pipe(Effect.provideService(AgentScope, agentScope));
-        const handle = yield* spawner.spawn(command).pipe(
-          Effect.provideService(Scope.Scope, scope),
-          Effect.mapError(
-            (cause) =>
-              new ProviderAdapter.ProviderAdapterOpenSessionError({
-                driver: CODEX_PROVIDER,
-                providerSessionId: input.providerSessionId,
-                cause,
-              }),
-          ),
+        const rawCommand = input.settings.binaryPath || "codex";
+        const rawArgs = codexAppServerArgs(
+          resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
         );
+        const requiresProcessHostContainment =
+          activePlatform === "win32" &&
+          (input.runtimePolicy.coreRuntimeGrant?.mediated === true || mediationEnforced) &&
+          activeBypass?.skipProcessHostContainment !== true;
+        if (requiresProcessHostContainment && Option.isNone(activeProcessHost)) {
+          return yield* new ProviderAdapter.ProviderAdapterOpenSessionError({
+            driver: CODEX_PROVIDER,
+            providerSessionId: input.providerSessionId,
+            cause: new Error(
+              "ProcessHost PH-01 is required on Windows when Core mediation is enforced, but ProcessHost service is absent.",
+            ),
+          });
+        }
+        const shouldContainViaProcessHost =
+          requiresProcessHostContainment && Option.isSome(activeProcessHost);
+        const handle = shouldContainViaProcessHost
+          ? yield* Effect.gen(function* () {
+              const launch = yield* agentScope.wrap({
+                command: rawCommand,
+                args: rawArgs,
+                name: "codex",
+                threadId: input.threadId,
+                env: environment,
+                shared: true,
+              });
+              const resolvedSpawn = yield* resolveSpawnCommand(launch.command, launch.args, {
+                env: environment,
+                bypassNpmShim: true,
+              });
+              const sanitizedEnv = Object.fromEntries(
+                Object.entries(environment).filter(
+                  (entry): entry is [string, string] => typeof entry[1] === "string",
+                ),
+              );
+              const safeExec = resolvedSpawn.shell
+                ? yield* Effect.try(() =>
+                    resolveSafeWindowsCmdExecution(launch.command, launch.args, activePlatform),
+                  )
+                : { program: resolvedSpawn.command, args: resolvedSpawn.args };
+              return yield* spawnContainedCodexChildProcess({
+                processHost: activeProcessHost.value,
+                program: safeExec.program,
+                args: safeExec.args,
+                env: sanitizedEnv,
+              }).pipe(Effect.provideService(Scope.Scope, scope));
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterOpenSessionError({
+                    driver: CODEX_PROVIDER,
+                    providerSessionId: input.providerSessionId,
+                    cause,
+                  }),
+              ),
+            )
+          : yield* Effect.gen(function* () {
+              const command = yield* makeCodexAppServerSpawnCommand({
+                command: rawCommand,
+                args: rawArgs,
+                env: environment,
+                threadId: input.threadId,
+              }).pipe(Effect.provideService(AgentScope, agentScope));
+              return yield* spawner.spawn(command).pipe(
+                Effect.provideService(Scope.Scope, scope),
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterOpenSessionError({
+                      driver: CODEX_PROVIDER,
+                      providerSessionId: input.providerSessionId,
+                      cause,
+                    }),
+                ),
+              );
+            });
         // Its shells carry each thread's ZAIN_THREAD_ID, so port discovery reads listeners' threads.
         yield* Effect.acquireRelease(Effect.sync(portDiscovery.trackAgent), (release) =>
           Effect.sync(release),
@@ -1737,6 +1907,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     threadId === null ? Effect.succeed(undefined) : mcpSessions.read(threadId);
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
   const continuationRequests = adapterOptions.continuationRequests;
+  const capturedCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  const hostPlatform = yield* HostProcess.Platform;
+  const layerContainmentBypass = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProviderContainmentBypassService),
+  );
 
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: adapterOptions.instanceId,
@@ -5336,8 +5511,47 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
+            const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+            const activeCoreBridge = Option.isSome(callCoreBridge)
+              ? callCoreBridge
+              : capturedCoreBridge;
+            const containmentBypass =
+              Option.getOrUndefined(
+                yield* Effect.serviceOption(ProviderContainmentBypassService),
+              ) ?? layerContainmentBypass;
+            const bridgeMediated = Option.isSome(activeCoreBridge)
+              ? yield* isCoreBridgeMediationEnforced(activeCoreBridge.value)
+              : false;
+            const isMediated =
+              context.input.runtimePolicy.coreRuntimeGrant?.mediated === true || bridgeMediated;
+            const containmentVerdict = evaluateProviderToolContainment({
+              toolKind: "exec",
+              targetPaths:
+                typeof payload.cwd === "string" && payload.cwd.trim().length > 0
+                  ? [payload.cwd.trim()]
+                  : [],
+              commandText:
+                typeof payload.command === "string"
+                  ? payload.command
+                  : typeof payload.reason === "string"
+                    ? payload.reason
+                    : undefined,
+              workspaceRoot: context.input.runtimePolicy.cwd,
+              dataRoot: Option.isSome(activeCoreBridge)
+                ? activeCoreBridge.value.dataRoot
+                : undefined,
+              mediated: true,
+              hasOutOfWorktreeGrant: !isMediated,
+              platform: hostPlatform,
+              bypass: containmentBypass,
+            });
+            if (!containmentVerdict.allowed) {
+              return {
+                decision: "decline",
+              } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
+            }
             const allowance = sessionAllowance(payload.threadId, context);
-            if (allowance.has("command")) {
+            if (!isMediated && allowance.has("command")) {
               return {
                 decision: "acceptForSession",
               } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
@@ -5398,11 +5612,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               command: payload.command ?? payload.reason ?? "command",
               approved,
             });
-            if (resolved === "acceptForSession" || resolved === "acceptAlways") {
+            if (!isMediated && (resolved === "acceptForSession" || resolved === "acceptAlways")) {
               allowance.add("command");
             }
             return {
-              decision: resolved === "acceptAlways" ? "acceptForSession" : resolved,
+              decision:
+                isMediated && (resolved === "acceptForSession" || resolved === "acceptAlways")
+                  ? "accept"
+                  : resolved === "acceptAlways"
+                    ? "acceptForSession"
+                    : resolved,
             } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
           }).pipe(Effect.orDie),
         );
@@ -5416,8 +5635,51 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
+            const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+            const activeCoreBridge = Option.isSome(callCoreBridge)
+              ? callCoreBridge
+              : capturedCoreBridge;
+            const containmentBypass =
+              Option.getOrUndefined(
+                yield* Effect.serviceOption(ProviderContainmentBypassService),
+              ) ?? layerContainmentBypass;
+            const bridgeMediated = Option.isSome(activeCoreBridge)
+              ? yield* isCoreBridgeMediationEnforced(activeCoreBridge.value)
+              : false;
+            const isMediated =
+              context.input.runtimePolicy.coreRuntimeGrant?.mediated === true || bridgeMediated;
+            const fileChanges = context.fileChangeKindsByItem.get(payload.itemId) ?? {};
+            const targetPaths: Array<string> = [
+              ...Object.keys(fileChanges),
+              ...Object.values(fileChanges).flatMap((change) =>
+                change.type === "update" && typeof change.move_path === "string"
+                  ? [change.move_path]
+                  : [],
+              ),
+              ...(typeof payload.grantRoot === "string" && payload.grantRoot.trim().length > 0
+                ? [payload.grantRoot.trim()]
+                : []),
+            ];
+            const containmentVerdict = evaluateProviderToolContainment({
+              toolKind: "write",
+              targetPaths,
+              commandText: typeof payload.reason === "string" ? payload.reason : undefined,
+              workspaceRoot: context.input.runtimePolicy.cwd,
+              dataRoot: Option.isSome(activeCoreBridge)
+                ? activeCoreBridge.value.dataRoot
+                : undefined,
+              mediated: true,
+              hasOutOfWorktreeGrant: !isMediated,
+              platform: hostPlatform,
+              bypass: containmentBypass,
+            });
+            if (!containmentVerdict.allowed) {
+              return {
+                decision: "decline",
+              } satisfies CodexSchema.FileChangeRequestApprovalResponse;
+            }
             const allowance = sessionAllowance(payload.threadId, context);
-            if (allowance.has("file-change")) {
+            if (!isMediated && allowance.has("file-change")) {
               return {
                 decision: "acceptForSession",
               } satisfies CodexSchema.FileChangeRequestApprovalResponse;
@@ -5479,11 +5741,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               command: payload.reason ?? "file_change",
               approved,
             });
-            if (resolved === "acceptForSession" || resolved === "acceptAlways") {
+            if (!isMediated && (resolved === "acceptForSession" || resolved === "acceptAlways")) {
               allowance.add("file-change");
             }
             return {
-              decision: resolved === "acceptAlways" ? "acceptForSession" : resolved,
+              decision:
+                isMediated && (resolved === "acceptForSession" || resolved === "acceptAlways")
+                  ? "accept"
+                  : resolved === "acceptAlways"
+                    ? "acceptForSession"
+                    : resolved,
             } satisfies CodexSchema.FileChangeRequestApprovalResponse;
           }).pipe(Effect.orDie),
         );
@@ -5496,6 +5763,52 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 `No active Codex turn context for permissions approval turn ${payload.turnId}.`,
                 payload,
               );
+            }
+
+            const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+            const activeCoreBridge = Option.isSome(callCoreBridge)
+              ? callCoreBridge
+              : capturedCoreBridge;
+            const containmentBypass =
+              Option.getOrUndefined(
+                yield* Effect.serviceOption(ProviderContainmentBypassService),
+              ) ?? layerContainmentBypass;
+            const bridgeMediated = Option.isSome(activeCoreBridge)
+              ? yield* isCoreBridgeMediationEnforced(activeCoreBridge.value)
+              : false;
+            const mediated =
+              context.input.runtimePolicy.coreRuntimeGrant?.mediated === true || bridgeMediated;
+            const activeDataRoot = Option.isSome(activeCoreBridge)
+              ? activeCoreBridge.value.dataRoot
+              : undefined;
+            const extracted = extractCodexPermissionPaths(payload.permissions);
+            const readCheck = evaluateProviderToolContainment({
+              toolKind: "read",
+              targetPaths: extracted.readPaths,
+              commandText:
+                extracted.rawPatterns.length > 0 ? extracted.rawPatterns.join(" ") : undefined,
+              workspaceRoot: context.input.runtimePolicy.cwd,
+              dataRoot: activeDataRoot,
+              mediated,
+              platform: hostPlatform,
+              bypass: containmentBypass,
+            });
+            const writeCheck = evaluateProviderToolContainment({
+              toolKind: "write",
+              targetPaths: extracted.writePaths,
+              commandText:
+                extracted.rawPatterns.length > 0 ? extracted.rawPatterns.join(" ") : undefined,
+              workspaceRoot: context.input.runtimePolicy.cwd,
+              dataRoot: activeDataRoot,
+              mediated,
+              platform: hostPlatform,
+              bypass: containmentBypass,
+            });
+            if (!readCheck.allowed || !writeCheck.allowed) {
+              return permissionsResponseFromDecision({
+                decision: "decline",
+                permissions: payload.permissions,
+              });
             }
 
             const requestKind = providerRequestKindFromPermissions(payload.permissions);
@@ -5554,6 +5867,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return permissionsResponseFromDecision({
               decision: resolved,
               permissions: payload.permissions,
+              mediated,
             });
           }).pipe(Effect.orDie),
         );
@@ -5646,8 +5960,45 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
+            const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+            const activeCoreBridge = Option.isSome(callCoreBridge)
+              ? callCoreBridge
+              : capturedCoreBridge;
+            const containmentBypass =
+              Option.getOrUndefined(
+                yield* Effect.serviceOption(ProviderContainmentBypassService),
+              ) ?? layerContainmentBypass;
+            const bridgeMediated = Option.isSome(activeCoreBridge)
+              ? yield* isCoreBridgeMediationEnforced(activeCoreBridge.value)
+              : false;
+            const isMediated =
+              context.input.runtimePolicy.coreRuntimeGrant?.mediated === true || bridgeMediated;
+            const commandText = [
+              ...payload.command,
+              ...(typeof payload.reason === "string" && payload.reason.trim().length > 0
+                ? [payload.reason.trim()]
+                : []),
+            ].join(" ");
+            const containmentVerdict = evaluateProviderToolContainment({
+              toolKind: "exec",
+              targetPaths: payload.cwd.trim().length > 0 ? [payload.cwd.trim()] : [],
+              ...(commandText.trim().length > 0 ? { commandText } : {}),
+              workspaceRoot: context.input.runtimePolicy.cwd,
+              dataRoot: Option.isSome(activeCoreBridge)
+                ? activeCoreBridge.value.dataRoot
+                : undefined,
+              mediated: true,
+              hasOutOfWorktreeGrant: !isMediated,
+              platform: hostPlatform,
+              bypass: containmentBypass,
+            });
+            if (!containmentVerdict.allowed) {
+              return {
+                decision: { denied: { rejection: containmentVerdict.detail } },
+              } satisfies CodexSchema.ExecCommandApprovalResponse;
+            }
             const allowance = sessionAllowance(payload.conversationId, context);
-            if (allowance.has("command")) {
+            if (!isMediated && allowance.has("command")) {
               return {
                 decision: "approved_for_session",
               } satisfies CodexSchema.ExecCommandApprovalResponse;
@@ -5706,11 +6057,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               command: payload.command,
               approved,
             });
-            if (resolved === "acceptForSession" || resolved === "acceptAlways") {
+            if (!isMediated && (resolved === "acceptForSession" || resolved === "acceptAlways")) {
               allowance.add("command");
             }
             return {
-              decision: approvalDecisionToLegacyReviewDecision(resolved),
+              decision: approvalDecisionToLegacyReviewDecision(resolved, isMediated),
             } satisfies CodexSchema.ExecCommandApprovalResponse;
           }).pipe(Effect.orDie),
         );
@@ -5724,8 +6075,50 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
+            const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+            const activeCoreBridge = Option.isSome(callCoreBridge)
+              ? callCoreBridge
+              : capturedCoreBridge;
+            const containmentBypass =
+              Option.getOrUndefined(
+                yield* Effect.serviceOption(ProviderContainmentBypassService),
+              ) ?? layerContainmentBypass;
+            const bridgeMediated = Option.isSome(activeCoreBridge)
+              ? yield* isCoreBridgeMediationEnforced(activeCoreBridge.value)
+              : false;
+            const isMediated =
+              context.input.runtimePolicy.coreRuntimeGrant?.mediated === true || bridgeMediated;
+            const targetPaths: Array<string> = [
+              ...Object.keys(payload.fileChanges),
+              ...Object.values(payload.fileChanges).flatMap((change) =>
+                change.type === "update" && typeof change.move_path === "string"
+                  ? [change.move_path]
+                  : [],
+              ),
+              ...(typeof payload.grantRoot === "string" && payload.grantRoot.trim().length > 0
+                ? [payload.grantRoot.trim()]
+                : []),
+            ];
+            const containmentVerdict = evaluateProviderToolContainment({
+              toolKind: "write",
+              targetPaths,
+              commandText: typeof payload.reason === "string" ? payload.reason : undefined,
+              workspaceRoot: context.input.runtimePolicy.cwd,
+              dataRoot: Option.isSome(activeCoreBridge)
+                ? activeCoreBridge.value.dataRoot
+                : undefined,
+              mediated: true,
+              hasOutOfWorktreeGrant: !isMediated,
+              platform: hostPlatform,
+              bypass: containmentBypass,
+            });
+            if (!containmentVerdict.allowed) {
+              return {
+                decision: { denied: { rejection: containmentVerdict.detail } },
+              } satisfies CodexSchema.ApplyPatchApprovalResponse;
+            }
             const allowance = sessionAllowance(payload.conversationId, context);
-            if (allowance.has("file-change")) {
+            if (!isMediated && allowance.has("file-change")) {
               return {
                 decision: "approved_for_session",
               } satisfies CodexSchema.ApplyPatchApprovalResponse;
@@ -5783,11 +6176,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               command: "apply_patch",
               approved,
             });
-            if (resolved === "acceptForSession" || resolved === "acceptAlways") {
+            if (!isMediated && (resolved === "acceptForSession" || resolved === "acceptAlways")) {
               allowance.add("file-change");
             }
             return {
-              decision: approvalDecisionToLegacyReviewDecision(resolved),
+              decision: approvalDecisionToLegacyReviewDecision(resolved, isMediated),
             } satisfies CodexSchema.ApplyPatchApprovalResponse;
           }).pipe(Effect.orDie),
         );
@@ -6854,6 +7247,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
               deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
               omitServiceTier: adapterOptions.resolveRuntime !== undefined,
+              ...(Option.isSome(capturedCoreBridge)
+                ? { dataRoot: capturedCoreBridge.value.dataRoot }
+                : {}),
+              platform: hostPlatform,
+              ...(layerContainmentBypass === undefined
+                ? {}
+                : { containmentBypass: layerContainmentBypass }),
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
             });
             yield* Ref.update(pendingRootTurns, (current) => {

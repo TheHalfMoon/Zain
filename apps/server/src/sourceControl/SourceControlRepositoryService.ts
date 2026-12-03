@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -34,6 +35,12 @@ import * as SourceControlProvider from "@thehalfmoon/source-control-core/server/
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { cloneUrlForProtocol, cloneUrlProtocol } from "@thehalfmoon/shared/cloneUrl";
+import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
+import {
+  classifyProtectedTargetPath,
+  guardWorkspaceNotOneDriveSynced,
+} from "../security/DestructiveOperationGuards.ts";
+import { isRegisteredActiveWorktreePath } from "../vcs/WorktreeManifest.ts";
 const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
 const isGitCommandError = Schema.is(GitCommandError);
@@ -421,6 +428,84 @@ export const make = Effect.gen(function* () {
     destinationPath: string,
   ) {
     const normalized = yield* normalizeDestinationPath(destinationPath);
+    yield* guardWorkspaceNotOneDriveSynced(
+      normalized,
+      "SourceControlRepositoryService.discardClone",
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SourceControlRepositoryError({
+            operation: "discardClone",
+            provider: SourceControlProviderKind.make("unknown"),
+            detail: cause.message,
+            cause,
+          }),
+      ),
+    );
+    const [platform, env, homeDirectory, capturedCoreBridge] = yield* Effect.all([
+      Effect.serviceOption(HostProcess.Platform).pipe(
+        Effect.map(Option.getOrElse(() => HostProcess.Platform.defaultValue())),
+      ),
+      Effect.serviceOption(HostProcess.Environment).pipe(
+        Effect.map(Option.getOrElse(() => HostProcess.Environment.defaultValue())),
+      ),
+      Effect.serviceOption(HostProcess.HomeDirectory).pipe(
+        Effect.map(Option.getOrElse(() => HostProcess.HomeDirectory.defaultValue())),
+      ),
+      Effect.serviceOption(CoreBridgeService),
+    ]);
+    const classification = classifyProtectedTargetPath({
+      targetPath: normalized,
+      activeWorkspaceRoot: normalized,
+      dataRoot: Option.isSome(capturedCoreBridge) ? capturedCoreBridge.value.dataRoot : undefined,
+      pathApi: path,
+      platform,
+      env,
+      homeDirectory,
+    });
+    if (classification.kind !== "allowed") {
+      return yield* new SourceControlRepositoryError({
+        operation: "discardClone",
+        provider: SourceControlProviderKind.make("unknown"),
+        detail: classification.reason,
+      });
+    }
+    const dotGitFileContent = yield* fileSystem
+      .readFileString(path.join(normalized, ".git"))
+      .pipe(Effect.option);
+    if (Option.isSome(dotGitFileContent) && /^gitdir:\s+/mu.test(dotGitFileContent.value)) {
+      return yield* new SourceControlRepositoryError({
+        operation: "discardClone",
+        provider: SourceControlProviderKind.make("unknown"),
+        detail: `Refusing to discard linked git worktree '${normalized}'; use git worktree remove.`,
+      });
+    }
+    const parentGitDir = path.join(path.dirname(normalized), ".git");
+    if (yield* fileSystem.exists(parentGitDir).pipe(Effect.orElseSucceed(() => false))) {
+      const activeWorktree = yield* isRegisteredActiveWorktreePath({
+        gitCommonDir: parentGitDir,
+        targetPath: normalized,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.mapError(
+          (cause) =>
+            new SourceControlRepositoryError({
+              operation: "discardClone",
+              provider: SourceControlProviderKind.make("unknown"),
+              detail: `Refusing discardClone while worktree manifest failed closed: ${cause.message}`,
+              cause,
+            }),
+        ),
+      );
+      if (activeWorktree) {
+        return yield* new SourceControlRepositoryError({
+          operation: "discardClone",
+          provider: SourceControlProviderKind.make("unknown"),
+          detail: `Refusing to discard active registered worktree '${normalized}'.`,
+        });
+      }
+    }
     // Only .git-bearing partial clones may be deleted; other files arrived after the empty-directory check.
     // Missing destinations are already discarded; other read failures must refuse removal.
     const entries = yield* fileSystem.readDirectory(normalized).pipe(
