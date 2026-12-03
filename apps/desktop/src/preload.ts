@@ -319,6 +319,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       };
     },
   },
+  openCoreApprovalCeremony: (request) =>
+    ipcRenderer.invoke(IpcChannels.CORE_APPROVAL_CEREMONY_CHANNEL, request),
   preview: {
     setForwardedShortcuts: (shortcuts) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL, shortcuts),

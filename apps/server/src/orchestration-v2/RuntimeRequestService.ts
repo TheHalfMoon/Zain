@@ -1,4 +1,5 @@
 import {
+  type CoreApprovalSubmission,
   ProviderApprovalDecision,
   ProviderSessionId,
   ProviderUserInputAnswers,
@@ -62,6 +63,9 @@ export interface RuntimeRequestServiceV2Shape {
     readonly decision?: ProviderApprovalDecision;
     readonly feedback?: string;
     readonly answers?: ProviderUserInputAnswers;
+    readonly approvedGrantId?: string;
+    readonly approvedScopedGrantId?: string;
+    readonly approvalSubmission?: CoreApprovalSubmission;
   }) => Effect.Effect<void, RuntimeRequestResponseExecutionError>;
 }
 
@@ -183,6 +187,15 @@ export const layer: Layer.Layer<
               ...(input.decision === undefined ? {} : { decision: input.decision }),
               ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
               ...(input.answers === undefined ? {} : { answers: input.answers }),
+              ...(input.approvedGrantId === undefined
+                ? {}
+                : { approvedGrantId: input.approvedGrantId }),
+              ...(input.approvedScopedGrantId === undefined
+                ? {}
+                : { approvedScopedGrantId: input.approvedScopedGrantId }),
+              ...(input.approvalSubmission === undefined
+                ? {}
+                : { approvalSubmission: input.approvalSubmission }),
             }),
           );
           if (respondExit._tag === "Failure") {

@@ -68,6 +68,25 @@ const emptyBackendObservabilitySettings: BackendObservabilitySettings = {
   otlpLogsUrl: Option.none(),
 };
 
+const PACKAGED_CORE_BLANKED_ENV_NAMES = [
+  "ZAIN_CORE_ENFORCE",
+  "ZAIN_CORE_MODE",
+  "ZAIN_CORE_PATH",
+  "ZAIN_CORE_EFFECT_ROOT",
+  "ZAIN_CORE_MEDIATION_SPIKE",
+] as const;
+
+const packagedCoreEnvPatch = (dataRoot: string): Record<string, string> => ({
+  ZAIN_PACKAGED_RELEASE: "1",
+  ZAIN_REQUIRE_CORE_MEDIATION: "1",
+  ZAIN_CORE_DATA_ROOT: dataRoot,
+  ZAIN_CORE_ENFORCE: "",
+  ZAIN_CORE_MODE: "",
+  ZAIN_CORE_PATH: "",
+  ZAIN_CORE_EFFECT_ROOT: "",
+  ZAIN_CORE_MEDIATION_SPIKE: "",
+});
+
 const DESKTOP_BACKEND_ENV_NAMES = [
   "ZAIN_PORT",
   "ZAIN_MODE",
@@ -534,9 +553,13 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         ELECTRON_RUN_AS_NODE: "1",
         ZAIN_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         ZAIN_RESOURCES_PATH: environment.resourcesPath,
-        ZAIN_CORE_DATA_ROOT:
-          process.env.ZAIN_CORE_DATA_ROOT?.trim() ||
-          environment.path.join(environment.baseDir, "core-data"),
+        ...(environment.isPackaged
+          ? packagedCoreEnvPatch(environment.path.join(environment.baseDir, "core-data"))
+          : {
+              ZAIN_CORE_DATA_ROOT:
+                process.env.ZAIN_CORE_DATA_ROOT?.trim() ||
+                environment.path.join(environment.baseDir, "core-data"),
+            }),
         ZAIN_CLI_PATH: Option.getOrUndefined(input.cliPath),
       },
       extendEnv: true,
@@ -642,10 +665,29 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
       forwardedEnvNames.push(name);
     }
   }
+  const packagedEnv = environment.isPackaged
+    ? packagedCoreEnvPatch(environment.path.join(environment.baseDir, "core-data"))
+    : {};
+  if (environment.isPackaged) {
+    forwardedEnvNames.push(
+      "ZAIN_PACKAGED_RELEASE",
+      "ZAIN_REQUIRE_CORE_MEDIATION",
+      ...PACKAGED_CORE_BLANKED_ENV_NAMES,
+    );
+  }
 
   const parentEnvWithoutT3Home: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (key === "ZAIN_HOME") continue;
+    if (
+      environment.isPackaged &&
+      (key === "ZAIN_PACKAGED_RELEASE" ||
+        key === "ZAIN_REQUIRE_CORE_MEDIATION" ||
+        key === "ZAIN_CORE_DATA_ROOT" ||
+        (PACKAGED_CORE_BLANKED_ENV_NAMES as ReadonlyArray<string>).includes(key))
+    ) {
+      continue;
+    }
     parentEnvWithoutT3Home[key] = value;
   }
   const wslEnv = mergeWslEnv(parentEnvWithoutT3Home.WSLENV, forwardedEnvNames);
@@ -659,6 +701,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
       ...parentEnvWithoutT3Home,
       ...backendChildEnvPatch(),
       ...forwardedEnv,
+      ...packagedEnv,
       ...(wslEnv !== undefined ? { WSLENV: wslEnv } : {}),
     },
     // env already excludes ZAIN_HOME; merging process.env would restore it.

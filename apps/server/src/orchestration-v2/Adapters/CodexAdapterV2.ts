@@ -32,6 +32,7 @@ import {
 } from "../../provider/codexUsageLimits.ts";
 import {
   CodexSettings,
+  type CoreApprovalSubmission,
   defaultInstanceIdForDriver,
   isOrchestrationV2WorkActive,
   type OrchestrationV2GoalCommand,
@@ -1464,11 +1465,18 @@ interface PendingCodexSubagentTurnStarted {
   readonly startedAt: DateTime.Utc;
 }
 
+type CodexApprovalResponse = {
+  readonly decision: ProviderApprovalDecision;
+  readonly approvedGrantId?: string;
+  readonly approvedScopedGrantId?: string;
+  readonly approvalSubmission?: CoreApprovalSubmission;
+};
+
 type PendingCodexRuntimeRequest =
   | {
       readonly type: "approval";
       readonly requestKind: ProviderRequestKind;
-      readonly decision: Deferred.Deferred<ProviderApprovalDecision, never>;
+      readonly decision: Deferred.Deferred<CodexApprovalResponse, never>;
     }
   | {
       readonly type: "user_input";
@@ -4653,6 +4661,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           readonly prompt?: string | null;
           readonly appName?: string;
           readonly options?: ReadonlyArray<ProviderApprovalOption>;
+          readonly coreProposalId?: string | undefined;
+          readonly coreLogicalOperationId?: string | undefined;
+          readonly coreProjectId?: string | undefined;
         }) {
           const createdAt = yield* DateTime.now;
           const { owner, subagent } = approvalOwnerCodexTurn(input.context);
@@ -4712,6 +4723,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             },
             createdAt,
             resolvedAt: null,
+            ...(input.coreProposalId === undefined ? {} : { coreProposalId: input.coreProposalId }),
+            ...(input.coreLogicalOperationId === undefined
+              ? {}
+              : { coreLogicalOperationId: input.coreLogicalOperationId }),
+            ...(input.coreProjectId === undefined ? {} : { coreProjectId: input.coreProjectId }),
           };
           const turnItem: OrchestrationV2TurnItem = {
             id: idAllocator.derive.approvalTurnItem({ requestId }),
@@ -6054,8 +6070,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ...(handlerInput.prompt === null ? {} : { prompt: handlerInput.prompt }),
               ...(handlerInput.appName === undefined ? {} : { appName: handlerInput.appName }),
               ...(handlerInput.options === undefined ? {} : { options: handlerInput.options }),
+              ...(pendingCoreApproval === undefined
+                ? {}
+                : {
+                    ...(pendingCoreApproval.proposalId === undefined
+                      ? {}
+                      : { coreProposalId: pendingCoreApproval.proposalId }),
+                    coreLogicalOperationId: pendingCoreApproval.logicalOperationId,
+                    coreProjectId: pendingCoreApproval.projectId,
+                  }),
             });
-            const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
+            const decision = yield* Deferred.make<CodexApprovalResponse, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
               const updated = new Map(current);
               updated.set(String(artifacts.request.id), {
@@ -6082,7 +6107,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimeRequest: artifacts.request,
             });
 
-            const resolved = yield* Deferred.await(decision).pipe(
+            const resolvedResponse = yield* Deferred.await(decision).pipe(
               Effect.ensuring(
                 Ref.update(pendingRuntimeRequests, (current) => {
                   const updated = new Map(current);
@@ -6091,6 +6116,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
               ),
             );
+            const resolved = resolvedResponse.decision;
             const approved =
               resolved === "accept" ||
               resolved === "acceptForSession" ||
@@ -6113,7 +6139,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const completed = yield* completeHumanApprovedProviderTool({
                 coreBridge: activeCoreBridge.value,
                 projectId: pendingCoreApproval.projectId,
-                logicalOperationId: `${pendingCoreApproval.logicalOperationId}:human`,
+                logicalOperationId: pendingCoreApproval.logicalOperationId,
                 effectClass: pendingCoreApproval.effectClass,
                 exactTarget: pendingCoreApproval.exactTarget,
                 inputDigest: pendingCoreApproval.inputDigest,
@@ -6123,6 +6149,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   : { missionId: String(handlerInput.context.projectionRunId) }),
                 attemptId: String(handlerInput.context.input.attemptId),
                 scopes: pendingCoreApproval.scopes,
+                ...(pendingCoreApproval.proposalId === undefined
+                  ? {}
+                  : { proposalId: pendingCoreApproval.proposalId }),
+                ...(resolvedResponse.approvedGrantId === undefined
+                  ? {}
+                  : { approvedGrantId: resolvedResponse.approvedGrantId }),
+                ...(resolvedResponse.approvedScopedGrantId === undefined
+                  ? {}
+                  : { approvedScopedGrantId: resolvedResponse.approvedScopedGrantId }),
+                ...(resolvedResponse.approvalSubmission === undefined
+                  ? {}
+                  : { approvalSubmission: resolvedResponse.approvalSubmission }),
                 issueScopedSessionGrant:
                   resolved === "acceptForSession" || resolved === "acceptAlways",
               });
@@ -6141,7 +6179,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               recordMediatedDispatch({
                 status: "dispatched",
                 projectId: pendingCoreApproval.projectId,
-                logicalOperationId: `${pendingCoreApproval.logicalOperationId}:human`,
+                logicalOperationId: pendingCoreApproval.logicalOperationId,
                 grantId: completed.grantId,
                 dispatchId: completed.dispatchId,
                 effectClass: pendingCoreApproval.effectClass,
@@ -8717,7 +8755,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ),
                 });
               }
-              yield* Deferred.succeed(pending.decision, requestInput.decision);
+              yield* Deferred.succeed(pending.decision, {
+                decision: requestInput.decision,
+                ...(requestInput.approvedGrantId === undefined
+                  ? {}
+                  : { approvedGrantId: requestInput.approvedGrantId }),
+                ...(requestInput.approvedScopedGrantId === undefined
+                  ? {}
+                  : { approvedScopedGrantId: requestInput.approvedScopedGrantId }),
+                ...(requestInput.approvalSubmission === undefined
+                  ? {}
+                  : { approvalSubmission: requestInput.approvalSubmission }),
+              });
             },
             (effect, requestInput) =>
               effect.pipe(

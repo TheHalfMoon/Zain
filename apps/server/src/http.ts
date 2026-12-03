@@ -5,7 +5,10 @@ import {
   EnvironmentHttpApi,
 } from "@thehalfmoon/contracts";
 import { isDevProxiedPath } from "@thehalfmoon/shared/devProxy";
-import { injectMcpAppCookieBootstrap, injectMcpAppThemeBootstrap } from "@thehalfmoon/shared/mcpApp";
+import {
+  injectMcpAppCookieBootstrap,
+  injectMcpAppThemeBootstrap,
+} from "@thehalfmoon/shared/mcpApp";
 import { decodeOtlpTraceRecords } from "@thehalfmoon/shared/observability";
 import * as ByteSize from "effect/ByteSize";
 import * as Data from "effect/Data";
@@ -289,7 +292,7 @@ function resolveDevRedirectUrl(devUrl: URL, requestUrl: URL): string {
   return redirectUrl.toString();
 }
 
-const authenticateRawRouteWithScope =
+export const authenticateRawRouteWithScope =
   /* Request instrumentation already owns the span; keep this helper in that context. */
   Effect.fnUntraced(function* (
     scope: typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope,

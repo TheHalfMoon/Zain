@@ -1,3 +1,12 @@
+import type {
+  CoreApprovalChallengeBundle,
+  CoreApprovalPrepareRequest,
+  CoreApprovalStatus,
+  CoreApprovalSubmitInput,
+  CoreApprovalSubmitResult,
+  CoreModeSetRequest,
+  CoreModeStatus,
+} from "@thehalfmoon/contracts";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -84,6 +93,17 @@ export interface CoreBridgeServiceShape {
   readonly evaluateExecutionCoverage: (
     input: CoreCoverageEvaluateInput,
   ) => Effect.Effect<CoreCoverageEvaluateResult, CoreBridgeError>;
+  readonly approvalStatus: Effect.Effect<CoreApprovalStatus, CoreBridgeError>;
+  readonly prepareApproval: (
+    input: CoreApprovalPrepareRequest,
+  ) => Effect.Effect<CoreApprovalChallengeBundle, CoreBridgeError>;
+  readonly submitApproval: (
+    input: CoreApprovalSubmitInput,
+  ) => Effect.Effect<CoreApprovalSubmitResult, CoreBridgeError>;
+  readonly getCoreMode: Effect.Effect<CoreModeStatus, CoreBridgeError>;
+  readonly setCoreMode: (
+    input: CoreModeSetRequest,
+  ) => Effect.Effect<CoreModeStatus, CoreBridgeError>;
   /** C-10 / W9 barrier: ensures Core `process_loss` reconciliation ran and returns unsettled open dispatches from crash recovery. */
   readonly reconcileProcessLossBarrier: Effect.Effect<
     ReadonlyArray<CoreOpenDispatchRecord>,
@@ -131,7 +151,8 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
       const env = yield* HostProcess.Environment;
       const platform = yield* HostProcess.Platform;
       const home = yield* HostProcess.HomeDirectory;
-      const requireMediation = env.ZAIN_REQUIRE_CORE_MEDIATION === "1";
+      const requireMediation =
+        env.ZAIN_REQUIRE_CORE_MEDIATION === "1" || env.ZAIN_PACKAGED_RELEASE === "1";
       const dataRoot = env.ZAIN_CORE_DATA_ROOT?.trim() || defaultCoreDataRoot(home, env);
       const semaphore = Semaphore.makeUnsafe(1);
 
@@ -298,6 +319,13 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
           runWithSession("evaluateExecutionCoverage", (live) =>
             live.evaluateExecutionCoverage(input),
           ),
+        approvalStatus: runWithSession("approvalStatus", (live) => live.approvalStatus()),
+        prepareApproval: (input) =>
+          runWithSession("prepareApproval", (live) => live.prepareApproval(input)),
+        submitApproval: (input) =>
+          runWithSession("submitApproval", (live) => live.submitApproval(input)),
+        getCoreMode: runWithSession("getCoreMode", (live) => live.getCoreMode()),
+        setCoreMode: (input) => runWithSession("setCoreMode", (live) => live.setCoreMode(input)),
         reconcileProcessLossBarrier: semaphore.withPermits(1)(
           Effect.gen(function* () {
             if (!available || session.state !== "running") {
@@ -358,6 +386,11 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
       exportLedgerJsonl: unavailableCall,
       recordExecutionContext: unavailableCall,
       evaluateExecutionCoverage: unavailableCall,
+      approvalStatus: unavailable,
+      prepareApproval: unavailableCall,
+      submitApproval: unavailableCall,
+      getCoreMode: unavailable,
+      setCoreMode: unavailableCall,
       reconcileProcessLossBarrier: unavailable,
       killChildForTesting: Effect.void,
     });
@@ -368,7 +401,11 @@ export const isCoreBridgeMediationEnforced = Effect.fn(
   "CoreBridgeService.isCoreBridgeMediationEnforced",
 )(function* (bridge: CoreBridgeServiceShape): Effect.fn.Return<boolean> {
   const maybeEnv = yield* Effect.serviceOption(HostProcess.Environment);
-  if (Option.isSome(maybeEnv) && maybeEnv.value.ZAIN_REQUIRE_CORE_MEDIATION === "1") {
+  if (
+    Option.isSome(maybeEnv) &&
+    (maybeEnv.value.ZAIN_REQUIRE_CORE_MEDIATION === "1" ||
+      maybeEnv.value.ZAIN_PACKAGED_RELEASE === "1")
+  ) {
     return true;
   }
   return yield* bridge.isMediationEnforced;

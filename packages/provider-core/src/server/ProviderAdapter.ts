@@ -1,4 +1,7 @@
-import type { OrchestrationV2HistoricalMessage } from "@thehalfmoon/contracts";
+import type {
+  CoreApprovalSubmission,
+  OrchestrationV2HistoricalMessage,
+} from "@thehalfmoon/contracts";
 import {
   ChatAttachment,
   CheckpointId,
@@ -510,6 +513,9 @@ export interface ProviderAdapterV2RuntimeRequestResponseInput {
   readonly decision?: ProviderApprovalDecision;
   readonly feedback?: string;
   readonly answers?: ProviderUserInputAnswers;
+  readonly approvedGrantId?: string;
+  readonly approvedScopedGrantId?: string;
+  readonly approvalSubmission?: CoreApprovalSubmission;
 }
 
 export interface ProviderAdapterV2ThreadSnapshot {

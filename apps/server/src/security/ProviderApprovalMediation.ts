@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import type { ProviderApprovalDecision } from "@thehalfmoon/contracts";
+import type { ProviderApprovalDecision, WebAuthnAssertionInput } from "@thehalfmoon/contracts";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
 import * as Context from "effect/Context";
@@ -506,6 +506,7 @@ export type MediateProviderToolResult =
       readonly scopes: ReadonlyArray<string>;
       readonly reason: string;
       readonly writeTargetPaths: ReadonlyArray<string>;
+      readonly proposalId?: string | undefined;
     }
   | {
       readonly status: "denied";
@@ -685,6 +686,7 @@ export const mediateProviderToolProposal = Effect.fn(
     scopes: resolvedScopes,
     reason: proposed.policyReason ?? "approval_required",
     writeTargetPaths: classified.writeTargetPaths,
+    ...(proposed.proposalId === undefined ? {} : { proposalId: proposed.proposalId }),
   };
 });
 
@@ -714,42 +716,114 @@ export const completeHumanApprovedProviderTool = Effect.fn(
   readonly attemptId?: string | undefined;
   readonly scopes?: ReadonlyArray<string> | undefined;
   readonly issueScopedSessionGrant?: boolean | undefined;
+  readonly proposalId?: string | undefined;
+  readonly approvedGrantId?: string | undefined;
+  readonly approvedScopedGrantId?: string | undefined;
+  readonly approvalSubmission?:
+    | {
+        readonly challengeId: string;
+        readonly assertion?: WebAuthnAssertionInput | undefined;
+        readonly totpCode?: string | undefined;
+      }
+    | undefined;
 }): Effect.fn.Return<CompleteHumanApprovalResult> {
-  const proposedExit = yield* Effect.result(
-    input.coreBridge.proposeEffect({
-      projectId: input.projectId,
-      logicalOperationId: input.logicalOperationId,
-      effectClass: input.effectClass,
-      exactTarget: input.exactTarget,
-      inputDigest: input.inputDigest,
-      principalId: input.principalId,
-      ...(input.missionId === undefined ? {} : { missionId: input.missionId }),
-      ...(input.attemptId === undefined ? {} : { attemptId: input.attemptId }),
-      mediation: "MEDIATED",
-      explicitDecision: "ALLOW",
-      ...(input.scopes === undefined || input.scopes.length === 0 ? {} : { scopes: input.scopes }),
-    }),
-  );
-  if (proposedExit._tag === "Failure") {
-    return {
-      approved: false as const,
-      reason: `Trusted Core explicit approval failed: ${proposedExit.failure.message}`,
-    };
-  }
-  const proposed = proposedExit.success;
-  if (proposed.decision !== "ALLOW" || proposed.grantId.length === 0) {
-    return {
-      approved: false as const,
-      reason: proposed.policyReason ?? `Core refused approval (${proposed.decision})`,
-    };
+  let grantId = "";
+  let preResolvedSessionGrantId = input.approvedScopedGrantId;
+
+  if (input.approvedGrantId !== undefined && input.approvedGrantId.trim().length > 0) {
+    grantId = input.approvedGrantId.trim();
+  } else if (input.approvalSubmission !== undefined) {
+    const submittedExit = yield* Effect.result(
+      input.coreBridge.submitApproval({
+        op: "resolve",
+        projectId: input.projectId,
+        ...(input.proposalId === undefined ? {} : { proposalId: input.proposalId }),
+        logicalOperationId: input.logicalOperationId,
+        decision: "ALLOW",
+        scope: input.issueScopedSessionGrant === true ? "session" : "once",
+        challengeId: input.approvalSubmission.challengeId,
+        ...(input.approvalSubmission.assertion === undefined
+          ? {}
+          : { assertion: input.approvalSubmission.assertion }),
+        ...(input.approvalSubmission.totpCode === undefined
+          ? {}
+          : { totpCode: input.approvalSubmission.totpCode }),
+      }),
+    );
+    if (submittedExit._tag === "Failure") {
+      return {
+        approved: false as const,
+        reason: `Trusted Core hardware/TOTP approval verification failed: ${submittedExit.failure.message}`,
+      };
+    }
+    const resolved = submittedExit.success;
+    if (resolved.decision !== "ALLOW" || !resolved.grantId || resolved.grantId.length === 0) {
+      return {
+        approved: false as const,
+        reason: `Core refused hardware/TOTP approval (${resolved.decision ?? "missing grant"})`,
+      };
+    }
+    grantId = resolved.grantId;
+    preResolvedSessionGrantId = resolved.scopedGrantId ?? preResolvedSessionGrantId;
+  } else {
+    const statusExit = yield* Effect.result(input.coreBridge.approvalStatus);
+    if (statusExit._tag === "Failure") {
+      return {
+        approved: false as const,
+        reason: `Trusted Core approvalStatus check failed: ${statusExit.failure.message}`,
+      };
+    }
+    if (statusExit.success.enrolled) {
+      return {
+        approved: false as const,
+        reason:
+          "Core WebAuthn/TOTP approval assertion is required when enrolled (T3); raw explicit ALLOW is refused",
+      };
+    }
+
+    const proposedExit = yield* Effect.result(
+      input.coreBridge.proposeEffect({
+        projectId: input.projectId,
+        logicalOperationId: input.logicalOperationId,
+        effectClass: input.effectClass,
+        exactTarget: input.exactTarget,
+        inputDigest: input.inputDigest,
+        principalId: input.principalId,
+        ...(input.missionId === undefined ? {} : { missionId: input.missionId }),
+        ...(input.attemptId === undefined ? {} : { attemptId: input.attemptId }),
+        mediation: "MEDIATED",
+        explicitDecision: "ALLOW",
+        ...(input.scopes === undefined || input.scopes.length === 0
+          ? {}
+          : { scopes: input.scopes }),
+      }),
+    );
+    if (proposedExit._tag === "Failure") {
+      return {
+        approved: false as const,
+        reason: `Trusted Core explicit approval failed: ${proposedExit.failure.message}`,
+      };
+    }
+    const proposed = proposedExit.success;
+    if (proposed.decision !== "ALLOW" || proposed.grantId.length === 0) {
+      return {
+        approved: false as const,
+        reason: proposed.policyReason ?? `Core refused approval (${proposed.decision})`,
+      };
+    }
+    grantId = proposed.grantId;
   }
 
   const nonce = yield* randomUuidV4;
   const dispatchExit = yield* Effect.result(
     input.coreBridge.dispatchEffect({
       projectId: input.projectId,
-      grantId: proposed.grantId,
+      grantId,
       executionIdentity: `human-approved:${input.principalId}:${nonce}`,
+      expectedLogicalOperationId: input.logicalOperationId,
+      expectedEffectClass: input.effectClass,
+      expectedExactTarget: input.exactTarget,
+      expectedInputDigest: input.inputDigest,
     }),
   );
   if (dispatchExit._tag === "Failure") {
@@ -759,8 +833,8 @@ export const completeHumanApprovedProviderTool = Effect.fn(
     };
   }
 
-  let sessionGrantId: string | undefined;
-  if (input.issueScopedSessionGrant === true) {
+  let sessionGrantId: string | undefined = preResolvedSessionGrantId;
+  if (sessionGrantId === undefined && input.issueScopedSessionGrant === true) {
     const grantNonce = yield* randomUuidV4;
     const grantExit = yield* Effect.result(
       input.coreBridge.proposeEffect({
@@ -782,7 +856,7 @@ export const completeHumanApprovedProviderTool = Effect.fn(
 
   return {
     approved: true as const,
-    grantId: proposed.grantId,
+    grantId,
     dispatchId: dispatchExit.success.dispatchId,
     ...(sessionGrantId === undefined ? {} : { sessionGrantId }),
   };

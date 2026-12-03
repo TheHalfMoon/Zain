@@ -36,7 +36,7 @@ export const resolveZainCorePath = (input: ResolveZainCorePathInput): string => 
   const executableName = zainCoreExecutableName(platform);
   const candidates: string[] = [];
 
-  const override = env.ZAIN_CORE_PATH?.trim();
+  const override = env.ZAIN_PACKAGED_RELEASE === "1" ? undefined : env.ZAIN_CORE_PATH?.trim();
   if (override) {
     candidates.push(NodePath.resolve(input.cwd ?? ".", override));
   }
@@ -46,7 +46,10 @@ export const resolveZainCorePath = (input: ResolveZainCorePathInput): string => 
       ? process.resourcesPath.trim()
       : null;
   const resourcesPath =
-    input.resourcesPath ?? (env.ZAIN_RESOURCES_PATH?.trim() || processResourcesPath || null);
+    input.resourcesPath ??
+    (env.ZAIN_PACKAGED_RELEASE === "1"
+      ? processResourcesPath || env.ZAIN_RESOURCES_PATH?.trim() || null
+      : env.ZAIN_RESOURCES_PATH?.trim() || processResourcesPath || null);
   if (resourcesPath) {
     candidates.push(NodePath.join(resourcesPath, "zain-core", executableName));
   }

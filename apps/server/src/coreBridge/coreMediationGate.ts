@@ -24,7 +24,8 @@ export type CoreMediationGateOptions = {
 export const openCoreMediationClient = async (
   options: CoreMediationGateOptions,
 ): Promise<EffectSpikeClient | null> => {
-  const requireMediation = options.env.ZAIN_REQUIRE_CORE_MEDIATION === "1";
+  const requireMediation =
+    options.env.ZAIN_REQUIRE_CORE_MEDIATION === "1" || options.env.ZAIN_PACKAGED_RELEASE === "1";
   const pathInput = {
     env: options.env,
     platform: options.platform,

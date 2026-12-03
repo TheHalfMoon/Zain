@@ -17,7 +17,11 @@ export const afterCodexApprovalDecision = Effect.fn("afterCodexApprovalDecision"
     readonly approved: boolean;
   }) {
     const env = yield* HostProcess.Environment;
-    if (env.ZAIN_CORE_MEDIATION_SPIKE !== "1" && env.ZAIN_REQUIRE_CORE_MEDIATION !== "1") {
+    if (
+      env.ZAIN_CORE_MEDIATION_SPIKE !== "1" &&
+      env.ZAIN_REQUIRE_CORE_MEDIATION !== "1" &&
+      env.ZAIN_PACKAGED_RELEASE !== "1"
+    ) {
       return;
     }
     yield* recordCodexApprovalThroughCore({
@@ -29,7 +33,11 @@ export const afterCodexApprovalDecision = Effect.fn("afterCodexApprovalDecision"
       Effect.catch((error) =>
         Effect.gen(function* () {
           const environment = yield* HostProcess.Environment;
-          if (error instanceof CoreBridgeError && environment.ZAIN_REQUIRE_CORE_MEDIATION === "1") {
+          if (
+            error instanceof CoreBridgeError &&
+            (environment.ZAIN_REQUIRE_CORE_MEDIATION === "1" ||
+              environment.ZAIN_PACKAGED_RELEASE === "1")
+          ) {
             return yield* Effect.die(error);
           }
           return;

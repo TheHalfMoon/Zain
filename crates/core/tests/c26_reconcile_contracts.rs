@@ -59,6 +59,7 @@ fn setup_dispatched(
             grant_id: prop.grant_id,
             execution_identity: format!("exec-{op_id}"),
             project_id: "proj-c26".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         Some(root.as_path()),

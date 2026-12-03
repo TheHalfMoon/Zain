@@ -110,6 +110,12 @@ fn outbound_envelope_meta(
             ::zain_contracts::ResponseEnvelope::CoverageEvaluate(f) => {
                 Some((f.protocol_version, f.principal, f.launch_id))
             }
+            ::zain_contracts::ResponseEnvelope::ApprovalOp(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
+            ::zain_contracts::ResponseEnvelope::CoreModeOp(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
         },
         ::zain_contracts::ProtocolEnvelope::Event(event) => match event {
             ::zain_contracts::EventEnvelope::ObserveHealth(f) => {
@@ -192,6 +198,8 @@ fn core_state(
         ::zain_contracts::Capability::LedgerExport,
         ::zain_contracts::Capability::CoverageRecordContext,
         ::zain_contracts::Capability::CoverageEvaluate,
+        ::zain_contracts::Capability::ApprovalManage,
+        ::zain_contracts::Capability::CoreModeManage,
     ])
     .expect("V2 capability set must remain within the frozen protocol budget");
     let profile = ::zain_core::CoreProfile::with_v2_capabilities(
@@ -259,6 +267,12 @@ fn request_header(
         ::zain_contracts::RequestEnvelope::CoverageEvaluate(f) => {
             (f.protocol_version, f.principal, f.launch_id, f.request_id)
         }
+        ::zain_contracts::RequestEnvelope::ApprovalOp(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
+        ::zain_contracts::RequestEnvelope::CoreModeOp(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
     }
 }
 
@@ -323,7 +337,13 @@ fn handle_external_request(
     ledger: &mut Option<::zain_core::LedgerStore>,
     data_root: Option<&Path>,
     fencing_epoch: ::zain_contracts::FencingEpoch,
-) -> Result<::zain_contracts::ResponseEnvelope, (::zain_contracts::ProtocolErrorCode, String)> {
+) -> Result<
+    (
+        ::zain_contracts::ResponseEnvelope,
+        Option<::zain_contracts::FencingEpoch>,
+    ),
+    (::zain_contracts::ProtocolErrorCode, String),
+> {
     let Some(store) = ledger.as_mut() else {
         return Err((
             ::zain_contracts::ProtocolErrorCode::LedgerError,
@@ -347,14 +367,17 @@ fn handle_external_request(
                 data_root,
             )
             .map_err(map_effect_err)?;
-            Ok(::zain_contracts::ResponseEnvelope::EffectPropose(
-                ::zain_contracts::ResponseFields {
-                    protocol_version: pv,
-                    principal,
-                    launch_id,
-                    request_id,
-                    payload: resp,
-                },
+            Ok((
+                ::zain_contracts::ResponseEnvelope::EffectPropose(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
             ))
         }
         ::zain_core::PendingPayload::EffectDispatch(payload) => {
@@ -367,65 +390,80 @@ fn handle_external_request(
                 data_root,
             )
             .map_err(map_effect_err)?;
-            Ok(::zain_contracts::ResponseEnvelope::EffectDispatch(
-                ::zain_contracts::ResponseFields {
-                    protocol_version: pv,
-                    principal,
-                    launch_id,
-                    request_id,
-                    payload: resp,
-                },
+            Ok((
+                ::zain_contracts::ResponseEnvelope::EffectDispatch(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
             ))
         }
         ::zain_core::PendingPayload::EffectReport(payload) => {
             let resp = ::zain_core::report_effect(store, pv, payload, principal_wire)
                 .map_err(map_effect_err)?;
-            Ok(::zain_contracts::ResponseEnvelope::EffectReport(
-                ::zain_contracts::ResponseFields {
-                    protocol_version: pv,
-                    principal,
-                    launch_id,
-                    request_id,
-                    payload: resp,
-                },
+            Ok((
+                ::zain_contracts::ResponseEnvelope::EffectReport(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
             ))
         }
         ::zain_core::PendingPayload::EffectReconcile(payload) => {
             let resp = ::zain_core::reconcile_effects(store, payload, principal_wire)
                 .map_err(map_effect_err)?;
-            Ok(::zain_contracts::ResponseEnvelope::EffectReconcile(
-                ::zain_contracts::ResponseFields {
-                    protocol_version: pv,
-                    principal,
-                    launch_id,
-                    request_id,
-                    payload: resp,
-                },
+            Ok((
+                ::zain_contracts::ResponseEnvelope::EffectReconcile(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
             ))
         }
         ::zain_core::PendingPayload::CoreOpenDispatches(payload) => {
             let resp = ::zain_core::list_open_dispatches(store, payload).map_err(map_effect_err)?;
-            Ok(::zain_contracts::ResponseEnvelope::CoreOpenDispatches(
-                ::zain_contracts::ResponseFields {
-                    protocol_version: pv,
-                    principal,
-                    launch_id,
-                    request_id,
-                    payload: resp,
-                },
+            Ok((
+                ::zain_contracts::ResponseEnvelope::CoreOpenDispatches(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
             ))
         }
         ::zain_core::PendingPayload::PolicySet(payload) => {
             let resp = ::zain_core::set_project_policy(store, payload, principal_wire)
                 .map_err(map_effect_err)?;
-            Ok(::zain_contracts::ResponseEnvelope::PolicySet(
-                ::zain_contracts::ResponseFields {
-                    protocol_version: pv,
-                    principal,
-                    launch_id,
-                    request_id,
-                    payload: resp,
-                },
+            Ok((
+                ::zain_contracts::ResponseEnvelope::PolicySet(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
             ))
         }
         ::zain_core::PendingPayload::LedgerVerify => {
@@ -435,19 +473,22 @@ fn handle_external_request(
                     err.to_string(),
                 )
             })?;
-            Ok(::zain_contracts::ResponseEnvelope::LedgerVerify(
-                ::zain_contracts::ResponseFields {
-                    protocol_version: pv,
-                    principal,
-                    launch_id,
-                    request_id,
-                    payload: ::zain_contracts::LedgerVerifyResponsePayload {
-                        valid: summary.valid,
-                        event_count: summary.event_count,
-                        head_seq: summary.head_seq,
-                        head_hash: summary.head_hash,
+            Ok((
+                ::zain_contracts::ResponseEnvelope::LedgerVerify(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: ::zain_contracts::LedgerVerifyResponsePayload {
+                            valid: summary.valid,
+                            event_count: summary.event_count,
+                            head_seq: summary.head_seq,
+                            head_hash: summary.head_hash,
+                        },
                     },
-                },
+                ),
+                None,
             ))
         }
         ::zain_core::PendingPayload::LedgerExport(payload) => {
@@ -459,45 +500,103 @@ fn handle_external_request(
                         err.to_string(),
                     )
                 })?;
-            Ok(::zain_contracts::ResponseEnvelope::LedgerExport(
-                ::zain_contracts::ResponseFields {
-                    protocol_version: pv,
-                    principal,
-                    launch_id,
-                    request_id,
-                    payload: ::zain_contracts::LedgerExportResponsePayload {
-                        jsonl: bundle.jsonl,
-                        first_seq: bundle.first_seq,
-                        last_seq: bundle.last_seq,
-                        head_hash: bundle.head_hash,
+            Ok((
+                ::zain_contracts::ResponseEnvelope::LedgerExport(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: ::zain_contracts::LedgerExportResponsePayload {
+                            jsonl: bundle.jsonl,
+                            first_seq: bundle.first_seq,
+                            last_seq: bundle.last_seq,
+                            head_hash: bundle.head_hash,
+                        },
                     },
-                },
+                ),
+                None,
             ))
         }
         ::zain_core::PendingPayload::CoverageRecordContext(payload) => {
             let resp = ::zain_core::record_execution_context(store, payload, principal_wire)
                 .map_err(map_effect_err)?;
-            Ok(::zain_contracts::ResponseEnvelope::CoverageRecordContext(
-                ::zain_contracts::ResponseFields {
-                    protocol_version: pv,
-                    principal,
-                    launch_id,
-                    request_id,
-                    payload: resp,
-                },
+            Ok((
+                ::zain_contracts::ResponseEnvelope::CoverageRecordContext(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
             ))
         }
         ::zain_core::PendingPayload::CoverageEvaluate(payload) => {
             let resp =
                 ::zain_core::evaluate_coverage_and_ace(store, payload).map_err(map_effect_err)?;
-            Ok(::zain_contracts::ResponseEnvelope::CoverageEvaluate(
-                ::zain_contracts::ResponseFields {
-                    protocol_version: pv,
-                    principal,
-                    launch_id,
-                    request_id,
-                    payload: resp,
-                },
+            Ok((
+                ::zain_contracts::ResponseEnvelope::CoverageEvaluate(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
+            ))
+        }
+        ::zain_core::PendingPayload::ApprovalOp(payload) => {
+            let resp = ::zain_core::approval_op(
+                store,
+                pv,
+                fencing_epoch,
+                payload,
+                principal_wire,
+                data_root,
+            )
+            .map_err(map_effect_err)?;
+            let next_epoch = resp
+                .new_fencing_epoch
+                .map(::zain_contracts::FencingEpoch::new);
+            Ok((
+                ::zain_contracts::ResponseEnvelope::ApprovalOp(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                next_epoch,
+            ))
+        }
+        ::zain_core::PendingPayload::CoreModeOp(payload) => {
+            let resp = ::zain_core::core_mode_op(
+                store,
+                pv,
+                fencing_epoch,
+                payload,
+                principal_wire,
+                data_root,
+            )
+            .map_err(map_effect_err)?;
+            Ok((
+                ::zain_contracts::ResponseEnvelope::CoreModeOp(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
             ))
         }
         ::zain_core::PendingPayload::None => Err((
@@ -544,14 +643,14 @@ fn handle_inbound(
     ledger: &mut Option<::zain_core::LedgerStore>,
     chunks: &mut ::zain_contracts::ChunkReassembler,
     data_root: Option<&Path>,
-    fencing_epoch: ::zain_contracts::FencingEpoch,
+    fencing_epoch: &mut ::zain_contracts::FencingEpoch,
     envelope: ::zain_contracts::ProtocolEnvelope,
     depth: u8,
 ) -> Result<Option<::zain_contracts::ProtocolEnvelope>, CoreProcessError> {
     match envelope {
         ::zain_contracts::ProtocolEnvelope::Request(request) => {
             let (protocol_version, principal, launch_id, request_id) = request_header(&request);
-            let state = state_for_launch(state, launch_id, fencing_epoch);
+            let state = state_for_launch(state, launch_id, *fencing_epoch);
             let pending = match state.accept_request(request) {
                 Ok(pending) => pending,
                 Err(err) => {
@@ -566,11 +665,21 @@ fn handle_inbound(
                 }
             };
             if pending.is_external_handler() {
-                let outcome =
-                    handle_external_request(&pending, principal, ledger, data_root, fencing_epoch);
+                let outcome = handle_external_request(
+                    &pending,
+                    principal,
+                    ledger,
+                    data_root,
+                    *fencing_epoch,
+                );
                 state.complete_pending(pending)?;
                 return match outcome {
-                    Ok(resp) => Ok(Some(::zain_contracts::ProtocolEnvelope::Response(resp))),
+                    Ok((resp, maybe_next_epoch)) => {
+                        if let Some(next_epoch) = maybe_next_epoch {
+                            *fencing_epoch = state.apply_bumped_fencing_epoch(next_epoch);
+                        }
+                        Ok(Some(::zain_contracts::ProtocolEnvelope::Response(resp)))
+                    }
                     Err((code, message)) => Ok(Some(protocol_error_envelope(
                         protocol_version,
                         principal,
@@ -589,7 +698,7 @@ fn handle_inbound(
             let principal = cancel.principal;
             let launch_id = cancel.launch_id;
             let request_id = cancel.request_id;
-            let state = state_for_launch(state, launch_id, fencing_epoch);
+            let state = state_for_launch(state, launch_id, *fencing_epoch);
             match state.cancel(cancel) {
                 Ok(response) => Ok(Some(::zain_contracts::ProtocolEnvelope::Response(response))),
                 Err(err) => Ok(Some(map_v2_epoch_state_error(
@@ -612,7 +721,7 @@ fn handle_inbound(
                     "nested chunk frames are not allowed",
                 )));
             }
-            let handshake = state_for_launch(state, chunk.launch_id, fencing_epoch);
+            let handshake = state_for_launch(state, chunk.launch_id, *fencing_epoch);
             handshake.validate_launch(chunk.launch_id)?;
             if let Some(frame_epoch) = chunk.fencing_epoch {
                 if let Err(err) = handshake.validate_frame_epoch(frame_epoch) {
@@ -694,7 +803,7 @@ fn handle_inbound(
 }
 
 fn run_loop(
-    fencing_epoch: ::zain_contracts::FencingEpoch,
+    mut fencing_epoch: ::zain_contracts::FencingEpoch,
     mut ledger: Option<::zain_core::LedgerStore>,
     data_root: Option<PathBuf>,
 ) -> Result<(), CoreProcessError> {
@@ -714,7 +823,7 @@ fn run_loop(
             &mut ledger,
             &mut chunks,
             data_root.as_deref(),
-            fencing_epoch,
+            &mut fencing_epoch,
             inbound,
             0,
         )? {

@@ -9371,6 +9371,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.decision === undefined ? {} : { decision: command.decision }),
             ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
             ...(answers === undefined ? {} : { answers }),
+            ...(command.approvedGrantId === undefined
+              ? {}
+              : { approvedGrantId: command.approvedGrantId }),
+            ...(command.approvedScopedGrantId === undefined
+              ? {}
+              : { approvedScopedGrantId: command.approvedScopedGrantId }),
+            ...(command.approvalSubmission === undefined
+              ? {}
+              : { approvalSubmission: command.approvalSubmission }),
           },
         } satisfies PendingOrchestrationEffectV2,
       ]);

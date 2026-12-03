@@ -85,6 +85,57 @@ pub struct StoredGrant {
     pub fencing_epoch: u64,
     pub expires_at_ms: Option<u64>,
     pub dispatched_count: u64,
+    pub revoked: bool,
+    pub consumed_child_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredApprovalCredential {
+    pub credential_id: String,
+    pub kind: String,
+    pub enrolled_level: String,
+    pub rp_id: String,
+    pub public_key_cose_b64: String,
+    pub sign_count: u32,
+    pub last_totp_step: Option<u64>,
+    pub label: String,
+    pub created_seq: u64,
+    pub revoked_seq: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredApprovalConfig {
+    pub active_level: String,
+    pub downgraded_from: Option<String>,
+    pub downgraded_seq: Option<u64>,
+    pub recovery_hash_phc: Option<String>,
+    pub recovery_banner_until_ms: Option<u64>,
+    pub revoked_grants_up_to_seq: u64,
+    pub updated_seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredApprovalChallenge {
+    pub challenge_id: String,
+    pub op_kind: String,
+    pub challenge_b64: String,
+    pub rp_id: String,
+    pub proposal_id: Option<String>,
+    pub logical_operation_id: Option<String>,
+    pub effect_class: Option<String>,
+    pub exact_target: Option<String>,
+    pub input_digest: Option<String>,
+    pub decision: Option<String>,
+    pub scope: Option<String>,
+    pub principal: Option<String>,
+    pub mission_id: Option<String>,
+    pub display_text: String,
+    pub display_text_digest: String,
+    pub approval_level: String,
+    pub target_level: Option<String>,
+    pub fencing_epoch: u64,
+    pub expires_at_ms: u64,
+    pub consumed_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,7 +265,9 @@ CREATE TABLE IF NOT EXISTS ledger_grants (
   created_hash TEXT NOT NULL,
   fencing_epoch INTEGER NOT NULL,
   expires_at_ms INTEGER,
-  dispatched_count INTEGER NOT NULL DEFAULT 0
+  dispatched_count INTEGER NOT NULL DEFAULT 0,
+  revoked INTEGER NOT NULL DEFAULT 0,
+  consumed_child_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_grants_project_op
   ON ledger_grants(project_id, logical_operation_id);
@@ -274,6 +327,62 @@ CREATE TABLE IF NOT EXISTS ledger_mediated_writes (
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_mediated_writes_mission
   ON ledger_mediated_writes(project_id, mission_id, seq);
+
+CREATE TABLE IF NOT EXISTS ledger_approval_credentials (
+  credential_id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL,
+  enrolled_level TEXT NOT NULL,
+  rp_id TEXT NOT NULL,
+  public_key_cose_b64 TEXT NOT NULL,
+  sign_count INTEGER NOT NULL DEFAULT 0,
+  last_totp_step INTEGER,
+  label TEXT NOT NULL,
+  created_seq INTEGER NOT NULL,
+  revoked_seq INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS core_local_totp_secrets (
+  credential_id TEXT PRIMARY KEY NOT NULL,
+  secret_hex TEXT NOT NULL,
+  secret_sha256 TEXT NOT NULL,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until_ms INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS ledger_approval_config (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  active_level TEXT NOT NULL,
+  downgraded_from TEXT,
+  downgraded_seq INTEGER,
+  recovery_hash_phc TEXT,
+  recovery_banner_until_ms INTEGER,
+  revoked_grants_up_to_seq INTEGER NOT NULL DEFAULT 0,
+  updated_seq INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ledger_approval_challenges (
+  challenge_id TEXT PRIMARY KEY NOT NULL,
+  op_kind TEXT NOT NULL,
+  challenge_b64 TEXT NOT NULL,
+  rp_id TEXT NOT NULL,
+  proposal_id TEXT,
+  logical_operation_id TEXT,
+  effect_class TEXT,
+  exact_target TEXT,
+  input_digest TEXT,
+  decision TEXT,
+  scope TEXT,
+  principal TEXT,
+  mission_id TEXT,
+  display_text TEXT NOT NULL,
+  display_text_digest TEXT NOT NULL,
+  approval_level TEXT NOT NULL,
+  target_level TEXT,
+  fencing_epoch INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  consumed_seq INTEGER,
+  failed_attempts INTEGER NOT NULL DEFAULT 0
+);
 ";
 
 const V2_AUX_PROJECTION_TABLES_SQL: &str = "
@@ -302,6 +411,62 @@ CREATE TABLE IF NOT EXISTS ledger_mediated_writes (
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_mediated_writes_mission
   ON ledger_mediated_writes(project_id, mission_id, seq);
+
+CREATE TABLE IF NOT EXISTS ledger_approval_credentials (
+  credential_id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL,
+  enrolled_level TEXT NOT NULL,
+  rp_id TEXT NOT NULL,
+  public_key_cose_b64 TEXT NOT NULL,
+  sign_count INTEGER NOT NULL DEFAULT 0,
+  last_totp_step INTEGER,
+  label TEXT NOT NULL,
+  created_seq INTEGER NOT NULL,
+  revoked_seq INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS core_local_totp_secrets (
+  credential_id TEXT PRIMARY KEY NOT NULL,
+  secret_hex TEXT NOT NULL,
+  secret_sha256 TEXT NOT NULL,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until_ms INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS ledger_approval_config (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  active_level TEXT NOT NULL,
+  downgraded_from TEXT,
+  downgraded_seq INTEGER,
+  recovery_hash_phc TEXT,
+  recovery_banner_until_ms INTEGER,
+  revoked_grants_up_to_seq INTEGER NOT NULL DEFAULT 0,
+  updated_seq INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ledger_approval_challenges (
+  challenge_id TEXT PRIMARY KEY NOT NULL,
+  op_kind TEXT NOT NULL,
+  challenge_b64 TEXT NOT NULL,
+  rp_id TEXT NOT NULL,
+  proposal_id TEXT,
+  logical_operation_id TEXT,
+  effect_class TEXT,
+  exact_target TEXT,
+  input_digest TEXT,
+  decision TEXT,
+  scope TEXT,
+  principal TEXT,
+  mission_id TEXT,
+  display_text TEXT NOT NULL,
+  display_text_digest TEXT NOT NULL,
+  approval_level TEXT NOT NULL,
+  target_level TEXT,
+  fencing_epoch INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  consumed_seq INTEGER,
+  failed_attempts INTEGER NOT NULL DEFAULT 0
+);
 ";
 
 impl LedgerStore {
@@ -402,6 +567,7 @@ impl LedgerStore {
                 } else {
                     self.conn.execute_batch(V2_AUX_PROJECTION_TABLES_SQL)?;
                 }
+                ensure_grants_extra_columns(&self.conn)?;
                 Ok(())
             }
         }
@@ -867,6 +1033,57 @@ impl LedgerStore {
             .map_err(LedgerStoreError::from)
     }
 
+    pub fn get_event_by_seq(&self, seq: u64) -> Result<Option<(String, String)>, LedgerStoreError> {
+        self.conn
+            .query_row(
+                "SELECT kind, payload_json FROM ledger_events WHERE seq = ?1",
+                [seq as i64],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(LedgerStoreError::from)
+    }
+
+    pub fn get_event_record_by_seq(
+        &self,
+        seq: u64,
+    ) -> Result<Option<(String, String, String)>, LedgerStoreError> {
+        self.conn
+            .query_row(
+                "SELECT kind, payload_json, hash FROM ledger_events WHERE seq = ?1",
+                [seq as i64],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(LedgerStoreError::from)
+    }
+
+    pub fn has_superseding_core_mode_or_recovery(
+        &self,
+        after_seq: u64,
+    ) -> Result<bool, LedgerStoreError> {
+        let found: bool = self.conn.query_row(
+            "
+            SELECT EXISTS(
+              SELECT 1 FROM ledger_events e
+              LEFT JOIN ledger_tombstones t ON t.target_seq = e.seq
+              WHERE e.seq > ?1
+                AND t.target_seq IS NULL
+                AND e.kind IN ('core.mode', 'approval.recovered')
+            )
+            ",
+            [after_seq as i64],
+            |row| row.get(0),
+        )?;
+        Ok(found)
+    }
+
     pub fn get_execution_context(
         &self,
         project_id: &str,
@@ -963,6 +1180,351 @@ impl LedgerStore {
         }
         Ok(out)
     }
+
+    pub fn has_enrolled_approval_credentials(&self) -> Result<bool, LedgerStoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM ledger_approval_credentials WHERE revoked_seq IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    pub fn is_approval_enrollment_locked(&self) -> Result<bool, LedgerStoreError> {
+        Ok(self.get_approval_config()?.is_some() || self.has_enrolled_approval_credentials()?)
+    }
+
+    pub fn list_active_approval_credentials(
+        &self,
+    ) -> Result<Vec<StoredApprovalCredential>, LedgerStoreError> {
+        let mut stmt = self.conn.prepare(
+            "
+            SELECT credential_id, kind, enrolled_level, rp_id, public_key_cose_b64,
+                   sign_count, last_totp_step, label, created_seq, revoked_seq
+            FROM ledger_approval_credentials
+            WHERE revoked_seq IS NULL
+            ORDER BY created_seq ASC, credential_id ASC
+            ",
+        )?;
+        let rows = stmt.query_map([], row_to_approval_credential)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_approval_credential(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<StoredApprovalCredential>, LedgerStoreError> {
+        self.conn
+            .query_row(
+                "
+                SELECT credential_id, kind, enrolled_level, rp_id, public_key_cose_b64,
+                       sign_count, last_totp_step, label, created_seq, revoked_seq
+                FROM ledger_approval_credentials
+                WHERE credential_id = ?1
+                ",
+                [credential_id],
+                row_to_approval_credential,
+            )
+            .optional()
+            .map_err(LedgerStoreError::from)
+    }
+
+    pub fn get_approval_config(&self) -> Result<Option<StoredApprovalConfig>, LedgerStoreError> {
+        self.conn
+            .query_row(
+                "
+                SELECT active_level, downgraded_from, downgraded_seq, recovery_hash_phc,
+                       recovery_banner_until_ms, revoked_grants_up_to_seq, updated_seq
+                FROM ledger_approval_config
+                WHERE singleton = 1
+                ",
+                [],
+                |row| {
+                    Ok(StoredApprovalConfig {
+                        active_level: row.get(0)?,
+                        downgraded_from: row.get(1)?,
+                        downgraded_seq: row.get::<_, Option<i64>>(2)?.map(|v| v as u64),
+                        recovery_hash_phc: row.get(3)?,
+                        recovery_banner_until_ms: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+                        revoked_grants_up_to_seq: row.get::<_, i64>(5)? as u64,
+                        updated_seq: row.get::<_, i64>(6)? as u64,
+                    })
+                },
+            )
+            .optional()
+            .map_err(LedgerStoreError::from)
+    }
+
+    pub fn get_approval_challenge(
+        &self,
+        challenge_id: &str,
+    ) -> Result<Option<StoredApprovalChallenge>, LedgerStoreError> {
+        self.conn
+            .query_row(
+                "
+                SELECT challenge_id, op_kind, challenge_b64, rp_id, proposal_id,
+                       logical_operation_id, effect_class, exact_target, input_digest,
+                       decision, scope, principal, mission_id, display_text,
+                       display_text_digest, approval_level, target_level,
+                       fencing_epoch, expires_at_ms, consumed_seq
+                FROM ledger_approval_challenges
+                WHERE challenge_id = ?1
+                ",
+                [challenge_id],
+                |row| {
+                    Ok(StoredApprovalChallenge {
+                        challenge_id: row.get(0)?,
+                        op_kind: row.get(1)?,
+                        challenge_b64: row.get(2)?,
+                        rp_id: row.get(3)?,
+                        proposal_id: row.get(4)?,
+                        logical_operation_id: row.get(5)?,
+                        effect_class: row.get(6)?,
+                        exact_target: row.get(7)?,
+                        input_digest: row.get(8)?,
+                        decision: row.get(9)?,
+                        scope: row.get(10)?,
+                        principal: row.get(11)?,
+                        mission_id: row.get(12)?,
+                        display_text: row.get(13)?,
+                        display_text_digest: row.get(14)?,
+                        approval_level: row.get(15)?,
+                        target_level: row.get(16)?,
+                        fencing_epoch: row.get::<_, i64>(17)? as u64,
+                        expires_at_ms: row.get::<_, i64>(18)? as u64,
+                        consumed_seq: row.get::<_, Option<i64>>(19)?.map(|v| v as u64),
+                    })
+                },
+            )
+            .optional()
+            .map_err(LedgerStoreError::from)
+    }
+
+    pub fn put_local_totp_secret(
+        &mut self,
+        credential_id: &str,
+        secret_hex: &str,
+        secret_sha256: &str,
+    ) -> Result<(), LedgerStoreError> {
+        self.conn.execute(
+            "
+            INSERT INTO core_local_totp_secrets(credential_id, secret_hex, secret_sha256, failed_attempts, locked_until_ms)
+            VALUES (?1, ?2, ?3, 0, NULL)
+            ON CONFLICT(credential_id) DO UPDATE SET
+              secret_hex = excluded.secret_hex,
+              secret_sha256 = excluded.secret_sha256,
+              failed_attempts = 0,
+              locked_until_ms = NULL
+            ",
+            [credential_id, secret_hex, secret_sha256],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_local_totp_secret(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<String>, LedgerStoreError> {
+        self.conn
+            .query_row(
+                "SELECT secret_hex FROM core_local_totp_secrets WHERE credential_id = ?1",
+                [credential_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(LedgerStoreError::from)
+    }
+
+    pub fn check_totp_attempt_allowed(
+        &self,
+        credential_id: &str,
+        challenge_id: &str,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        if let Some((fails, locked_until)) = self
+            .conn
+            .query_row(
+                "SELECT failed_attempts, locked_until_ms FROM core_local_totp_secrets WHERE credential_id = ?1",
+                [credential_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        {
+            if let Some(until) = locked_until
+                && now_ms < until.max(0) as u64
+            {
+                return Err(format!(
+                    "TOTP credential `{credential_id}` locked after {fails} failed attempts; retry later or use WebAuthn/recovery"
+                ));
+            }
+        }
+        if let Some(chal_fails) = self
+            .conn
+            .query_row(
+                "SELECT failed_attempts FROM ledger_approval_challenges WHERE challenge_id = ?1",
+                [challenge_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            && chal_fails >= 3
+        {
+            return Err(format!(
+                "approval challenge `{challenge_id}` invalidated after repeated failed TOTP attempts"
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn record_totp_attempt_failure(
+        &mut self,
+        credential_id: &str,
+        challenge_id: &str,
+        now_ms: u64,
+    ) -> Result<(u32, u32), LedgerStoreError> {
+        const MAX_TOTP_CHALLENGE_FAILS: i64 = 3;
+        const MAX_TOTP_CREDENTIAL_FAILS: i64 = 5;
+        const TOTP_LOCKOUT_MS: u64 = 5 * 60 * 1000;
+
+        self.conn.execute(
+            "
+            UPDATE ledger_approval_challenges
+            SET failed_attempts = failed_attempts + 1,
+                consumed_seq = CASE
+                  WHEN failed_attempts + 1 >= ?1 AND consumed_seq IS NULL THEN 0
+                  ELSE consumed_seq
+                END
+            WHERE challenge_id = ?2
+            ",
+            rusqlite::params![MAX_TOTP_CHALLENGE_FAILS, challenge_id],
+        )?;
+        let chal_fails: i64 = self
+            .conn
+            .query_row(
+                "SELECT failed_attempts FROM ledger_approval_challenges WHERE challenge_id = ?1",
+                [challenge_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+
+        let lock_until = now_ms.saturating_add(TOTP_LOCKOUT_MS) as i64;
+        self.conn.execute(
+            "
+            UPDATE core_local_totp_secrets
+            SET failed_attempts = failed_attempts + 1,
+                locked_until_ms = CASE
+                  WHEN failed_attempts + 1 >= ?1 THEN ?2
+                  ELSE locked_until_ms
+                END
+            WHERE credential_id = ?3
+            ",
+            rusqlite::params![MAX_TOTP_CREDENTIAL_FAILS, lock_until, credential_id],
+        )?;
+        let cred_fails: i64 = self
+            .conn
+            .query_row(
+                "SELECT failed_attempts FROM core_local_totp_secrets WHERE credential_id = ?1",
+                [credential_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        Ok((chal_fails.max(0) as u32, cred_fails.max(0) as u32))
+    }
+
+    pub fn reset_totp_failures(&mut self, credential_id: &str) -> Result<(), LedgerStoreError> {
+        self.conn.execute(
+            "UPDATE core_local_totp_secrets SET failed_attempts = 0, locked_until_ms = NULL WHERE credential_id = ?1",
+            [credential_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_local_totp_secret(
+        &mut self,
+        credential_id: &str,
+    ) -> Result<(), LedgerStoreError> {
+        self.conn.execute(
+            "DELETE FROM core_local_totp_secrets WHERE credential_id = ?1",
+            [credential_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_all_local_totp_secrets(&mut self) -> Result<(), LedgerStoreError> {
+        self.conn
+            .execute("DELETE FROM core_local_totp_secrets", [])?;
+        Ok(())
+    }
+}
+
+fn ensure_grants_extra_columns(conn: &Connection) -> Result<(), LedgerStoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(ledger_grants)")?;
+    let cols: HashSet<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    if !cols.contains("revoked") {
+        conn.execute(
+            "ALTER TABLE ledger_grants ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !cols.contains("consumed_child_count") {
+        conn.execute(
+            "ALTER TABLE ledger_grants ADD COLUMN consumed_child_count INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    let mut totp_stmt = conn.prepare("PRAGMA table_info(core_local_totp_secrets)")?;
+    let totp_cols: HashSet<String> = totp_stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    if !totp_cols.is_empty() && !totp_cols.contains("failed_attempts") {
+        conn.execute(
+            "ALTER TABLE core_local_totp_secrets ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !totp_cols.is_empty() && !totp_cols.contains("locked_until_ms") {
+        conn.execute(
+            "ALTER TABLE core_local_totp_secrets ADD COLUMN locked_until_ms INTEGER",
+            [],
+        )?;
+    }
+    let mut chal_stmt = conn.prepare("PRAGMA table_info(ledger_approval_challenges)")?;
+    let chal_cols: HashSet<String> = chal_stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    if !chal_cols.is_empty() && !chal_cols.contains("failed_attempts") {
+        conn.execute(
+            "ALTER TABLE ledger_approval_challenges ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn row_to_approval_credential(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<StoredApprovalCredential> {
+    Ok(StoredApprovalCredential {
+        credential_id: row.get(0)?,
+        kind: row.get(1)?,
+        enrolled_level: row.get(2)?,
+        rp_id: row.get(3)?,
+        public_key_cose_b64: row.get(4)?,
+        sign_count: row.get::<_, i64>(5)? as u32,
+        last_totp_step: row.get::<_, Option<i64>>(6)?.map(|v| v as u64),
+        label: row.get(7)?,
+        created_seq: row.get::<_, i64>(8)? as u64,
+        revoked_seq: row.get::<_, Option<i64>>(9)?.map(|v| v as u64),
+    })
 }
 
 fn query_grant(
@@ -975,7 +1537,8 @@ fn query_grant(
         SELECT grant_id, logical_operation_id, project_id, effect_class, exact_target,
                input_digest, principal, principal_id, mission_id, mediation, decision,
                explicit_decision, replay_class, policy_reason, scopes_json, secret_handles_json,
-               created_seq, created_hash, fencing_epoch, expires_at_ms, dispatched_count
+               created_seq, created_hash, fencing_epoch, expires_at_ms, dispatched_count,
+               revoked, consumed_child_count
         FROM ledger_grants
         {where_clause}
         "
@@ -1003,6 +1566,8 @@ fn query_grant(
             fencing_epoch: row.get::<_, i64>(18)? as u64,
             expires_at_ms: row.get::<_, Option<i64>>(19)?.map(|v| v as u64),
             dispatched_count: row.get::<_, i64>(20)? as u64,
+            revoked: row.get::<_, i64>(21)? != 0,
+            consumed_child_count: row.get::<_, i64>(22)? as u64,
         })
     })
     .optional()
@@ -1099,6 +1664,9 @@ fn rebuild_projections_tx(tx: &Transaction<'_>) -> Result<(), LedgerStoreError> 
         DELETE FROM ledger_policies;
         DELETE FROM ledger_execution_contexts;
         DELETE FROM ledger_mediated_writes;
+        DELETE FROM ledger_approval_credentials;
+        DELETE FROM ledger_approval_config;
+        DELETE FROM ledger_approval_challenges;
         ",
     )?;
     let mut rows_to_apply = Vec::new();
@@ -1387,8 +1955,9 @@ fn apply_projection_event_tx(
                   grant_id, logical_operation_id, project_id, effect_class, exact_target,
                   input_digest, principal, principal_id, mission_id, mediation, decision,
                   explicit_decision, replay_class, policy_reason, scopes_json, secret_handles_json,
-                  created_seq, created_hash, fencing_epoch, expires_at_ms, dispatched_count
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 0)
+                  created_seq, created_hash, fencing_epoch, expires_at_ms, dispatched_count,
+                  revoked, consumed_child_count
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 0, 0, 0)
                 ON CONFLICT(logical_operation_id) DO UPDATE SET
                   grant_id = excluded.grant_id,
                   principal = excluded.principal,
@@ -1398,10 +1967,12 @@ fn apply_projection_event_tx(
                   decision = excluded.decision,
                   explicit_decision = excluded.explicit_decision,
                   policy_reason = excluded.policy_reason,
+                  scopes_json = excluded.scopes_json,
                   created_seq = excluded.created_seq,
                   created_hash = excluded.created_hash,
                   fencing_epoch = excluded.fencing_epoch,
-                  expires_at_ms = excluded.expires_at_ms
+                  expires_at_ms = excluded.expires_at_ms,
+                  revoked = 0
                 WHERE ledger_grants.decision = 'REQUIRE_APPROVAL'
                 ",
                 rusqlite::params![
@@ -1427,6 +1998,17 @@ fn apply_projection_event_tx(
                     expires_at_ms,
                 ],
             )?;
+            if decision == "ALLOW"
+                && let Some(parent_grant_id) = value
+                    .get("authorization_grant_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+            {
+                tx.execute(
+                    "UPDATE ledger_grants SET consumed_child_count = consumed_child_count + 1 WHERE grant_id = ?1",
+                    [parent_grant_id],
+                )?;
+            }
             if !mission_id.is_empty()
                 && mediation == "UNMEDIATED"
                 && principal_id != "server-s1"
@@ -1747,8 +2329,314 @@ fn apply_projection_event_tx(
                 rusqlite::params![target_seq as i64, seq as i64, project_id, principal, reason, ts as i64],
             )?;
         }
+        "approval.challenge_prepared" => {
+            let (
+                Some(challenge_id),
+                Some(op_kind),
+                Some(challenge_b64),
+                Some(rp_id),
+                Some(display_text),
+                Some(display_text_digest),
+                Some(approval_level),
+                Some(fencing_epoch),
+                Some(expires_at_ms),
+            ) = (
+                value.get("challenge_id").and_then(|v| v.as_str()),
+                value.get("op_kind").and_then(|v| v.as_str()),
+                value.get("challenge_b64").and_then(|v| v.as_str()),
+                value.get("rp_id").and_then(|v| v.as_str()),
+                value.get("display_text").and_then(|v| v.as_str()),
+                value.get("display_text_digest").and_then(|v| v.as_str()),
+                value.get("approval_level").and_then(|v| v.as_str()),
+                value.get("fencing_epoch").and_then(|v| v.as_u64()),
+                value.get("expires_at_ms").and_then(|v| v.as_u64()),
+            ) else {
+                return Ok(());
+            };
+            tx.execute(
+                "
+                INSERT INTO ledger_approval_challenges(
+                  challenge_id, op_kind, challenge_b64, rp_id, proposal_id,
+                  logical_operation_id, effect_class, exact_target, input_digest,
+                  decision, scope, principal, mission_id, display_text,
+                  display_text_digest, approval_level, target_level,
+                  fencing_epoch, expires_at_ms, consumed_seq
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, NULL)
+                ON CONFLICT(challenge_id) DO NOTHING
+                ",
+                rusqlite::params![
+                    challenge_id,
+                    op_kind,
+                    challenge_b64,
+                    rp_id,
+                    value.get("proposal_id").and_then(|v| v.as_str()),
+                    value.get("logical_operation_id").and_then(|v| v.as_str()),
+                    value.get("effect_class").and_then(|v| v.as_str()),
+                    value.get("exact_target").and_then(|v| v.as_str()),
+                    value.get("input_digest").and_then(|v| v.as_str()),
+                    value.get("decision").and_then(|v| v.as_str()),
+                    value.get("scope").and_then(|v| v.as_str()),
+                    value.get("principal").and_then(|v| v.as_str()),
+                    value.get("mission_id").and_then(|v| v.as_str()),
+                    display_text,
+                    display_text_digest,
+                    approval_level,
+                    value.get("target_level").and_then(|v| v.as_str()),
+                    fencing_epoch as i64,
+                    expires_at_ms as i64,
+                ],
+            )?;
+        }
+        "approval.enrolled" => {
+            consume_challenge_if_present(tx, &value, seq)?;
+            insert_approval_credential_from_json(tx, &value, seq)?;
+            let active_level = value
+                .get("active_level")
+                .and_then(|v| v.as_str())
+                .unwrap_or("A2");
+            let recovery_hash_phc = value.get("recovery_hash_phc").and_then(|v| v.as_str());
+            tx.execute(
+                "
+                INSERT INTO ledger_approval_config(
+                  singleton, active_level, downgraded_from, downgraded_seq, recovery_hash_phc,
+                  recovery_banner_until_ms, revoked_grants_up_to_seq, updated_seq
+                ) VALUES (1, ?1, NULL, NULL, ?2, NULL, 0, ?3)
+                ON CONFLICT(singleton) DO UPDATE SET
+                  active_level = excluded.active_level,
+                  downgraded_from = NULL,
+                  downgraded_seq = NULL,
+                  recovery_hash_phc = COALESCE(excluded.recovery_hash_phc, ledger_approval_config.recovery_hash_phc),
+                  updated_seq = excluded.updated_seq
+                ",
+                rusqlite::params![active_level, recovery_hash_phc, seq as i64],
+            )?;
+        }
+        "approval.credential_added" => {
+            consume_challenge_if_present(tx, &value, seq)?;
+            update_used_credential_sign_count_from_json(tx, &value)?;
+            insert_approval_credential_from_json(tx, &value, seq)?;
+        }
+        "approval.credential_replaced" => {
+            consume_challenge_if_present(tx, &value, seq)?;
+            update_used_credential_sign_count_from_json(tx, &value)?;
+            if let Some(old_id) = value.get("old_credential_id").and_then(|v| v.as_str()) {
+                tx.execute(
+                    "UPDATE ledger_approval_credentials SET revoked_seq = ?1 WHERE credential_id = ?2",
+                    rusqlite::params![seq as i64, old_id],
+                )?;
+            }
+            if let Some(new_cred) = value.get("new_credential") {
+                insert_approval_credential_from_json(tx, new_cred, seq)?;
+            }
+        }
+        "approval.credential_removed" => {
+            consume_challenge_if_present(tx, &value, seq)?;
+            update_used_credential_sign_count_from_json(tx, &value)?;
+            if let Some(cred_id) = value.get("credential_id").and_then(|v| v.as_str()) {
+                tx.execute(
+                    "UPDATE ledger_approval_credentials SET revoked_seq = ?1 WHERE credential_id = ?2",
+                    rusqlite::params![seq as i64, cred_id],
+                )?;
+            }
+        }
+        "approval.level_changed" => {
+            consume_challenge_if_present(tx, &value, seq)?;
+            update_used_credential_sign_count_from_json(tx, &value)?;
+            let Some(to_level) = value.get("to_level").and_then(|v| v.as_str()) else {
+                return Ok(());
+            };
+            let downgraded_from = value.get("downgraded_from").and_then(|v| v.as_str());
+            let downgraded_seq = value.get("downgraded_seq").and_then(|v| v.as_u64()).map(|v| v as i64);
+            tx.execute(
+                "
+                UPDATE ledger_approval_config
+                SET active_level = ?1,
+                    downgraded_from = ?2,
+                    downgraded_seq = ?3,
+                    updated_seq = ?4
+                WHERE singleton = 1
+                ",
+                rusqlite::params![to_level, downgraded_from, downgraded_seq, seq as i64],
+            )?;
+            // Invalidate any open lower-level approval challenges after a level upgrade (`P1-3`).
+            match to_level {
+                "A1" => {
+                    tx.execute(
+                        "UPDATE ledger_approval_challenges SET consumed_seq = ?1 WHERE consumed_seq IS NULL AND op_kind = 'approve' AND approval_level IN ('A2', 'A3')",
+                        [seq as i64],
+                    )?;
+                }
+                "A2" => {
+                    tx.execute(
+                        "UPDATE ledger_approval_challenges SET consumed_seq = ?1 WHERE consumed_seq IS NULL AND op_kind = 'approve' AND approval_level = 'A3'",
+                        [seq as i64],
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        "approval.recovered" => {
+            consume_challenge_if_present(tx, &value, seq)?;
+            let recovery_hash_phc = value.get("recovery_hash_phc").and_then(|v| v.as_str());
+            let banner_until = value
+                .get("recovery_banner_until_ms")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as i64);
+            let revoke_existing = value
+                .get("revoke_existing_credentials")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            tx.execute(
+                "UPDATE ledger_grants SET revoked = 1 WHERE created_seq <= ?1 AND decision = 'ALLOW'",
+                [seq as i64],
+            )?;
+            tx.execute(
+                "UPDATE ledger_approval_challenges SET consumed_seq = ?1 WHERE consumed_seq IS NULL",
+                [seq as i64],
+            )?;
+            if revoke_existing {
+                tx.execute(
+                    "UPDATE ledger_approval_credentials SET revoked_seq = ?1 WHERE revoked_seq IS NULL",
+                    [seq as i64],
+                )?;
+            }
+            if let Some(new_cred) = value.get("new_credential") {
+                insert_approval_credential_from_json(tx, new_cred, seq)?;
+            }
+            let active_level = value
+                .get("active_level")
+                .and_then(|v| v.as_str())
+                .unwrap_or("A2");
+            tx.execute(
+                "
+                INSERT INTO ledger_approval_config(
+                  singleton, active_level, downgraded_from, downgraded_seq, recovery_hash_phc,
+                  recovery_banner_until_ms, revoked_grants_up_to_seq, updated_seq
+                ) VALUES (1, ?1, NULL, NULL, ?2, ?3, ?4, ?4)
+                ON CONFLICT(singleton) DO UPDATE SET
+                  active_level = excluded.active_level,
+                  downgraded_from = NULL,
+                  downgraded_seq = NULL,
+                  recovery_hash_phc = COALESCE(excluded.recovery_hash_phc, ledger_approval_config.recovery_hash_phc),
+                  recovery_banner_until_ms = excluded.recovery_banner_until_ms,
+                  revoked_grants_up_to_seq = excluded.revoked_grants_up_to_seq,
+                  updated_seq = excluded.updated_seq
+                ",
+                rusqlite::params![active_level, recovery_hash_phc, banner_until, seq as i64],
+            )?;
+        }
+        "approval.resolved" => {
+            consume_challenge_if_present(tx, &value, seq)?;
+            update_used_credential_sign_count_from_json(tx, &value)?;
+            if let (Some(used_id), Some(totp_step)) = (
+                value.get("used_credential_id").and_then(|v| v.as_str()),
+                value.get("totp_step").and_then(|v| v.as_u64()),
+            ) {
+                tx.execute(
+                    "
+                    UPDATE ledger_approval_credentials
+                    SET last_totp_step = MAX(COALESCE(last_totp_step, -1), ?1)
+                    WHERE credential_id = ?2
+                    ",
+                    rusqlite::params![totp_step as i64, used_id],
+                )?;
+            }
+        }
+        "core.mode" => {
+            consume_challenge_if_present(tx, &value, seq)?;
+            update_used_credential_sign_count_from_json(tx, &value)?;
+        }
         _ => {}
     }
+    Ok(())
+}
+
+fn consume_challenge_if_present(
+    tx: &Transaction<'_>,
+    value: &serde_json::Value,
+    seq: u64,
+) -> Result<(), LedgerStoreError> {
+    if let Some(cid) = value
+        .get("challenge_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        tx.execute(
+            "UPDATE ledger_approval_challenges SET consumed_seq = ?1 WHERE challenge_id = ?2",
+            rusqlite::params![seq as i64, cid],
+        )?;
+    }
+    Ok(())
+}
+
+fn update_used_credential_sign_count_from_json(
+    tx: &Transaction<'_>,
+    value: &serde_json::Value,
+) -> Result<(), LedgerStoreError> {
+    if let (Some(used_id), Some(next_sc)) = (
+        value.get("used_credential_id").and_then(|v| v.as_str()),
+        value.get("new_sign_count").and_then(|v| v.as_u64()),
+    ) && next_sc > 0
+    {
+        tx.execute(
+            "
+            UPDATE ledger_approval_credentials
+            SET sign_count = MAX(sign_count, ?1)
+            WHERE credential_id = ?2
+            ",
+            rusqlite::params![next_sc as i64, used_id],
+        )?;
+    }
+    Ok(())
+}
+
+fn insert_approval_credential_from_json(
+    tx: &Transaction<'_>,
+    value: &serde_json::Value,
+    seq: u64,
+) -> Result<(), LedgerStoreError> {
+    let (Some(credential_id), Some(kind), Some(enrolled_level), Some(rp_id), Some(public_key_cose_b64)) = (
+        value.get("credential_id").and_then(|v| v.as_str()),
+        value.get("kind").and_then(|v| v.as_str()),
+        value.get("enrolled_level").and_then(|v| v.as_str()),
+        value.get("rp_id").and_then(|v| v.as_str()),
+        value.get("public_key_cose_b64").and_then(|v| v.as_str()),
+    ) else {
+        return Ok(());
+    };
+    let sign_count = value.get("sign_count").and_then(|v| v.as_u64()).unwrap_or(0);
+    let label = value
+        .get("label")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Authenticator");
+    tx.execute(
+        "
+        INSERT INTO ledger_approval_credentials(
+          credential_id, kind, enrolled_level, rp_id, public_key_cose_b64,
+          sign_count, last_totp_step, label, created_seq, revoked_seq
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, NULL)
+        ON CONFLICT(credential_id) DO UPDATE SET
+          kind = excluded.kind,
+          enrolled_level = excluded.enrolled_level,
+          rp_id = excluded.rp_id,
+          public_key_cose_b64 = excluded.public_key_cose_b64,
+          sign_count = excluded.sign_count,
+          last_totp_step = NULL,
+          label = excluded.label,
+          created_seq = excluded.created_seq,
+          revoked_seq = NULL
+        ",
+        rusqlite::params![
+            credential_id,
+            kind,
+            enrolled_level,
+            rp_id,
+            public_key_cose_b64,
+            sign_count as i64,
+            label,
+            seq as i64,
+        ],
+    )?;
     Ok(())
 }
 

@@ -101,6 +101,7 @@ fn eff01_and_opid01_enforce_grant_validity_expiry_single_dispatch_and_input_conf
             grant_id: "grant-nonexistent".to_string(),
             execution_identity: "exec-missing".to_string(),
             project_id: "proj-eff".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         Some(&root),
@@ -193,6 +194,7 @@ fn eff01_and_opid01_enforce_grant_validity_expiry_single_dispatch_and_input_conf
             grant_id: p_allow.grant_id.clone(),
             execution_identity: "exec-1".to_string(),
             project_id: "proj-eff".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         Some(&root),
@@ -208,6 +210,7 @@ fn eff01_and_opid01_enforce_grant_validity_expiry_single_dispatch_and_input_conf
             grant_id: p_allow.grant_id,
             execution_identity: "exec-2".to_string(),
             project_id: "proj-eff".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         Some(&root),
@@ -242,6 +245,7 @@ fn eff01_and_opid01_enforce_grant_validity_expiry_single_dispatch_and_input_conf
             grant_id: p_exp.grant_id,
             execution_identity: "exec-exp".to_string(),
             project_id: "proj-eff".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         Some(&root),
@@ -293,6 +297,7 @@ fn eff01_and_opid01_enforce_grant_validity_expiry_single_dispatch_and_input_conf
             grant_id: approved.grant_id.clone(),
             execution_identity: "exec-approved".to_string(),
             project_id: "proj-eff".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         Some(&root),
@@ -605,6 +610,7 @@ fn pol01_and_t13_enforce_deny_overrides_floors_critical_scopes_and_dispatch_reva
             grant_id: t13_prop.grant_id,
             execution_identity: "exec-t13".to_string(),
             project_id: "proj-pol".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         Some(&root),
@@ -639,6 +645,7 @@ fn pol01_and_t13_enforce_deny_overrides_floors_critical_scopes_and_dispatch_reva
             grant_id: uncfg_prop.grant_id,
             execution_identity: "exec-uncfg".to_string(),
             project_id: "proj-unconfigured".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         Some(&root),
@@ -683,6 +690,7 @@ fn pol01_and_t13_enforce_deny_overrides_floors_critical_scopes_and_dispatch_reva
             grant_id: clamp_prop.grant_id,
             execution_identity: "exec-clamp".to_string(),
             project_id: "proj-clamp".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         Some(&root),
@@ -778,6 +786,7 @@ fn reconciliation_rules_r1_r2_r3_and_live_kill_process_loss_recovery() {
             grant_id: p.grant_id,
             execution_identity: "exec-rec".to_string(),
             project_id: "proj-rec".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         Some(&root),
@@ -834,6 +843,7 @@ fn reconciliation_rules_r1_r2_r3_and_live_kill_process_loss_recovery() {
             grant_id: p_never.grant_id,
             execution_identity: "exec-push".to_string(),
             project_id: "proj-rec".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         Some(&root),
@@ -883,6 +893,7 @@ fn reconciliation_rules_r1_r2_r3_and_live_kill_process_loss_recovery() {
             grant_id: p_safe.grant_id,
             execution_identity: "exec-read".to_string(),
             project_id: "proj-rec".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         Some(&root),
@@ -966,6 +977,7 @@ fn reconciliation_rules_r1_r2_r3_and_live_kill_process_loss_recovery() {
                 grant_id,
                 execution_identity: "exec-crash".to_string(),
                 project_id: "proj-live".to_string(),
+                ..Default::default()
             },
         )),
     );

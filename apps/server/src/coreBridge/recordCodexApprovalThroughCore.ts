@@ -37,7 +37,8 @@ export const recordCodexApprovalThroughCore = Effect.fn("recordCodexApprovalThro
     const env = yield* HostProcess.Environment;
     const platform = yield* HostProcess.Platform;
     const home = yield* HostProcess.HomeDirectory;
-    const requireMediation = env.ZAIN_REQUIRE_CORE_MEDIATION === "1";
+    const requireMediation =
+      env.ZAIN_REQUIRE_CORE_MEDIATION === "1" || env.ZAIN_PACKAGED_RELEASE === "1";
     const dataRoot = env.ZAIN_CORE_DATA_ROOT?.trim() || defaultCoreDataRoot(home, env);
     const exactTarget = typeof input.command === "string" ? input.command : input.command.join(" ");
     const maybeBridge = yield* Effect.serviceOption(CoreBridgeService);

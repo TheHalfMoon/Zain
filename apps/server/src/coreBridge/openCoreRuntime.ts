@@ -46,7 +46,8 @@ export const openCoreRuntime = async (options: OpenCoreRuntimeOptions): Promise<
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   });
 
-  const requireMediation = options.env.ZAIN_REQUIRE_CORE_MEDIATION === "1";
+  const requireMediation =
+    options.env.ZAIN_REQUIRE_CORE_MEDIATION === "1" || options.env.ZAIN_PACKAGED_RELEASE === "1";
   try {
     await session.start();
   } catch (error) {

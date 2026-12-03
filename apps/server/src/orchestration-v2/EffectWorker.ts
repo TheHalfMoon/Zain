@@ -447,6 +447,15 @@ export const layerExecutor: Layer.Layer<
                 ...(effect.request.answers === undefined
                   ? {}
                   : { answers: effect.request.answers }),
+                ...(effect.request.approvedGrantId === undefined
+                  ? {}
+                  : { approvedGrantId: effect.request.approvedGrantId }),
+                ...(effect.request.approvedScopedGrantId === undefined
+                  ? {}
+                  : { approvedScopedGrantId: effect.request.approvedScopedGrantId }),
+                ...(effect.request.approvalSubmission === undefined
+                  ? {}
+                  : { approvalSubmission: effect.request.approvalSubmission }),
               })
               .pipe(
                 Effect.tapCause((cause) =>

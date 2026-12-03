@@ -333,6 +333,7 @@ fn effect_propose_dispatch_report_chain_under_data_root() {
                 grant_id,
                 execution_identity: "exec-1".to_string(),
                 project_id: "proj".to_string(),
+                ..Default::default()
             },
         ))),
     );

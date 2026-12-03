@@ -2,6 +2,7 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  CoreApprovalSubmissionSchema,
   MessageId,
   NodeId,
   ProviderSessionId,
@@ -87,6 +88,9 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     decision: Schema.optional(ProviderApprovalDecision),
     feedback: Schema.optional(Schema.String),
     answers: Schema.optional(ProviderUserInputAnswers),
+    approvedGrantId: Schema.optional(Schema.String),
+    approvedScopedGrantId: Schema.optional(Schema.String),
+    approvalSubmission: Schema.optional(CoreApprovalSubmissionSchema),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-thread.rollback"),

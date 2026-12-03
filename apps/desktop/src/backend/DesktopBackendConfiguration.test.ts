@@ -786,7 +786,7 @@ describe("DesktopBackendConfiguration", () => {
           assert.equal(config.env.ZAIN_OTLP_PROTOCOL, "http/protobuf");
           assert.equal(
             config.env.WSLENV,
-            "GOPATH/p:OPENAI_API_KEY/u:EMPTY::AZURE_DEVOPS_EXT_PAT/u:ANTHROPIC_API_KEY:ZAIN_OTLP_HEADERS:ZAIN_OTLP_PROTOCOL",
+            "GOPATH/p:OPENAI_API_KEY/u:EMPTY::AZURE_DEVOPS_EXT_PAT/u:ANTHROPIC_API_KEY:ZAIN_OTLP_HEADERS:ZAIN_OTLP_PROTOCOL:ZAIN_PACKAGED_RELEASE:ZAIN_REQUIRE_CORE_MEDIATION:ZAIN_CORE_ENFORCE:ZAIN_CORE_MODE:ZAIN_CORE_PATH:ZAIN_CORE_EFFECT_ROOT:ZAIN_CORE_MEDIATION_SPIKE",
           );
         }).pipe(
           Effect.provide(
@@ -1010,4 +1010,80 @@ describe("DesktopBackendConfiguration", () => {
       await runtime.dispose();
     }
   });
+
+  it.effect(
+    "packaged mode enforces Core mediation and strips ambient Core override env vars (C-18 / T15)",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "zain-desktop-packaged-t15-",
+        });
+        const prevMode = process.env.ZAIN_CORE_MODE;
+        const prevEnforce = process.env.ZAIN_CORE_ENFORCE;
+        const prevPath = process.env.ZAIN_CORE_PATH;
+        const prevEffectRoot = process.env.ZAIN_CORE_EFFECT_ROOT;
+        const prevSpike = process.env.ZAIN_CORE_MEDIATION_SPIKE;
+        const prevDataRoot = process.env.ZAIN_CORE_DATA_ROOT;
+
+        process.env.ZAIN_CORE_MODE = "OBSERVE";
+        process.env.ZAIN_CORE_ENFORCE = "0";
+        process.env.ZAIN_CORE_PATH = "/evil/override/zain-core";
+        process.env.ZAIN_CORE_EFFECT_ROOT = "/evil/effects";
+        process.env.ZAIN_CORE_MEDIATION_SPIKE = "1";
+        process.env.ZAIN_CORE_DATA_ROOT = "/evil/data-root";
+
+        try {
+          yield* Effect.gen(function* () {
+            const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+            const resolved = yield* configuration.resolvePrimary;
+            assert.equal(resolved.env.ZAIN_PACKAGED_RELEASE, "1");
+            assert.equal(resolved.env.ZAIN_REQUIRE_CORE_MEDIATION, "1");
+            assert.equal(resolved.env.ZAIN_CORE_DATA_ROOT, path.join(baseDir, "core-data"));
+            assert.equal(resolved.env.ZAIN_CORE_MODE, "");
+            assert.equal(resolved.env.ZAIN_CORE_ENFORCE, "");
+            assert.equal(resolved.env.ZAIN_CORE_PATH, "");
+            assert.equal(resolved.env.ZAIN_CORE_EFFECT_ROOT, "");
+            assert.equal(resolved.env.ZAIN_CORE_MEDIATION_SPIKE, "");
+
+            const resolvedWsl = yield* configuration.resolveWsl({ port: 5055, distro: "Ubuntu" });
+            assert.equal(resolvedWsl.env.ZAIN_PACKAGED_RELEASE, "1");
+            assert.equal(resolvedWsl.env.ZAIN_REQUIRE_CORE_MEDIATION, "1");
+            assert.equal(resolvedWsl.env.ZAIN_CORE_DATA_ROOT, path.join(baseDir, "core-data"));
+            assert.equal(resolvedWsl.env.ZAIN_CORE_MODE, "");
+            assert.equal(resolvedWsl.env.ZAIN_CORE_ENFORCE, "");
+            assert.equal(resolvedWsl.env.ZAIN_CORE_PATH, "");
+            assert.equal(resolvedWsl.env.ZAIN_CORE_EFFECT_ROOT, "");
+            assert.equal(resolvedWsl.env.ZAIN_CORE_MEDIATION_SPIKE, "");
+            assert.include(resolvedWsl.env.WSLENV ?? "", "ZAIN_PACKAGED_RELEASE");
+            assert.include(resolvedWsl.env.WSLENV ?? "", "ZAIN_REQUIRE_CORE_MEDIATION");
+            assert.include(resolvedWsl.env.WSLENV ?? "", "ZAIN_CORE_MODE");
+          }).pipe(
+            Effect.provide(
+              layerBackendConfiguration().pipe(
+                Layer.provideMerge(layerServerExposure),
+                Layer.provideMerge(DesktopAppSettings.layerTest()),
+                Layer.provideMerge(DesktopWslServerTree.layerTest()),
+                Layer.provideMerge(DesktopWslEnvironment.layerTest()),
+                Layer.provideMerge(
+                  layerEnvironment(baseDir, {
+                    isPackaged: true,
+                    platform: "win32",
+                    resourcesPath: path.join(baseDir, "resources"),
+                  }),
+                ),
+              ),
+            ),
+          );
+        } finally {
+          restoreEnv("ZAIN_CORE_MODE", prevMode);
+          restoreEnv("ZAIN_CORE_ENFORCE", prevEnforce);
+          restoreEnv("ZAIN_CORE_PATH", prevPath);
+          restoreEnv("ZAIN_CORE_EFFECT_ROOT", prevEffectRoot);
+          restoreEnv("ZAIN_CORE_MEDIATION_SPIKE", prevSpike);
+          restoreEnv("ZAIN_CORE_DATA_ROOT", prevDataRoot);
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

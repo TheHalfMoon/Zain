@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use zain_contracts::{
-    CancelEnvelope, CancelResponsePayload, CancellationOutcome, CapabilitiesResponsePayload,
-    CapabilityList, CoreReqId, CoverageEvaluateRequestPayload,
-    CoverageRecordContextRequestPayload, EffectDispatchRequestPayload, EffectProposeRequestPayload,
-    EffectReconcileRequestPayload, EffectReportRequestPayload, EventEnvelope, EventFields,
-    FencingEpoch, HealthObservationEventPayload, HealthResponsePayload, HealthStatus,
-    IdReplayError, IdReplayGuard, LedgerExportRequestPayload, ObserveHealthResponsePayload,
+    ApprovalRequestPayload, CancelEnvelope, CancelResponsePayload, CancellationOutcome,
+    CapabilitiesResponsePayload, CapabilityList, CoreModeRequestPayload, CoreReqId,
+    CoverageEvaluateRequestPayload, CoverageRecordContextRequestPayload,
+    EffectDispatchRequestPayload, EffectProposeRequestPayload, EffectReconcileRequestPayload,
+    EffectReportRequestPayload, EventEnvelope, EventFields, FencingEpoch,
+    HealthObservationEventPayload, HealthResponsePayload, HealthStatus, IdReplayError,
+    IdReplayGuard, LedgerExportRequestPayload, ObserveHealthResponsePayload,
     OpenDispatchesRequestPayload, PolicySetRequestPayload, Principal, ProtocolVersion,
     RequestEnvelope, ResponseEnvelope, ResponseFields, VersionResponsePayload,
 };
@@ -88,6 +89,8 @@ enum OperationKind {
     LedgerExport,
     CoverageRecordContext,
     CoverageEvaluate,
+    ApprovalOp,
+    CoreModeOp,
 }
 
 impl OperationKind {
@@ -101,6 +104,8 @@ impl OperationKind {
                 | Self::LedgerExport
                 | Self::CoverageRecordContext
                 | Self::CoverageEvaluate
+                | Self::ApprovalOp
+                | Self::CoreModeOp
         )
     }
 
@@ -121,6 +126,8 @@ impl OperationKind {
                 | Self::LedgerExport
                 | Self::CoverageRecordContext
                 | Self::CoverageEvaluate
+                | Self::ApprovalOp
+                | Self::CoreModeOp
         )
     }
 }
@@ -138,6 +145,8 @@ pub enum PendingPayload {
     LedgerExport(LedgerExportRequestPayload),
     CoverageRecordContext(CoverageRecordContextRequestPayload),
     CoverageEvaluate(CoverageEvaluateRequestPayload),
+    ApprovalOp(ApprovalRequestPayload),
+    CoreModeOp(CoreModeRequestPayload),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,11 +397,17 @@ impl HandshakeState {
 
     /// Bump the connection fencing epoch and reset both Server→Core and Core→Server id spaces (07 §3).
     pub fn bump_fencing_epoch(&mut self) -> FencingEpoch {
-        self.fencing_epoch = self.fencing_epoch.bump();
+        let next = self.fencing_epoch.bump();
         self.cmd_replay = IdReplayGuard::new();
-        self.core_req_seq = 0;
         self.in_flight.clear();
         self.terminal_results.clear();
+        self.apply_bumped_fencing_epoch(next)
+    }
+
+    /// Update the connection fencing epoch after a persisted bump (e.g. `approval.recover`), keeping monotonic Server command ids.
+    pub fn apply_bumped_fencing_epoch(&mut self, next: FencingEpoch) -> FencingEpoch {
+        self.fencing_epoch = next;
+        self.core_req_seq = 0;
         self.fencing_epoch
     }
 
@@ -820,6 +835,22 @@ fn extract_request_parts(
             fields.request_id,
             OperationKind::CoverageEvaluate,
             PendingPayload::CoverageEvaluate(fields.payload),
+        ),
+        RequestEnvelope::ApprovalOp(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::ApprovalOp,
+            PendingPayload::ApprovalOp(fields.payload),
+        ),
+        RequestEnvelope::CoreModeOp(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::CoreModeOp,
+            PendingPayload::CoreModeOp(fields.payload),
         ),
     }
 }

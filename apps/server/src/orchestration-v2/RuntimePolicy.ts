@@ -406,7 +406,8 @@ export function makeLayerFromProjectStore(
       const maybeCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
       const maybeEnv = yield* Effect.serviceOption(HostProcess.Environment);
       const env = Option.getOrElse(maybeEnv, HostProcess.Environment.defaultValue);
-      const requireMediation = env.ZAIN_REQUIRE_CORE_MEDIATION === "1";
+      const requireMediation =
+        env.ZAIN_REQUIRE_CORE_MEDIATION === "1" || env.ZAIN_PACKAGED_RELEASE === "1";
       // The same ceiling the orchestrator enforces, fixed for the server's life.
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const { managedPolicy } = serverSettings;

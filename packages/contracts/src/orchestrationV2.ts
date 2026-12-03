@@ -42,6 +42,7 @@ import {
   TurnItemId,
 } from "./baseSchemas.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
+import { CoreApprovalSubmissionSchema } from "./approval.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
@@ -1226,6 +1227,9 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   decision: Schema.optional(ProviderApprovalDecision),
   feedback: Schema.optional(Schema.String),
   answers: Schema.optional(ProviderUserInputAnswers),
+  coreProposalId: Schema.optional(Schema.String),
+  coreLogicalOperationId: Schema.optional(Schema.String),
+  coreProjectId: Schema.optional(Schema.String),
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 
@@ -3281,6 +3285,9 @@ export const OrchestrationV2Command = Schema.Union([
     feedback: Schema.optional(Schema.String),
     answers: Schema.optional(ProviderUserInputAnswers),
     attachmentsByQuestionId: Schema.optional(UserInputAttachments),
+    approvedGrantId: Schema.optional(Schema.String),
+    approvedScopedGrantId: Schema.optional(Schema.String),
+    approvalSubmission: Schema.optional(CoreApprovalSubmissionSchema),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.user-input.dismiss"),

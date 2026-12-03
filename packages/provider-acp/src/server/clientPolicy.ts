@@ -3,6 +3,7 @@ import type {
   ProviderApprovalDecision,
   ProviderRequestKind,
   RuntimeMode,
+  WebAuthnAssertionInput,
 } from "@thehalfmoon/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
@@ -42,6 +43,7 @@ export interface AcpPendingPermissionProposal {
   readonly inputDigest: string;
   readonly principalId: string;
   readonly scopes: ReadonlyArray<string>;
+  readonly proposalId?: string | undefined;
 }
 
 export interface AcpCorePepServiceShape {
@@ -122,6 +124,15 @@ export interface AcpCorePepServiceShape {
     readonly threadId: string;
     readonly decision: ProviderApprovalDecision;
     readonly pendingProposal: AcpPendingPermissionProposal;
+    readonly approvedGrantId?: string | undefined;
+    readonly approvedScopedGrantId?: string | undefined;
+    readonly approvalSubmission?:
+      | {
+          readonly challengeId: string;
+          readonly assertion?: WebAuthnAssertionInput | undefined;
+          readonly totpCode?: string | undefined;
+        }
+      | undefined;
   }) => Effect.Effect<{
     readonly approved: boolean;
     readonly wireDecision: ProviderApprovalDecision;

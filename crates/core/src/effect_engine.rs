@@ -460,6 +460,176 @@ pub fn set_project_policy(
     })
 }
 
+pub fn compute_allow_grant_id(
+    logical_operation_id: &str,
+    project_id: &str,
+    input_digest: &str,
+) -> String {
+    let mut h = Sha256::new();
+    h.update(b"zain-grant-v1\0");
+    h.update(logical_operation_id.as_bytes());
+    h.update(b"\0");
+    h.update(project_id.as_bytes());
+    h.update(b"\0");
+    h.update(input_digest.as_bytes());
+    let dig = h.finalize();
+    let mut hex = String::with_capacity(24);
+    for b in &dig[..12] {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    format!("grant-{hex}")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_approved_proposal_in_tx_args(
+    store: &mut LedgerStore,
+    fencing_epoch: FencingEpoch,
+    grant: &StoredGrant,
+    challenge_id: &str,
+    decision_str: &str,
+    scope_str: &str,
+    approval_level: &str,
+    claim_template: &str,
+    used_credential_id: &str,
+    used_kind: &str,
+    new_sign_count: Option<u32>,
+    totp_step: Option<u64>,
+    principal_wire: &str,
+) -> Result<(String, Option<String>, u64, String), EffectError> {
+    let ts_ms = now_millis();
+    let scopes: Vec<String> = serde_json::from_str(&grant.scopes_json).unwrap_or_default();
+    let handles: Vec<String> = serde_json::from_str(&grant.secret_handles_json).unwrap_or_default();
+    let minted_grant_id = if decision_str == "ALLOW" {
+        compute_allow_grant_id(
+            &grant.logical_operation_id,
+            &grant.project_id,
+            &grant.input_digest,
+        )
+    } else {
+        String::new()
+    };
+
+    let mut scoped_grant_id: Option<String> = None;
+    let mut scoped_event_payload: Option<(String, String)> = None;
+    if decision_str == "ALLOW" && (scope_str == "session" || scope_str == "persistent") {
+        let scoped_op_id = format!("approval-scoped:{challenge_id}");
+        let scoped_id =
+            compute_allow_grant_id(&scoped_op_id, &grant.project_id, &grant.input_digest);
+        let mut scoped_scopes = scopes.clone();
+        let scope_marker = format!("grant_scope:{scope_str}");
+        if !scoped_scopes.contains(&scope_marker) {
+            scoped_scopes.push(scope_marker);
+        }
+        let scoped_effect_class = if grant.effect_class.starts_with("provider.grant.") {
+            grant.effect_class.clone()
+        } else {
+            format!("provider.grant.{}", grant.effect_class)
+        };
+        let scoped_json = serde_json::json!({
+            "logical_operation_id": scoped_op_id,
+            "effect_class": scoped_effect_class,
+            "exact_target": grant.exact_target,
+            "input_digest": grant.input_digest,
+            "principal_id": grant.principal_id,
+            "mission_id": grant.mission_id,
+            "attempt_id": serde_json::Value::Null,
+            "mediation": "MEDIATED",
+            "scopes": scoped_scopes,
+            "secret_handles": handles,
+            "permission_mode": "manual",
+            "explicit_decision": "ALLOW",
+            "authorization_grant_id": serde_json::Value::Null,
+            "decision": "ALLOW",
+            "grant_id": scoped_id,
+            "replay_class": grant.replay_class,
+            "policy_reason": format!("approved_standing_grant:{scope_str}:{approval_level}"),
+            "fencing_epoch": fencing_epoch.get(),
+            "expires_at_ms": serde_json::Value::Null,
+            "approval_level": approval_level,
+            "claim_template": claim_template,
+            "approval_challenge_id": challenge_id,
+        })
+        .to_string();
+        scoped_grant_id = Some(scoped_id);
+        scoped_event_payload = Some((scoped_op_id, scoped_json));
+    }
+
+    let resolved_event_json = serde_json::json!({
+        "challenge_id": challenge_id,
+        "proposal_id": grant.grant_id,
+        "logical_operation_id": grant.logical_operation_id,
+        "decision": decision_str,
+        "scope": scope_str,
+        "approval_level": approval_level,
+        "claim_template": claim_template,
+        "used_credential_id": used_credential_id,
+        "used_kind": used_kind,
+        "new_sign_count": new_sign_count,
+        "totp_step": totp_step,
+        "grant_id": if minted_grant_id.is_empty() { None } else { Some(minted_grant_id.as_str()) },
+        "scoped_grant_id": scoped_grant_id.as_deref(),
+    })
+    .to_string();
+
+    let propose_resolution_json = serde_json::json!({
+        "logical_operation_id": grant.logical_operation_id,
+        "effect_class": grant.effect_class,
+        "exact_target": grant.exact_target,
+        "input_digest": grant.input_digest,
+        "principal_id": grant.principal_id,
+        "mission_id": grant.mission_id,
+        "attempt_id": serde_json::Value::Null,
+        "mediation": "MEDIATED",
+        "scopes": scopes,
+        "secret_handles": handles,
+        "permission_mode": "manual",
+        "explicit_decision": decision_str,
+        "authorization_grant_id": serde_json::Value::Null,
+        "decision": decision_str,
+        "grant_id": minted_grant_id,
+        "replay_class": grant.replay_class,
+        "policy_reason": format!("approved_via_core:{approval_level}"),
+        "fencing_epoch": fencing_epoch.get(),
+        "expires_at_ms": grant.expires_at_ms,
+        "approval_level": approval_level,
+        "claim_template": claim_template,
+        "approval_challenge_id": challenge_id,
+    })
+    .to_string();
+
+    store.append_event(
+        "approval.resolved",
+        &grant.project_id,
+        challenge_id,
+        principal_wire,
+        resolved_event_json,
+        ts_ms,
+    )?;
+
+    let (ledger_seq, ledger_hash) = store.append_event(
+        "effect.propose",
+        &grant.project_id,
+        &grant.logical_operation_id,
+        principal_wire,
+        propose_resolution_json,
+        ts_ms,
+    )?;
+
+    if let Some((scoped_op_id, scoped_json)) = scoped_event_payload {
+        store.append_event(
+            "effect.propose",
+            &grant.project_id,
+            scoped_op_id,
+            principal_wire,
+            scoped_json,
+            ts_ms,
+        )?;
+    }
+
+    Ok((minted_grant_id, scoped_grant_id, ledger_seq, ledger_hash))
+}
+
 pub fn propose_effect(
     store: &mut LedgerStore,
     protocol_version: ProtocolVersion,
@@ -587,6 +757,8 @@ fn propose_effect_impl(
                     project_id,
                     effect_class,
                     exact_target,
+                    input_digest,
+                    &scopes,
                     caller_principal_id,
                     data_root,
                     raw_grant_id,
@@ -595,6 +767,67 @@ fn propose_effect_impl(
             }
             (other, None) => other,
         };
+
+    // T3 / 17 §4: once WebAuthn/TOTP approvals are enrolled, privileged / agent / standing-grant /
+    // pending-proposal / policy-gated approvals MUST go through Core `approval.op` (`resolve`), not raw `explicit_decision: ALLOW`.
+    if payload.authorization_grant_id.is_none()
+        && effective_explicit_decision == Some(ExplicitDecision::Allow)
+        && store.is_approval_enrollment_locked()?
+    {
+        let pending_existing_approval = existing
+            .as_ref()
+            .is_some_and(|e| e.decision == "REQUIRE_APPROVAL");
+        let is_standing_grant_class =
+            effect_class.starts_with("provider.grant.") || effect_class == "mcp.client.grant";
+        let is_agent_or_mcp_principal = caller_principal_id.starts_with("agent:")
+            || caller_principal_id.starts_with("claude:")
+            || caller_principal_id.starts_with("codex:")
+            || caller_principal_id.starts_with("acp:")
+            || caller_principal_id.starts_with("mcp-client:");
+        let baseline_policy = load_project_policy(store, project_id)?;
+        let baseline_requested_mode = if baseline_policy.has_explicit_store_entry {
+            requested_mode
+        } else {
+            None
+        };
+        let baseline_decision = evaluate_policy(
+            &baseline_policy,
+            &PolicyEvalInput {
+                protocol_version,
+                effect_class,
+                exact_target,
+                scopes: &scopes,
+                requested_mode: baseline_requested_mode,
+                explicit_decision: None,
+                data_root,
+            },
+        );
+        let baseline_requires_approval =
+            matches!(baseline_decision, PolicyDecision::RequireApproval { .. });
+        let is_s4_outbox_bookkeeping = project_id == "zain-orchestration-outbox"
+            && logical_operation_id.starts_with("s4-effect:")
+            && exact_target.starts_with("thread:")
+            && (matches!(
+                effect_class,
+                "continuation.fire" | "git.ref.update" | "git.commit" | "api.keyed"
+            ) || effect_class.starts_with("read.outbox."));
+        let is_lineage_bookkeeping = scopes.is_empty()
+            && effect_class == "session.fork_lineage"
+            && exact_target.starts_with("fork:");
+        let is_host_bookkeeping = scopes.is_empty()
+            && (matches!(effect_class, "runtime.request.respond" | "mcp.session.issue")
+                || is_s4_outbox_bookkeeping);
+        if pending_existing_approval
+            || is_standing_grant_class
+            || (is_agent_or_mcp_principal && !is_lineage_bookkeeping)
+            || (baseline_requires_approval && !is_host_bookkeeping && !is_lineage_bookkeeping)
+        {
+            return Err(EffectError::InvalidGrant(
+                "raw explicit_decision=ALLOW rejected while Core approvals are enrolled (`T3`): approve via Core approval challenge"
+                    .to_string(),
+            ));
+        }
+    }
 
     // OPID-01 / 17 §6: check existing grant for logical_operation_id before evaluating or writing.
     if let Some(existing) = existing {
@@ -625,6 +858,7 @@ fn propose_effect_impl(
                     logical_operation_id,
                 });
             }
+            let proposal_id = (existing.decision == "REQUIRE_APPROVAL").then(|| existing.grant_id.clone());
             return Ok(EffectProposeResponsePayload {
                 decision: existing.decision,
                 grant_id: if existing.grant_id.starts_with("nonallow-") {
@@ -637,9 +871,17 @@ fn propose_effect_impl(
                 ledger_hash: existing.created_hash,
                 logical_operation_id: Some(existing.logical_operation_id),
                 policy_reason: Some(existing.policy_reason),
+                proposal_id,
+                core_mode: None,
+                observed_would_decide: None,
             });
         }
     }
+
+    #[allow(unused_mut)]
+    let mut response_core_mode: Option<String> = None;
+    #[allow(unused_mut)]
+    let mut response_observed_would_decide: Option<String> = None;
 
     let (decision_str, policy_reason, pre_grant_id) = if mediation == "UNMEDIATED" {
         (
@@ -662,28 +904,36 @@ fn propose_effect_impl(
             },
         );
 
-        let (decision_str, policy_reason) = match &decision {
-            PolicyDecision::Allow { reason } => ("ALLOW", reason.clone()),
-            PolicyDecision::RequireApproval { reason } => ("REQUIRE_APPROVAL", reason.clone()),
-            PolicyDecision::Deny { reason, .. } => ("DENY", reason.clone()),
+        #[allow(unused_mut)]
+        let (mut decision_str, mut policy_reason, hard_floor) = match &decision {
+            PolicyDecision::Allow { reason } => ("ALLOW", reason.clone(), false),
+            PolicyDecision::RequireApproval { reason } => {
+                ("REQUIRE_APPROVAL", reason.clone(), false)
+            }
+            PolicyDecision::Deny { reason, rule_id } => {
+                let is_floor = rule_id.as_deref().is_some_and(|id| id.starts_with("floor:"))
+                    || effective_explicit_decision == Some(ExplicitDecision::Deny);
+                ("DENY", reason.clone(), is_floor)
+            }
         };
+
+        #[cfg(debug_assertions)]
+        if !hard_floor
+            && decision_str != "ALLOW"
+            && crate::core_mode::load_effective_core_mode(store, data_root)
+                == crate::core_mode::CoreOperatingMode::Observe
+        {
+            response_core_mode = Some("OBSERVE".to_string());
+            response_observed_would_decide = Some(decision_str.to_string());
+            decision_str = "ALLOW";
+            policy_reason = format!("observe_mode_dev_only: {policy_reason}");
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = hard_floor;
 
         // Deterministic grant id on ALLOW (empty on non-ALLOW so callers cannot dispatch).
         let pre_grant_id = if decision_str == "ALLOW" {
-            let mut h = Sha256::new();
-            h.update(b"zain-grant-v1\0");
-            h.update(logical_operation_id.as_bytes());
-            h.update(b"\0");
-            h.update(project_id.as_bytes());
-            h.update(b"\0");
-            h.update(input_digest.as_bytes());
-            let dig = h.finalize();
-            let mut hex = String::with_capacity(24);
-            for b in &dig[..12] {
-                use std::fmt::Write as _;
-                let _ = write!(hex, "{b:02x}");
-            }
-            format!("grant-{hex}")
+            compute_allow_grant_id(&logical_operation_id, project_id, input_digest)
         } else {
             String::new()
         };
@@ -695,6 +945,14 @@ fn propose_effect_impl(
     let expires_at_ms = payload.ttl_ms.map(|ttl| ts_ms.saturating_add(ttl));
     let principal_id = caller_principal_id;
     let mission_id = payload.mission_id.as_deref().unwrap_or("");
+    let approval_level_tag = if store.has_enrolled_approval_credentials()? {
+        store
+            .get_approval_config()?
+            .map(|c| c.active_level)
+            .unwrap_or_else(|| "A2".to_string())
+    } else {
+        "UNENROLLED".to_string()
+    };
 
     let event_payload = serde_json::json!({
         "logical_operation_id": logical_operation_id,
@@ -716,6 +974,9 @@ fn propose_effect_impl(
         "policy_reason": policy_reason,
         "fencing_epoch": fencing_epoch.get(),
         "expires_at_ms": expires_at_ms,
+        "approval_level": approval_level_tag,
+        "core_mode": response_core_mode,
+        "observed_would_decide": response_observed_would_decide,
     })
     .to_string();
 
@@ -728,6 +989,7 @@ fn propose_effect_impl(
         ts_ms,
     )?;
 
+    let proposal_id = (decision_str == "REQUIRE_APPROVAL").then(|| format!("nonallow-{ledger_seq}"));
     Ok(EffectProposeResponsePayload {
         decision: decision_str.to_string(),
         grant_id: pre_grant_id,
@@ -736,6 +998,9 @@ fn propose_effect_impl(
         ledger_hash,
         logical_operation_id: Some(logical_operation_id),
         policy_reason: Some(policy_reason),
+        proposal_id,
+        core_mode: response_core_mode,
+        observed_would_decide: response_observed_would_decide,
     })
 }
 
@@ -800,6 +1065,8 @@ fn validate_authorization_grant(
     project_id: &str,
     effect_class: &str,
     exact_target: &str,
+    input_digest: &str,
+    child_scopes: &[String],
     caller_principal_id: &str,
     data_root: Option<&Path>,
     raw_grant_id: &str,
@@ -817,6 +1084,15 @@ fn validate_authorization_grant(
     if store.is_seq_tombstoned(auth_grant.created_seq)? {
         return Err(EffectError::InvalidGrant(format!(
             "authorization_grant_id `{auth_grant_id}` has been tombstoned"
+        )));
+    }
+    let revoked_up_to = store
+        .get_approval_config()?
+        .map(|c| c.revoked_grants_up_to_seq)
+        .unwrap_or(0);
+    if auth_grant.revoked || auth_grant.created_seq <= revoked_up_to {
+        return Err(EffectError::InvalidGrant(format!(
+            "authorization_grant_id `{auth_grant_id}` has been revoked (`APR-04`)"
         )));
     }
     if auth_grant.decision != "ALLOW" {
@@ -838,7 +1114,12 @@ fn validate_authorization_grant(
         )));
     }
 
+    let parent_scopes: Vec<String> =
+        serde_json::from_str(&auth_grant.scopes_json).unwrap_or_default();
+    let is_persistent_grant = parent_scopes.iter().any(|s| s == "grant_scope:persistent");
+
     let is_scoped_mcp_grant = auth_grant.effect_class == "mcp.client.grant"
+        && auth_grant.explicit_decision.as_deref() == Some("ALLOW")
         && caller_principal_id
             .strip_prefix("mcp-client:")
             .is_some_and(|session_id| {
@@ -850,7 +1131,10 @@ fn validate_authorization_grant(
         == format!("provider.grant.{effect_class}")
         && auth_grant.exact_target == exact_target
         && auth_grant.principal_id == caller_principal_id;
-    if is_scoped_provider_grant && auth_grant.fencing_epoch != fencing_epoch.get() {
+    if (is_scoped_provider_grant || is_scoped_mcp_grant)
+        && !is_persistent_grant
+        && auth_grant.fencing_epoch != fencing_epoch.get()
+    {
         return Err(EffectError::InvalidGrant(format!(
             "authorization_grant_id `{auth_grant_id}` fencing_epoch {} is stale (current {})",
             auth_grant.fencing_epoch,
@@ -860,11 +1144,33 @@ fn validate_authorization_grant(
     let is_direct_op_grant = auth_grant.effect_class == effect_class
         && auth_grant.exact_target == exact_target
         && auth_grant.principal_id == caller_principal_id
-        && auth_grant.dispatched_count == 0;
+        && auth_grant.input_digest == input_digest
+        && auth_grant.dispatched_count == 0
+        && auth_grant.consumed_child_count == 0;
     if !is_scoped_mcp_grant && !is_scoped_provider_grant && !is_direct_op_grant {
         return Err(EffectError::InvalidGrant(format!(
             "authorization_grant_id `{auth_grant_id}` is not bound to caller `{caller_principal_id}` target `{effect_class}:{exact_target}`"
         )));
+    }
+
+    // Wave 2B-2b P2 #2 + Wave 2C-2 P2-1: mandatory and project extra critical scopes on child
+    // proposal must be explicitly covered by parent grant.
+    let current_policy = load_project_policy(store, project_id)?;
+    for child_scope in child_scopes {
+        if current_policy
+            .critical_scopes
+            .iter()
+            .any(|cs| cs == child_scope)
+        {
+            if is_scoped_mcp_grant && child_scope == "outside_mcp_write" {
+                continue;
+            }
+            if !parent_scopes.iter().any(|p| p == child_scope) {
+                return Err(EffectError::InvalidGrant(format!(
+                    "authorization_grant_id `{auth_grant_id}` does not cover critical scope `{child_scope}`"
+                )));
+            }
+        }
     }
 
     if let PolicyDecision::Deny { reason, .. } | PolicyDecision::RequireApproval { reason } =
@@ -942,15 +1248,72 @@ fn dispatch_effect_impl(
         )));
     }
     if enforce_grant_guard {
+        let revoked_up_to = store
+            .get_approval_config()?
+            .map(|c| c.revoked_grants_up_to_seq)
+            .unwrap_or(0);
+        if grant.revoked || grant.created_seq <= revoked_up_to {
+            return Err(EffectError::InvalidGrant(format!(
+                "grant `{grant_id}` has been revoked (`APR-04`)"
+            )));
+        }
+        if grant.effect_class.starts_with("provider.grant.") || grant.effect_class == "mcp.client.grant"
+        {
+            return Err(EffectError::InvalidGrant(format!(
+                "standing authorization grant `{grant_id}` (`{}`) cannot be directly dispatched (`P1-6`)",
+                grant.effect_class
+            )));
+        }
+        if let Some(expected_op) = payload
+            .expected_logical_operation_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            && grant.logical_operation_id != expected_op
+        {
+            return Err(EffectError::InvalidGrant(format!(
+                "grant `{grant_id}` logical_operation_id does not match caller operation"
+            )));
+        }
+        if let Some(expected_class) = payload
+            .expected_effect_class
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            && grant.effect_class != expected_class
+        {
+            return Err(EffectError::InvalidGrant(format!(
+                "grant `{grant_id}` effect_class `{}` does not match `{expected_class}`",
+                grant.effect_class
+            )));
+        }
+        if let Some(expected_target) = payload
+            .expected_exact_target
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            && grant.exact_target != expected_target
+        {
+            return Err(EffectError::InvalidGrant(format!(
+                "grant `{grant_id}` exact_target does not match caller operation"
+            )));
+        }
+        if let Some(expected_digest) = payload
+            .expected_input_digest
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            && grant.input_digest != expected_digest
+        {
+            return Err(EffectError::InvalidGrant(format!(
+                "grant `{grant_id}` input_digest does not match caller operation"
+            )));
+        }
         if grant.decision != "ALLOW" {
             return Err(EffectError::InvalidGrant(format!(
                 "grant `{grant_id}` decision is `{}`, not ALLOW",
                 grant.decision
             )));
         }
-        if grant.dispatched_count > 0 {
+        if grant.dispatched_count > 0 || grant.consumed_child_count > 0 {
             return Err(EffectError::InvalidDispatch(format!(
-                "grant `{grant_id}` has already been dispatched"
+                "grant `{grant_id}` has already been dispatched or consumed"
             )));
         }
     }
@@ -1563,6 +1926,7 @@ mod tests {
             grant_id: p1.grant_id.clone(),
             execution_identity: "exec-1".to_string(),
             project_id: "proj-unit".to_string(),
+            ..Default::default()
         };
         dispatch_effect(
             &mut store,
@@ -1578,6 +1942,7 @@ mod tests {
             grant_id: p1.grant_id,
             execution_identity: "exec-2".to_string(),
             project_id: "proj-unit".to_string(),
+            ..Default::default()
         };
         let dup_err = dispatch_effect(
             &mut store,
@@ -1618,6 +1983,7 @@ mod tests {
             grant_id: p2.grant_id,
             execution_identity: "exec-3".to_string(),
             project_id: "proj-unit".to_string(),
+            ..Default::default()
         };
         let t13_err = dispatch_effect(
             &mut store,

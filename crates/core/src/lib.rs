@@ -1,6 +1,9 @@
 #![deny(unsafe_code)]
 
+pub mod approval;
+pub mod approval_crypto;
 pub mod cli;
+pub mod core_mode;
 pub mod coverage;
 pub mod data_root_lock;
 pub mod doctor;
@@ -31,10 +34,20 @@ pub use process_host::{
 };
 pub use reconcile_contracts::{ReconciliationEvaluation, evaluate_reconciliation_contract};
 
+pub use approval::{
+    ApprovalLevel, ApprovalMutationControls, ApprovalScope, CLAIM_TEMPLATE_A1, CLAIM_TEMPLATE_A2,
+    CLAIM_TEMPLATE_A3, CLAIM_TEMPLATE_UNENROLLED, RP_ID_A1_CORE, RP_ID_A2_DESKTOP, RP_ID_A3_TOTP,
+    approval_op, approval_op_with_controls, compute_canonical_challenge,
+    render_canonical_display_text,
+};
+pub use core_mode::{
+    CORE_MODE_FILE_NAME, CoreOperatingMode, core_mode_op, load_effective_core_mode,
+    observe_compiled_in,
+};
 pub use effect_engine::{
     ContentObservation, EffectError, ExecutionOutcome, ReplayClass as EffectReplayClass,
-    dispatch_effect, list_open_dispatches, propose_effect, reconcile_effects, report_effect,
-    set_project_policy,
+    compute_allow_grant_id, dispatch_effect, list_open_dispatches, propose_effect,
+    reconcile_effects, report_effect, resolve_approved_proposal_in_tx_args, set_project_policy,
 };
 pub use effect_spike::{
     DecisionKind, DispatchRequest, DispatchResult, EFFECT_CLASS_ACP_FS_WRITE,
@@ -61,8 +74,9 @@ pub use identity::{
 pub use ledger::{
     HashHex, LEDGER_DB_FILE_NAME, LEDGER_ENVELOPE_VERSION, LEDGER_SCHEMA_VERSION,
     LedgerChainSummary, LedgerEnvelope, LedgerExportBundle, LedgerHashError, LedgerStore,
-    LedgerStoreError, StoredDispatch, StoredExecutionContext, StoredGrant, StoredMediatedWrite,
-    StoredPolicy, envelope_hash, genesis_prev_hash, payload_digest, verify_envelope_hash,
+    LedgerStoreError, StoredApprovalChallenge, StoredApprovalConfig, StoredApprovalCredential,
+    StoredDispatch, StoredExecutionContext, StoredGrant, StoredMediatedWrite, StoredPolicy,
+    envelope_hash, genesis_prev_hash, payload_digest, verify_envelope_hash,
 };
 pub use coverage::{
     CoverageLevel, CoverageMutationControls, CoverageTuple, evaluate_coverage_and_ace,

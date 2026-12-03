@@ -451,6 +451,8 @@ pub enum Capability {
     LedgerExport,
     CoverageRecordContext,
     CoverageEvaluate,
+    ApprovalManage,
+    CoreModeManage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1066,14 +1068,28 @@ pub struct EffectProposeResponsePayload {
     pub logical_operation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_would_decide: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectDispatchRequestPayload {
     pub grant_id: String,
     pub execution_identity: String,
     pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_logical_operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_effect_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_exact_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_input_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1391,6 +1407,154 @@ pub struct CoverageEvaluateResponsePayload {
     pub r1_completion_claim_active: bool,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebAuthnAssertionWire {
+    pub credential_id: String,
+    pub client_data_json_b64: String,
+    pub authenticator_data_b64: String,
+    #[serde(default)]
+    pub signature_b64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation_object_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key_cose_b64: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalCredentialSummaryWire {
+    pub credential_id: String,
+    pub kind: String,
+    pub level: String,
+    pub rp_id: String,
+    pub label: String,
+    pub sign_count: u32,
+    pub created_seq: u64,
+}
+
+/// Core-owned approval management & resolution (`C-13` / `17 §4`).
+/// Strictly omits `display_text` so untrusted callers cannot supply displayed approval copy (`APR-01`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalRequestPayload {
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertion: Option<WebAuthnAssertionWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_credential: Option<WebAuthnAssertionWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_rp_id: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalResponsePayload {
+    pub op: String,
+    pub enrolled: bool,
+    pub active_level: String,
+    pub claim_template: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<ApprovalCredentialSummaryWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downgraded_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_banner_until_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge_base64url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rp_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_text_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fencing_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_secret_base32: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub otpauth_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_fencing_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_hash: Option<String>,
+}
+
+/// Core enforcement mode (`C-18` / `T15`: release builds compile out `OBSERVE`; dev requires WebAuthn).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreModeRequestPayload {
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertion: Option<WebAuthnAssertionWire>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreModeResponsePayload {
+    pub mode: String,
+    pub observe_compiled_in: bool,
+    pub banner_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_hash: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HealthResponsePayload {
@@ -1457,6 +1621,10 @@ pub enum RequestEnvelope {
     CoverageRecordContext(RequestFields<CoverageRecordContextRequestPayload>),
     #[serde(rename = "coverage.evaluate")]
     CoverageEvaluate(RequestFields<CoverageEvaluateRequestPayload>),
+    #[serde(rename = "approval.op")]
+    ApprovalOp(RequestFields<ApprovalRequestPayload>),
+    #[serde(rename = "core.mode")]
+    CoreModeOp(RequestFields<CoreModeRequestPayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1487,6 +1655,10 @@ pub enum ResponseEnvelope {
     CoverageRecordContext(ResponseFields<CoverageRecordContextResponsePayload>),
     #[serde(rename = "coverage.evaluate")]
     CoverageEvaluate(ResponseFields<CoverageEvaluateResponsePayload>),
+    #[serde(rename = "approval.op")]
+    ApprovalOp(ResponseFields<ApprovalResponsePayload>),
+    #[serde(rename = "core.mode")]
+    CoreModeOp(ResponseFields<CoreModeResponsePayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

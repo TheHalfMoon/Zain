@@ -95,6 +95,7 @@ fn run_mediated_write(
             grant_id: prop.grant_id,
             execution_identity: format!("exec:{op_id}"),
             project_id: project_id.to_string(),
+            ..Default::default()
         },
         "desktop_host",
         None,
@@ -185,6 +186,7 @@ fn cov01_unsandboxed_shell_forces_unknown_with_mutation_control() {
             grant_id: bash_prop.grant_id,
             execution_identity: "exec:bash".to_string(),
             project_id: "proj-c23".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         None,
@@ -758,6 +760,7 @@ fn non_fs_dispatch_projection_target_validation_and_duplicate_tree_fail_closed()
             grant_id: net_prop.grant_id,
             execution_identity: "exec:op-net-1".to_string(),
             project_id: "proj-p13".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         None,
@@ -843,6 +846,7 @@ fn non_fs_dispatch_projection_target_validation_and_duplicate_tree_fail_closed()
             grant_id: mcp_prop.grant_id,
             execution_identity: "exec:op-mcp-1".to_string(),
             project_id: "proj-p13".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         None,
@@ -892,6 +896,7 @@ fn non_fs_dispatch_projection_target_validation_and_duplicate_tree_fail_closed()
             grant_id: fs_prop.grant_id,
             execution_identity: "exec:op-fs".to_string(),
             project_id: "proj-p13".to_string(),
+            ..Default::default()
         },
         "desktop_host",
         None,

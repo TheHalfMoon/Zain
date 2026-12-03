@@ -36,12 +36,16 @@ export type CoreBridgeFailureReason =
   | "policy_denied"
   | "secret_boundary"
   | "ledger_error"
-  | "chunk_error";
+  | "chunk_error"
+  | "invalid_input";
 
 export const mapProtocolErrorCodeToReason = (code: string): CoreBridgeFailureReason => {
   switch (code) {
     case "unsupported_protocol":
       return "unsupported_protocol";
+    case "malformed_message":
+    case "invalid_correlation":
+      return "invalid_input";
     case "unauthorized_principal":
     case "unsupported_operation":
       return "unauthorized_operation";

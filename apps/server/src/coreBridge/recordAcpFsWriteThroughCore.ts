@@ -36,13 +36,18 @@ export const recordAcpFsWriteThroughCore = Effect.fn("recordAcpFsWriteThroughCor
   input: RecordAcpFsWriteThroughCoreInput<E>,
 ) {
   const env = yield* HostProcess.Environment;
-  if (env.ZAIN_CORE_MEDIATION_SPIKE !== "1" && env.ZAIN_REQUIRE_CORE_MEDIATION !== "1") {
+  if (
+    env.ZAIN_CORE_MEDIATION_SPIKE !== "1" &&
+    env.ZAIN_REQUIRE_CORE_MEDIATION !== "1" &&
+    env.ZAIN_PACKAGED_RELEASE !== "1"
+  ) {
     yield* input.performWrite();
     return { mediated: false as const };
   }
   const platform = yield* HostProcess.Platform;
   const home = yield* HostProcess.HomeDirectory;
-  const requireMediation = env.ZAIN_REQUIRE_CORE_MEDIATION === "1";
+  const requireMediation =
+    env.ZAIN_REQUIRE_CORE_MEDIATION === "1" || env.ZAIN_PACKAGED_RELEASE === "1";
   const dataRoot = env.ZAIN_CORE_DATA_ROOT?.trim() || defaultCoreDataRoot(home, env);
   const maybeBridge = yield* Effect.serviceOption(CoreBridgeService);
   const hasExplicitSpikeReceipts =

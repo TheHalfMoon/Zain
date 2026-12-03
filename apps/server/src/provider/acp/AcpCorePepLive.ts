@@ -1034,6 +1034,7 @@ export function makeAcpCorePepLayer(
             inputDigest: verdict.inputDigest,
             principalId: verdict.principalId,
             scopes: verdict.scopes,
+            ...(verdict.proposalId === undefined ? {} : { proposalId: verdict.proposalId }),
           } satisfies AcpPendingPermissionProposal,
         };
       });
@@ -1071,6 +1072,18 @@ export function makeAcpCorePepLayer(
           principalId: input.pendingProposal.principalId,
           missionId: input.threadId,
           scopes: input.pendingProposal.scopes,
+          ...(input.pendingProposal.proposalId === undefined
+            ? {}
+            : { proposalId: input.pendingProposal.proposalId }),
+          ...(input.approvedGrantId === undefined
+            ? {}
+            : { approvedGrantId: input.approvedGrantId }),
+          ...(input.approvedScopedGrantId === undefined
+            ? {}
+            : { approvedScopedGrantId: input.approvedScopedGrantId }),
+          ...(input.approvalSubmission === undefined
+            ? {}
+            : { approvalSubmission: input.approvalSubmission }),
           issueScopedSessionGrant:
             (input.decision === "acceptForSession" || input.decision === "acceptAlways") &&
             callApprovalBypass?.allowSessionScopedGrant !== true,

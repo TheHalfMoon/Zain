@@ -15,6 +15,7 @@ import type {
   DesktopAppActivationRequest,
   DesktopAppActivationResponse,
 } from "./desktopAppActivation.ts";
+import type { DesktopApprovalCeremonyRequest, DesktopApprovalCeremonyResult } from "./approval.ts";
 
 export interface ContextMenuItem<T extends string = string> {
   id: T;
@@ -1138,6 +1139,9 @@ export interface DesktopBridge {
     complete: (response: DesktopAppActivationResponse) => Promise<void>;
     onRequest: (listener: (request: DesktopAppActivationRequest) => void) => () => void;
   };
+  openCoreApprovalCeremony?: (
+    request: DesktopApprovalCeremonyRequest,
+  ) => Promise<DesktopApprovalCeremonyResult>;
   preview: DesktopPreviewBridge;
 }
 

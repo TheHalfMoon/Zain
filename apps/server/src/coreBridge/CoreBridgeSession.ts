@@ -2,6 +2,21 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
+import type {
+  ApprovalCredentialSummary,
+  ApprovalDisplayLevel,
+  ApprovalLevel,
+  CoreApprovalChallengeBundle,
+  CoreApprovalPrepareRequest,
+  CoreApprovalStatus,
+  CoreApprovalSubmitInput,
+  CoreApprovalSubmitResult,
+  CoreModeSetRequest,
+  CoreModeStatus,
+  CoreOperatingMode,
+  WebAuthnAssertionInput,
+} from "@thehalfmoon/contracts";
+
 import {
   CoreBridgeError,
   mapProtocolErrorCodeToReason,
@@ -79,12 +94,19 @@ export type CoreEffectProposeResult = {
   readonly ledgerHash: string;
   readonly logicalOperationId?: string;
   readonly policyReason?: string;
+  readonly proposalId?: string;
+  readonly coreMode?: string;
+  readonly observedWouldDecide?: string;
 };
 
 export type CoreEffectDispatchInput = {
   readonly projectId: string;
   readonly grantId: string;
   readonly executionIdentity: string;
+  readonly expectedLogicalOperationId?: string | undefined;
+  readonly expectedEffectClass?: string | undefined;
+  readonly expectedExactTarget?: string | undefined;
+  readonly expectedInputDigest?: string | undefined;
 };
 
 export type CoreEffectDispatchResult = {
@@ -569,6 +591,11 @@ export class CoreBridgeSession {
         ? { logicalOperationId: p.logical_operation_id }
         : {}),
       ...(typeof p.policy_reason === "string" ? { policyReason: p.policy_reason } : {}),
+      ...(typeof p.proposal_id === "string" ? { proposalId: p.proposal_id } : {}),
+      ...(typeof p.core_mode === "string" ? { coreMode: p.core_mode } : {}),
+      ...(typeof p.observed_would_decide === "string"
+        ? { observedWouldDecide: p.observed_would_decide }
+        : {}),
     };
   }
 
@@ -577,6 +604,18 @@ export class CoreBridgeSession {
       project_id: input.projectId,
       grant_id: input.grantId,
       execution_identity: input.executionIdentity,
+      ...(input.expectedLogicalOperationId !== undefined
+        ? { expected_logical_operation_id: input.expectedLogicalOperationId }
+        : {}),
+      ...(input.expectedEffectClass !== undefined
+        ? { expected_effect_class: input.expectedEffectClass }
+        : {}),
+      ...(input.expectedExactTarget !== undefined
+        ? { expected_exact_target: input.expectedExactTarget }
+        : {}),
+      ...(input.expectedInputDigest !== undefined
+        ? { expected_input_digest: input.expectedInputDigest }
+        : {}),
     });
     if (!isRecord(frame.payload)) {
       throw new CoreBridgeError("malformed_response", "effect.dispatch response missing payload");
@@ -837,6 +876,182 @@ export class CoreBridgeSession {
       ) as CoreCoverageEvaluateResult["completionCeiling"],
       r1CompletionClaimActive: Boolean(p.r1_completion_claim_active),
     };
+  }
+
+  async approvalStatus(): Promise<CoreApprovalStatus> {
+    const frame = await this.#request("approval.op", { op: "status" });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError(
+        "malformed_response",
+        "approval.op status response missing payload",
+      );
+    }
+    const base = decodeApprovalCommon(frame.payload, "approval.op");
+    return {
+      op: base.op,
+      enrolled: base.enrolled,
+      activeLevel: base.activeLevel,
+      claimTemplate: base.claimTemplate,
+      credentials: base.credentials,
+      ...(base.downgradedFrom !== undefined ? { downgradedFrom: base.downgradedFrom } : {}),
+      ...(base.recoveryBannerUntilMs !== undefined
+        ? { recoveryBannerUntilMs: base.recoveryBannerUntilMs }
+        : {}),
+      ...(typeof frame.payload.fencing_epoch === "number"
+        ? { fencingEpoch: frame.payload.fencing_epoch }
+        : {}),
+      ...(typeof frame.payload.ledger_seq === "number"
+        ? { ledgerSeq: frame.payload.ledger_seq }
+        : {}),
+      ...(typeof frame.payload.ledger_hash === "string"
+        ? { ledgerHash: frame.payload.ledger_hash }
+        : {}),
+    };
+  }
+
+  async prepareApproval(input: CoreApprovalPrepareRequest): Promise<CoreApprovalChallengeBundle> {
+    const decision =
+      input.opKind === "core_mode_set"
+        ? (input.mode ?? input.decision ?? "OBSERVE")
+        : input.decision;
+    const frame = await this.#request("approval.op", {
+      op: "prepare",
+      op_kind: input.opKind,
+      ...(input.projectId !== undefined ? { project_id: input.projectId } : {}),
+      ...(input.proposalId !== undefined ? { proposal_id: input.proposalId } : {}),
+      ...(input.logicalOperationId !== undefined
+        ? { logical_operation_id: input.logicalOperationId }
+        : {}),
+      ...(decision !== undefined ? { decision } : {}),
+      ...(input.scope !== undefined ? { scope: input.scope } : {}),
+      ...(input.ttlMs !== undefined ? { ttl_ms: input.ttlMs } : {}),
+      ...(input.targetLevel !== undefined ? { target_level: input.targetLevel } : {}),
+      ...(input.credentialKind !== undefined ? { credential_kind: input.credentialKind } : {}),
+      ...(input.credentialId !== undefined ? { credential_id: input.credentialId } : {}),
+      ...(input.label !== undefined ? { label: input.label } : {}),
+      ...(input.expectedRpId !== undefined ? { expected_rp_id: input.expectedRpId } : {}),
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError(
+        "malformed_response",
+        "approval.op prepare response missing payload",
+      );
+    }
+    const p = frame.payload;
+    const base = decodeApprovalCommon(p, "approval.op");
+    return {
+      op: base.op,
+      enrolled: base.enrolled,
+      activeLevel: base.activeLevel,
+      claimTemplate: base.claimTemplate,
+      challengeId: readString(p, "challenge_id", "approval.op"),
+      challengeBase64url: readString(p, "challenge_base64url", "approval.op"),
+      rpId: readString(p, "rp_id", "approval.op"),
+      displayText: readString(p, "display_text", "approval.op"),
+      displayTextDigest: readString(p, "display_text_digest", "approval.op"),
+      expiresAtMs: readNumber(p, "expires_at_ms", "approval.op"),
+      fencingEpoch: readNumber(p, "fencing_epoch", "approval.op"),
+      ...(typeof p.approval_level === "string"
+        ? { approvalLevel: p.approval_level as ApprovalLevel }
+        : {}),
+      ...(base.downgradedFrom !== undefined ? { downgradedFrom: base.downgradedFrom } : {}),
+      ...(base.recoveryBannerUntilMs !== undefined
+        ? { recoveryBannerUntilMs: base.recoveryBannerUntilMs }
+        : {}),
+    };
+  }
+
+  async submitApproval(input: CoreApprovalSubmitInput): Promise<CoreApprovalSubmitResult> {
+    const frame = await this.#request("approval.op", {
+      op: input.op,
+      ...(input.projectId !== undefined ? { project_id: input.projectId } : {}),
+      ...(input.proposalId !== undefined ? { proposal_id: input.proposalId } : {}),
+      ...(input.logicalOperationId !== undefined
+        ? { logical_operation_id: input.logicalOperationId }
+        : {}),
+      ...(input.decision !== undefined ? { decision: input.decision } : {}),
+      ...(input.scope !== undefined ? { scope: input.scope } : {}),
+      ...(input.ttlMs !== undefined ? { ttl_ms: input.ttlMs } : {}),
+      ...(input.targetLevel !== undefined ? { target_level: input.targetLevel } : {}),
+      ...(input.credentialKind !== undefined ? { credential_kind: input.credentialKind } : {}),
+      ...(input.credentialId !== undefined ? { credential_id: input.credentialId } : {}),
+      ...(input.label !== undefined ? { label: input.label } : {}),
+      ...(input.challengeId !== undefined ? { challenge_id: input.challengeId } : {}),
+      ...(input.assertion !== undefined
+        ? { assertion: encodeWebAuthnAssertionWire(input.assertion) }
+        : {}),
+      ...(input.newCredential !== undefined
+        ? { new_credential: encodeWebAuthnAssertionWire(input.newCredential) }
+        : {}),
+      ...(input.totpCode !== undefined ? { totp_code: input.totpCode } : {}),
+      ...(input.recoveryCode !== undefined ? { recovery_code: input.recoveryCode } : {}),
+      ...(input.expectedRpId !== undefined ? { expected_rp_id: input.expectedRpId } : {}),
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError(
+        "malformed_response",
+        "approval.op submit response missing payload",
+      );
+    }
+    const p = frame.payload;
+    if (typeof p.new_fencing_epoch === "number" && Number.isFinite(p.new_fencing_epoch)) {
+      this.#fencingEpoch = Math.max(this.#fencingEpoch ?? 0, p.new_fencing_epoch);
+      this.#lastCoreReqId = 0;
+    }
+    const base = decodeApprovalCommon(p, "approval.op");
+    return {
+      op: base.op,
+      enrolled: base.enrolled,
+      activeLevel: base.activeLevel,
+      claimTemplate: base.claimTemplate,
+      credentials: base.credentials,
+      ...(base.downgradedFrom !== undefined ? { downgradedFrom: base.downgradedFrom } : {}),
+      ...(base.recoveryBannerUntilMs !== undefined
+        ? { recoveryBannerUntilMs: base.recoveryBannerUntilMs }
+        : {}),
+      ...(typeof p.approval_level === "string"
+        ? { approvalLevel: p.approval_level as ApprovalDisplayLevel }
+        : {}),
+      ...(typeof p.verified_level === "string"
+        ? { verifiedLevel: p.verified_level as ApprovalDisplayLevel }
+        : {}),
+      ...(typeof p.decision === "string" ? { decision: p.decision } : {}),
+      ...(typeof p.grant_id === "string" ? { grantId: p.grant_id } : {}),
+      ...(typeof p.scoped_grant_id === "string" ? { scopedGrantId: p.scoped_grant_id } : {}),
+      ...(typeof p.scope === "string" ? { scope: p.scope } : {}),
+      ...(typeof p.credential_id === "string" ? { credentialId: p.credential_id } : {}),
+      ...(typeof p.recovery_code === "string" ? { recoveryCode: p.recovery_code } : {}),
+      ...(typeof p.totp_secret_base32 === "string"
+        ? { totpSecretBase32: p.totp_secret_base32 }
+        : {}),
+      ...(typeof p.otpauth_uri === "string" ? { otpauthUri: p.otpauth_uri } : {}),
+      ...(typeof p.new_fencing_epoch === "number" ? { newFencingEpoch: p.new_fencing_epoch } : {}),
+      ...(typeof p.ledger_seq === "number" ? { ledgerSeq: p.ledger_seq } : {}),
+      ...(typeof p.ledger_hash === "string" ? { ledgerHash: p.ledger_hash } : {}),
+    };
+  }
+
+  async getCoreMode(): Promise<CoreModeStatus> {
+    const frame = await this.#request("core.mode", { op: "get" });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "core.mode get response missing payload");
+    }
+    return decodeCoreModeStatus(frame.payload);
+  }
+
+  async setCoreMode(input: CoreModeSetRequest): Promise<CoreModeStatus> {
+    const frame = await this.#request("core.mode", {
+      op: "set",
+      mode: input.mode,
+      ...(input.challengeId !== undefined ? { challenge_id: input.challengeId } : {}),
+      ...(input.assertion !== undefined
+        ? { assertion: encodeWebAuthnAssertionWire(input.assertion) }
+        : {}),
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "core.mode set response missing payload");
+    }
+    return decodeCoreModeStatus(frame.payload);
   }
 
   async #spawnChild(): Promise<void> {
@@ -1220,3 +1435,53 @@ export class CoreBridgeSession {
     }
   }
 }
+
+const encodeWebAuthnAssertionWire = (input: WebAuthnAssertionInput): Record<string, unknown> => ({
+  credential_id: input.credentialId,
+  client_data_json_b64: input.clientDataJsonB64,
+  authenticator_data_b64: input.authenticatorDataB64,
+  signature_b64: input.signatureB64,
+  ...(input.attestationObjectB64 !== undefined
+    ? { attestation_object_b64: input.attestationObjectB64 }
+    : {}),
+  ...(input.publicKeyCoseB64 !== undefined ? { public_key_cose_b64: input.publicKeyCoseB64 } : {}),
+});
+
+const decodeApprovalCommon = (p: Record<string, unknown>, ctx: string) => {
+  const rawCredentials = Array.isArray(p.credentials) ? p.credentials : [];
+  const credentials: Array<ApprovalCredentialSummary> = rawCredentials.map((item) => {
+    if (!isRecord(item)) {
+      throw new CoreBridgeError("malformed_response", `${ctx} credential entry is not an object`);
+    }
+    return {
+      credentialId: readString(item, "credential_id", ctx),
+      kind: readString(item, "kind", ctx) as ApprovalCredentialSummary["kind"],
+      level: readString(item, "level", ctx) as ApprovalLevel,
+      rpId: readString(item, "rp_id", ctx),
+      label: readString(item, "label", ctx),
+      signCount: readNumber(item, "sign_count", ctx),
+      createdSeq: readNumber(item, "created_seq", ctx),
+    };
+  });
+  return {
+    op: readString(p, "op", ctx),
+    enrolled: Boolean(p.enrolled),
+    activeLevel: readString(p, "active_level", ctx) as ApprovalDisplayLevel,
+    claimTemplate: readString(p, "claim_template", ctx),
+    credentials,
+    ...(typeof p.downgraded_from === "string"
+      ? { downgradedFrom: p.downgraded_from as ApprovalLevel }
+      : {}),
+    ...(typeof p.recovery_banner_until_ms === "number"
+      ? { recoveryBannerUntilMs: p.recovery_banner_until_ms }
+      : {}),
+  };
+};
+
+const decodeCoreModeStatus = (p: Record<string, unknown>): CoreModeStatus => ({
+  mode: readString(p, "mode", "core.mode") as CoreOperatingMode,
+  observeCompiledIn: Boolean(p.observe_compiled_in),
+  bannerRequired: Boolean(p.banner_required),
+  ...(typeof p.ledger_seq === "number" ? { ledgerSeq: p.ledger_seq } : {}),
+  ...(typeof p.ledger_hash === "string" ? { ledgerHash: p.ledger_hash } : {}),
+});

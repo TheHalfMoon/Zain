@@ -75,6 +75,7 @@ import {
 } from "@thehalfmoon/shared/claudeCompaction";
 import {
   type ChatAttachment,
+  type CoreApprovalSubmission,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ClaudeSettings,
   TrimmedNonEmptyString,
@@ -4911,6 +4912,9 @@ function rememberClaudeSubagentLaunch(
 type ClaudeApprovalResponse = {
   readonly decision: ProviderApprovalDecision;
   readonly feedback?: string;
+  readonly approvedGrantId?: string;
+  readonly approvedScopedGrantId?: string;
+  readonly approvalSubmission?: CoreApprovalSubmission;
 };
 
 type PendingClaudeRuntimeRequest =
@@ -7933,6 +7937,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly appName?: string;
           readonly options?: ReadonlyArray<ProviderApprovalOption>;
           readonly presentation?: ReturnType<typeof claudeApprovalPresentation>;
+          readonly coreProposalId?: string | undefined;
+          readonly coreLogicalOperationId?: string | undefined;
+          readonly coreProjectId?: string | undefined;
 
           readonly questions?: ReadonlyArray<OrchestrationV2UserInputQuestion>;
         }) {
@@ -8001,6 +8008,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             },
             createdAt,
             resolvedAt: null,
+            ...(input.coreProposalId === undefined ? {} : { coreProposalId: input.coreProposalId }),
+            ...(input.coreLogicalOperationId === undefined
+              ? {}
+              : { coreLogicalOperationId: input.coreLogicalOperationId }),
+            ...(input.coreProjectId === undefined ? {} : { coreProjectId: input.coreProjectId }),
           };
           const turnItem: OrchestrationV2TurnItem = {
             id: idAllocator.derive.approvalTurnItem({ requestId }),
@@ -10986,6 +10998,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               prompt,
               callbackOptions,
             }),
+            ...(pendingMediatedRecord === undefined
+              ? {}
+              : {
+                  ...(pendingMediatedRecord.pending.proposalId === undefined
+                    ? {}
+                    : { coreProposalId: pendingMediatedRecord.pending.proposalId }),
+                  coreLogicalOperationId: pendingMediatedRecord.pending.logicalOperationId,
+                  coreProjectId: pendingMediatedRecord.pending.projectId,
+                }),
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
           yield* Ref.update(pendingRuntimeRequests, (current) => {
@@ -11043,7 +11064,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const completed = yield* completeHumanApprovedProviderTool({
               coreBridge: activeCoreBridge.value,
               projectId: pendingMediatedRecord.pending.projectId,
-              logicalOperationId: `${pendingMediatedRecord.pending.logicalOperationId}:human`,
+              logicalOperationId: pendingMediatedRecord.pending.logicalOperationId,
               effectClass: pendingMediatedRecord.pending.effectClass,
               exactTarget: pendingMediatedRecord.pending.exactTarget,
               inputDigest: pendingMediatedRecord.pending.inputDigest,
@@ -11051,6 +11072,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               missionId: String(context.input.runId),
               attemptId: String(context.input.attemptId),
               scopes: pendingMediatedRecord.pending.scopes,
+              ...(pendingMediatedRecord.pending.proposalId === undefined
+                ? {}
+                : { proposalId: pendingMediatedRecord.pending.proposalId }),
+              ...(resolvedDecision.approvedGrantId === undefined
+                ? {}
+                : { approvedGrantId: resolvedDecision.approvedGrantId }),
+              ...(resolvedDecision.approvedScopedGrantId === undefined
+                ? {}
+                : { approvedScopedGrantId: resolvedDecision.approvedScopedGrantId }),
+              ...(resolvedDecision.approvalSubmission === undefined
+                ? {}
+                : { approvalSubmission: resolvedDecision.approvalSubmission }),
               issueScopedSessionGrant:
                 resolvedDecision.decision === "acceptForSession" && canUseToolAgentId === undefined,
             });
@@ -11071,7 +11104,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               dispatched: {
                 status: "dispatched",
                 projectId: pendingMediatedRecord.pending.projectId,
-                logicalOperationId: `${pendingMediatedRecord.pending.logicalOperationId}:human`,
+                logicalOperationId: pendingMediatedRecord.pending.logicalOperationId,
                 grantId: completed.grantId,
                 dispatchId: completed.dispatchId,
                 effectClass: pendingMediatedRecord.pending.effectClass,
@@ -12781,6 +12814,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               yield* Deferred.succeed(pending.decision, {
                 decision: requestInput.decision,
                 ...(requestInput.feedback === undefined ? {} : { feedback: requestInput.feedback }),
+                ...(requestInput.approvedGrantId === undefined
+                  ? {}
+                  : { approvedGrantId: requestInput.approvedGrantId }),
+                ...(requestInput.approvedScopedGrantId === undefined
+                  ? {}
+                  : { approvedScopedGrantId: requestInput.approvedScopedGrantId }),
+                ...(requestInput.approvalSubmission === undefined
+                  ? {}
+                  : { approvalSubmission: requestInput.approvalSubmission }),
               });
             },
             (effect, requestInput) =>
