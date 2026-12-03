@@ -93,12 +93,79 @@ export type CoreEffectDispatchResult = {
   readonly ledgerHash: string;
 };
 
+export type CoreMediatedTreeMutation = {
+  readonly relativePath: string;
+  readonly kind: "write" | "delete";
+  readonly mode?: string | undefined;
+  readonly contentSha256?: string | undefined;
+};
+
+export type CoreTreeEntry = {
+  readonly relativePath: string;
+  readonly mode: string;
+  readonly contentSha256: string;
+};
+
+export type CoreExecutionContextCoverage = {
+  readonly contextId: string;
+  readonly missionId: string;
+  readonly contextKind: string;
+  readonly fs: "COVERED" | "CONTAINED" | "UNKNOWN";
+  readonly net: "COVERED" | "CONTAINED" | "UNKNOWN";
+  readonly proc: "COVERED" | "CONTAINED" | "UNKNOWN";
+  readonly terminated: boolean;
+};
+
+export type CoreCoverageRecordContextInput = {
+  readonly projectId: string;
+  readonly missionId: string;
+  readonly contextId: string;
+  readonly contextKind: string;
+  readonly declaresNoNetwork?: boolean | undefined;
+  readonly event?: string | undefined;
+};
+
+export type CoreCoverageRecordContextResult = {
+  readonly context: CoreExecutionContextCoverage;
+  readonly ledgerSeq: number;
+  readonly ledgerHash: string;
+};
+
+export type CoreCoverageEvaluateInput = {
+  readonly projectId: string;
+  readonly missionId: string;
+  readonly declaredScopes?: ReadonlyArray<string> | undefined;
+  readonly baseTree?: ReadonlyArray<CoreTreeEntry> | undefined;
+  readonly candidateTree?: ReadonlyArray<CoreTreeEntry> | undefined;
+  readonly evaluatorPassed: boolean;
+};
+
+export type CoreCoverageEvaluateResult = {
+  readonly projectId: string;
+  readonly missionId: string;
+  readonly aceEquivalent: boolean;
+  readonly divergentPaths: ReadonlyArray<string>;
+  readonly causalProvenanceVerified: boolean;
+  readonly effectiveCriticalScopes: ReadonlyArray<string>;
+  readonly requiredDimensions: ReadonlyArray<string>;
+  readonly unknownContexts: ReadonlyArray<string>;
+  readonly contexts: ReadonlyArray<CoreExecutionContextCoverage>;
+  readonly completionCeiling:
+    | "COMPLETED_TRUSTED"
+    | "COMPLETED_CONTENT_EQUIVALENT"
+    | "COMPLETED_WITH_UNMEDIATED_LIMITATION"
+    | "NOT_COMPLETE";
+  readonly r1CompletionClaimActive: boolean;
+};
+
 export type CoreEffectReportInput = {
   readonly projectId: string;
   readonly dispatchId: string;
   readonly outcome: "APPLIED" | "NOT_APPLIED" | "UNKNOWN";
   readonly postconditionDigest?: string;
   readonly contentObservation?: "CONTENT_EQUIVALENT" | "CONTENT_DIFFERENT" | "NOT_OBSERVED";
+  readonly treeMutations?: ReadonlyArray<CoreMediatedTreeMutation> | undefined;
+  readonly contextId?: string | undefined;
 };
 
 export type CoreEffectReportResult = {
@@ -533,6 +600,19 @@ export class CoreBridgeSession {
       ...(input.contentObservation !== undefined
         ? { content_observation: input.contentObservation }
         : {}),
+      ...(input.contextId !== undefined ? { context_id: input.contextId } : {}),
+      ...(input.treeMutations !== undefined && input.treeMutations.length > 0
+        ? {
+            tree_mutations: input.treeMutations.map((mutation) => ({
+              relative_path: mutation.relativePath,
+              kind: mutation.kind,
+              ...(mutation.mode === undefined ? {} : { mode: mutation.mode }),
+              ...(mutation.contentSha256 === undefined
+                ? {}
+                : { content_sha256: mutation.contentSha256 }),
+            })),
+          }
+        : {}),
     });
     if (!isRecord(frame.payload)) {
       throw new CoreBridgeError("malformed_response", "effect.report response missing payload");
@@ -657,6 +737,105 @@ export class CoreBridgeSession {
       firstSeq: readNumber(p, "first_seq", "ledger.export"),
       lastSeq: readNumber(p, "last_seq", "ledger.export"),
       headHash: readString(p, "head_hash", "ledger.export"),
+    };
+  }
+
+  async recordExecutionContext(
+    input: CoreCoverageRecordContextInput,
+  ): Promise<CoreCoverageRecordContextResult> {
+    const frame = await this.#request("coverage.record_context", {
+      project_id: input.projectId,
+      mission_id: input.missionId,
+      context_id: input.contextId,
+      context_kind: input.contextKind,
+      declares_no_network: input.declaresNoNetwork === true,
+      ...(input.event !== undefined ? { event: input.event } : {}),
+    });
+    if (!isRecord(frame.payload) || !isRecord(frame.payload.context)) {
+      throw new CoreBridgeError(
+        "malformed_response",
+        "coverage.record_context response missing context payload",
+      );
+    }
+    const c = frame.payload.context;
+    return {
+      context: {
+        contextId: readString(c, "context_id", "coverage.record_context"),
+        missionId: readString(c, "mission_id", "coverage.record_context"),
+        contextKind: readString(c, "context_kind", "coverage.record_context"),
+        fs: readString(c, "fs", "coverage.record_context") as CoreExecutionContextCoverage["fs"],
+        net: readString(c, "net", "coverage.record_context") as CoreExecutionContextCoverage["net"],
+        proc: readString(
+          c,
+          "proc",
+          "coverage.record_context",
+        ) as CoreExecutionContextCoverage["proc"],
+        terminated: Boolean(c.terminated),
+      },
+      ledgerSeq: readNumber(frame.payload, "ledger_seq", "coverage.record_context"),
+      ledgerHash: readString(frame.payload, "ledger_hash", "coverage.record_context"),
+    };
+  }
+
+  async evaluateExecutionCoverage(
+    input: CoreCoverageEvaluateInput,
+  ): Promise<CoreCoverageEvaluateResult> {
+    const frame = await this.#request("coverage.evaluate", {
+      project_id: input.projectId,
+      mission_id: input.missionId,
+      declared_scopes: input.declaredScopes ?? [],
+      base_tree: (input.baseTree ?? []).map((entry) => ({
+        relative_path: entry.relativePath,
+        mode: entry.mode,
+        content_sha256: entry.contentSha256,
+      })),
+      candidate_tree: (input.candidateTree ?? []).map((entry) => ({
+        relative_path: entry.relativePath,
+        mode: entry.mode,
+        content_sha256: entry.contentSha256,
+      })),
+      evaluator_passed: input.evaluatorPassed,
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "coverage.evaluate response missing payload");
+    }
+    const p = frame.payload;
+    if (!Array.isArray(p.contexts)) {
+      throw new CoreBridgeError("malformed_response", "coverage.evaluate missing contexts array");
+    }
+    return {
+      projectId: readString(p, "project_id", "coverage.evaluate"),
+      missionId: readString(p, "mission_id", "coverage.evaluate"),
+      aceEquivalent: Boolean(p.ace_equivalent),
+      divergentPaths: readStringArray(p, "divergent_paths", "coverage.evaluate"),
+      causalProvenanceVerified: Boolean(p.causal_provenance_verified),
+      effectiveCriticalScopes: readStringArray(p, "effective_critical_scopes", "coverage.evaluate"),
+      requiredDimensions: readStringArray(p, "required_dimensions", "coverage.evaluate"),
+      unknownContexts: readStringArray(p, "unknown_contexts", "coverage.evaluate"),
+      contexts: p.contexts.map((raw) => {
+        if (!isRecord(raw)) {
+          throw new CoreBridgeError("malformed_response", "coverage context is not an object");
+        }
+        return {
+          contextId: readString(raw, "context_id", "coverage.evaluate"),
+          missionId: readString(raw, "mission_id", "coverage.evaluate"),
+          contextKind: readString(raw, "context_kind", "coverage.evaluate"),
+          fs: readString(raw, "fs", "coverage.evaluate") as CoreExecutionContextCoverage["fs"],
+          net: readString(raw, "net", "coverage.evaluate") as CoreExecutionContextCoverage["net"],
+          proc: readString(
+            raw,
+            "proc",
+            "coverage.evaluate",
+          ) as CoreExecutionContextCoverage["proc"],
+          terminated: Boolean(raw.terminated),
+        };
+      }),
+      completionCeiling: readString(
+        p,
+        "completion_ceiling",
+        "coverage.evaluate",
+      ) as CoreCoverageEvaluateResult["completionCeiling"],
+      r1CompletionClaimActive: Boolean(p.r1_completion_claim_active),
     };
   }
 

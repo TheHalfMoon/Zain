@@ -104,6 +104,12 @@ fn outbound_envelope_meta(
             ::zain_contracts::ResponseEnvelope::LedgerExport(f) => {
                 Some((f.protocol_version, f.principal, f.launch_id))
             }
+            ::zain_contracts::ResponseEnvelope::CoverageRecordContext(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
+            ::zain_contracts::ResponseEnvelope::CoverageEvaluate(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
         },
         ::zain_contracts::ProtocolEnvelope::Event(event) => match event {
             ::zain_contracts::EventEnvelope::ObserveHealth(f) => {
@@ -184,6 +190,8 @@ fn core_state(
         ::zain_contracts::Capability::PolicyManage,
         ::zain_contracts::Capability::LedgerVerify,
         ::zain_contracts::Capability::LedgerExport,
+        ::zain_contracts::Capability::CoverageRecordContext,
+        ::zain_contracts::Capability::CoverageEvaluate,
     ])
     .expect("V2 capability set must remain within the frozen protocol budget");
     let profile = ::zain_core::CoreProfile::with_v2_capabilities(
@@ -243,6 +251,12 @@ fn request_header(
             (f.protocol_version, f.principal, f.launch_id, f.request_id)
         }
         ::zain_contracts::RequestEnvelope::LedgerExport(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
+        ::zain_contracts::RequestEnvelope::CoverageRecordContext(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
+        ::zain_contracts::RequestEnvelope::CoverageEvaluate(f) => {
             (f.protocol_version, f.principal, f.launch_id, f.request_id)
         }
     }
@@ -457,6 +471,32 @@ fn handle_external_request(
                         last_seq: bundle.last_seq,
                         head_hash: bundle.head_hash,
                     },
+                },
+            ))
+        }
+        ::zain_core::PendingPayload::CoverageRecordContext(payload) => {
+            let resp = ::zain_core::record_execution_context(store, payload, principal_wire)
+                .map_err(map_effect_err)?;
+            Ok(::zain_contracts::ResponseEnvelope::CoverageRecordContext(
+                ::zain_contracts::ResponseFields {
+                    protocol_version: pv,
+                    principal,
+                    launch_id,
+                    request_id,
+                    payload: resp,
+                },
+            ))
+        }
+        ::zain_core::PendingPayload::CoverageEvaluate(payload) => {
+            let resp =
+                ::zain_core::evaluate_coverage_and_ace(store, payload).map_err(map_effect_err)?;
+            Ok(::zain_contracts::ResponseEnvelope::CoverageEvaluate(
+                ::zain_contracts::ResponseFields {
+                    protocol_version: pv,
+                    principal,
+                    launch_id,
+                    request_id,
+                    payload: resp,
                 },
             ))
         }

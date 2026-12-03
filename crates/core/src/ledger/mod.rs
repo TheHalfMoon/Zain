@@ -8,7 +8,8 @@ mod store;
 
 pub use store::{
     LEDGER_DB_FILE_NAME, LEDGER_SCHEMA_VERSION, LedgerChainSummary, LedgerExportBundle,
-    LedgerStore, LedgerStoreError, StoredDispatch, StoredGrant, StoredPolicy,
+    LedgerStore, LedgerStoreError, StoredDispatch, StoredExecutionContext, StoredGrant,
+    StoredMediatedWrite, StoredPolicy,
 };
 
 use sha2::{Digest, Sha256};

@@ -897,6 +897,7 @@ fn reconciliation_rules_r1_r2_r3_and_live_kill_process_loss_recovery() {
             project_id: "proj-rec".to_string(),
             postcondition_digest: None,
             content_observation: Some("CONTENT_EQUIVALENT".to_string()),
+            ..Default::default()
         },
         "desktop_host",
     )

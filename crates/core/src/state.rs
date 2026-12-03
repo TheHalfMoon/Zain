@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use zain_contracts::{
     CancelEnvelope, CancelResponsePayload, CancellationOutcome, CapabilitiesResponsePayload,
-    CapabilityList, CoreReqId, EffectDispatchRequestPayload, EffectProposeRequestPayload,
+    CapabilityList, CoreReqId, CoverageEvaluateRequestPayload,
+    CoverageRecordContextRequestPayload, EffectDispatchRequestPayload, EffectProposeRequestPayload,
     EffectReconcileRequestPayload, EffectReportRequestPayload, EventEnvelope, EventFields,
     FencingEpoch, HealthObservationEventPayload, HealthResponsePayload, HealthStatus,
     IdReplayError, IdReplayGuard, LedgerExportRequestPayload, ObserveHealthResponsePayload,
@@ -85,6 +86,8 @@ enum OperationKind {
     PolicySet,
     LedgerVerify,
     LedgerExport,
+    CoverageRecordContext,
+    CoverageEvaluate,
 }
 
 impl OperationKind {
@@ -96,6 +99,8 @@ impl OperationKind {
                 | Self::PolicySet
                 | Self::LedgerVerify
                 | Self::LedgerExport
+                | Self::CoverageRecordContext
+                | Self::CoverageEvaluate
         )
     }
 
@@ -114,6 +119,8 @@ impl OperationKind {
                 | Self::PolicySet
                 | Self::LedgerVerify
                 | Self::LedgerExport
+                | Self::CoverageRecordContext
+                | Self::CoverageEvaluate
         )
     }
 }
@@ -129,6 +136,8 @@ pub enum PendingPayload {
     PolicySet(PolicySetRequestPayload),
     LedgerVerify,
     LedgerExport(LedgerExportRequestPayload),
+    CoverageRecordContext(CoverageRecordContextRequestPayload),
+    CoverageEvaluate(CoverageEvaluateRequestPayload),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -795,6 +804,22 @@ fn extract_request_parts(
             fields.request_id,
             OperationKind::LedgerExport,
             PendingPayload::LedgerExport(fields.payload),
+        ),
+        RequestEnvelope::CoverageRecordContext(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::CoverageRecordContext,
+            PendingPayload::CoverageRecordContext(fields.payload),
+        ),
+        RequestEnvelope::CoverageEvaluate(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::CoverageEvaluate,
+            PendingPayload::CoverageEvaluate(fields.payload),
         ),
     }
 }

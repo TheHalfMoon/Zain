@@ -76,8 +76,11 @@ import {
 import {
   captureWorkspaceFileHashSnapshot,
   computeFileSha256HexSync,
+  recordUnmediatedObservation,
   reportUnmediatedFileHashDiffs,
   settleOrReconcileMediatedDispatch,
+  sha256HexSync,
+  snapshotToCoreTreeEntries,
   type WorkspaceFileHashEntry,
 } from "../../security/EffectMediationTagging.ts";
 import {
@@ -86,15 +89,16 @@ import {
   type ProviderApprovalMediationBypassFlags,
   allocateIsolatedCodexHomeSync,
   completeHumanApprovedProviderTool,
-  mapPermissionModeToCore,
   mediateProviderToolProposal,
   normalizeCodexItemApprovalDecision,
   normalizeCodexLegacyReviewDecision,
   normalizeCodexPermissionsScope,
+  resolveCorePermissionModeForRuntimePolicy,
   sanitizeCodexAppServerArgs,
   verifyNoSilentModelOrRouteFallback,
   type MediateProviderToolResult,
 } from "../../security/ProviderApprovalMediation.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import type {
   ChatAttachment,
   OrchestrationV2AppThread,
@@ -1988,6 +1992,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
   const continuationRequests = adapterOptions.continuationRequests;
   const capturedCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  const capturedServerSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const hostPlatform = yield* HostProcess.Platform;
   const layerContainmentBypass = Option.getOrUndefined(
     yield* Effect.serviceOption(ProviderContainmentBypassService),
@@ -2263,9 +2268,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Array<
             Extract<MediateProviderToolResult, { status: "dispatched" }> & {
               readonly preImageSha256: string | null;
+              readonly workspaceRoot: string | null;
             }
           >
         >();
+        const codexMediatedItemIds = new Set<string>();
         const codexMediatedWritePathsByTurn = new Map<string, Set<string>>();
         const codexBeforeTurnSnapshots = new Map<
           string,
@@ -2283,6 +2290,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               : undefined;
             if (coreBridge === undefined) {
               codexDispatchedByTurn.clear();
+              codexMediatedItemIds.clear();
               codexBeforeTurnSnapshots.clear();
               codexMediatedWritePathsByTurn.clear();
               codexTurnMediationMeta.clear();
@@ -2290,6 +2298,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const remainingTurns = [...codexDispatchedByTurn.entries()];
             codexDispatchedByTurn.clear();
+            codexMediatedItemIds.clear();
             for (const [, dispatches] of remainingTurns) {
               for (const item of dispatches) {
                 yield* settleOrReconcileMediatedDispatch({
@@ -2300,6 +2309,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   outcome: "failed",
                   preImageSha256: item.preImageSha256,
                   writeTargetPath: item.writeTargetPaths[0],
+                  writeTargetPaths: item.writeTargetPaths,
+                  workspaceRoot: item.workspaceRoot,
+                  contextId: item.principalId,
                 });
               }
             }
@@ -2311,6 +2323,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               codexTurnMediationMeta.delete(turnId);
               codexMediatedWritePathsByTurn.delete(turnId);
               if (meta === undefined) continue;
+              const afterSnap = captureWorkspaceFileHashSnapshot(beforeSnap.cwd, hostPlatform);
               yield* reportUnmediatedFileHashDiffs({
                 coreBridge,
                 projectId: meta.projectId,
@@ -2318,10 +2331,30 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 principalId: meta.principalId,
                 ...(meta.missionId === undefined ? {} : { missionId: meta.missionId }),
                 before: beforeSnap.snapshot,
-                after: captureWorkspaceFileHashSnapshot(beforeSnap.cwd, hostPlatform),
+                after: afterSnap,
                 mediatedTargetPaths: mediatedPaths ?? new Set<string>(),
                 platform: hostPlatform,
               }).pipe(Effect.ignore);
+              if (meta.missionId !== undefined) {
+                yield* coreBridge
+                  .recordExecutionContext({
+                    projectId: meta.projectId,
+                    missionId: meta.missionId,
+                    contextId: meta.principalId,
+                    contextKind: "codex_app_server",
+                    event: "terminated",
+                  })
+                  .pipe(Effect.ignore);
+                yield* coreBridge
+                  .evaluateExecutionCoverage({
+                    projectId: meta.projectId,
+                    missionId: meta.missionId,
+                    baseTree: snapshotToCoreTreeEntries(beforeSnap.snapshot),
+                    candidateTree: snapshotToCoreTreeEntries(afterSnap),
+                    evaluatorPassed: false,
+                  })
+                  .pipe(Effect.ignore);
+              }
             }
           }),
         );
@@ -2535,20 +2568,33 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           if (
             (input.turnInput.runtimePolicy.coreRuntimeGrant?.mediated === true ||
               turnBridgeMediated) &&
-            input.turnInput.runtimePolicy.cwd !== null
+            Option.isSome(activeTurnBridge)
           ) {
-            codexBeforeTurnSnapshots.set(input.nativeTurnId, {
-              cwd: input.turnInput.runtimePolicy.cwd,
-              snapshot: captureWorkspaceFileHashSnapshot(
-                input.turnInput.runtimePolicy.cwd,
-                hostPlatform,
-              ),
-            });
-            codexTurnMediationMeta.set(input.nativeTurnId, {
-              projectId: String(context.projectionAppThread.projectId),
-              principalId: `codex:session:${String(input.turnInput.providerThread.id)}`,
-              missionId: String(input.turnInput.runId),
-            });
+            const turnProjectId = String(context.projectionAppThread.projectId);
+            const turnMissionId = String(input.turnInput.runId);
+            const turnContextId = `codex:session:${String(input.turnInput.providerThread.id)}`;
+            yield* activeTurnBridge.value
+              .recordExecutionContext({
+                projectId: turnProjectId,
+                missionId: turnMissionId,
+                contextId: turnContextId,
+                contextKind: "codex_app_server",
+              })
+              .pipe(Effect.ignore);
+            if (input.turnInput.runtimePolicy.cwd !== null) {
+              codexBeforeTurnSnapshots.set(input.nativeTurnId, {
+                cwd: input.turnInput.runtimePolicy.cwd,
+                snapshot: captureWorkspaceFileHashSnapshot(
+                  input.turnInput.runtimePolicy.cwd,
+                  hostPlatform,
+                ),
+              });
+              codexTurnMediationMeta.set(input.nativeTurnId, {
+                projectId: turnProjectId,
+                principalId: turnContextId,
+                missionId: turnMissionId,
+              });
+            }
           }
           yield* Ref.update(activeTurns, (current) => {
             const updated = new Map(current);
@@ -5486,6 +5532,41 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // Other tools can retain the context after thread closure.
               if (context.closedCommandItemIds?.has(payload.item.id)) return;
               const turnDrained = yield* clearRunningCommandItem(payload.turnId, payload.item.id);
+              const cmdCoreOpt = yield* Effect.serviceOption(CoreBridgeService);
+              const cmdActiveBridge = Option.isSome(cmdCoreOpt) ? cmdCoreOpt : capturedCoreBridge;
+              if (
+                Option.isSome(cmdActiveBridge) &&
+                !codexMediatedItemIds.has(payload.item.id) &&
+                (context.input.runtimePolicy.coreRuntimeGrant?.mediated === true ||
+                  (yield* isCoreBridgeMediationEnforced(cmdActiveBridge.value)))
+              ) {
+                const commandText =
+                  typeof payload.item.command === "string" && payload.item.command.trim().length > 0
+                    ? payload.item.command.trim()
+                    : payload.item.id;
+                yield* recordUnmediatedObservation({
+                  coreBridge: cmdActiveBridge.value,
+                  projectId: String(context.projectionAppThread.projectId),
+                  logicalOperationId: `codex-internal-auto-run:${String(payload.turnId)}:${payload.item.id}`,
+                  effectClass: "codex.internal.auto_run",
+                  exactTarget: commandText,
+                  inputDigest: sha256HexSync(
+                    `codex-auto-run:${payload.item.id}:${payload.item.command ?? ""}`,
+                  ),
+                  principalId: `codex:session:${String(context.input.providerThread.id)}`,
+                  missionId: String(context.projectionRunId ?? payload.turnId),
+                }).pipe(Effect.ignore);
+                yield* cmdActiveBridge.value
+                  .recordExecutionContext({
+                    projectId: String(context.projectionAppThread.projectId),
+                    missionId: String(context.projectionRunId ?? payload.turnId),
+                    contextId: `codex:session:${String(context.input.providerThread.id)}`,
+                    contextKind: "provider_internal",
+                    event: "provider_internal_tool_ran",
+                  })
+                  .pipe(Effect.ignore);
+              }
+              codexMediatedItemIds.delete(payload.item.id);
               const artifacts = yield* buildCommandExecutionArtifacts(context, payload.item);
               yield* emitProviderEvent({
                 type: "node.updated",
@@ -5795,6 +5876,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const activeCoreBridge = Option.isSome(callCoreBridge)
               ? callCoreBridge
               : capturedCoreBridge;
+            const callServerSettings = yield* Effect.serviceOption(
+              ServerSettings.ServerSettingsService,
+            );
+            const activeServerSettings = Option.isSome(callServerSettings)
+              ? callServerSettings
+              : capturedServerSettings;
             const containmentBypass =
               Option.getOrUndefined(
                 yield* Effect.serviceOption(ProviderContainmentBypassService),
@@ -5866,8 +5953,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const recordMediatedDispatch = (
               dispatch: Extract<MediateProviderToolResult, { status: "dispatched" }>,
             ) => {
+              codexMediatedItemIds.add(handlerInput.nativeItemId);
               const turnDispatches = codexDispatchedByTurn.get(handlerInput.nativeTurnId) ?? [];
-              turnDispatches.push({ ...dispatch, preImageSha256 });
+              turnDispatches.push({
+                ...dispatch,
+                preImageSha256,
+                workspaceRoot: handlerInput.context.input.runtimePolicy.cwd,
+              });
               codexDispatchedByTurn.set(handlerInput.nativeTurnId, turnDispatches);
               if (dispatch.writeTargetPaths.length > 0) {
                 const pathSet =
@@ -5886,6 +5978,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               isMediated && containmentBypass?.skipDataRootProviderFloor !== true;
 
             if (runCoreMediation) {
+              codexMediatedItemIds.add(handlerInput.nativeItemId);
               if (Option.isNone(activeCoreBridge)) {
                 return handlerInput.toResponse({
                   allowed: false,
@@ -5895,11 +5988,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   approvalBypass,
                 });
               }
-              const corePermissionMode =
-                handlerInput.context.input.runtimePolicy.coreRuntimeGrant?.effectiveMode ===
-                "manual"
-                  ? "manual"
-                  : mapPermissionModeToCore(handlerInput.context.input.runtimePolicy.runtimeMode);
+              const corePermissionMode = resolveCorePermissionModeForRuntimePolicy(
+                handlerInput.context.input.runtimePolicy,
+              );
               const cachedGrantId = codexScopedGrantsByKey.get(grantScopeKey);
               const mediated = yield* mediateProviderToolProposal({
                 coreBridge: activeCoreBridge.value,
@@ -5926,6 +6017,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 platform: hostPlatform,
                 permissionMode: corePermissionMode,
                 ...(cachedGrantId === undefined ? {} : { authorizationGrantId: cachedGrantId }),
+                ...(Option.isSome(activeServerSettings)
+                  ? { serverSettings: activeServerSettings.value }
+                  : {}),
                 ...(approvalBypass === undefined ? {} : { bypass: approvalBypass }),
               });
 
@@ -6890,9 +6984,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       outcome: settleStatus,
                       preImageSha256: item.preImageSha256,
                       writeTargetPath: item.writeTargetPaths[0],
+                      writeTargetPaths: item.writeTargetPaths,
+                      workspaceRoot: item.workspaceRoot,
+                      contextId: item.principalId,
                     });
                   }
                   if (beforeSnap !== undefined && mediationMeta !== undefined) {
+                    const afterSnap = captureWorkspaceFileHashSnapshot(
+                      beforeSnap.cwd,
+                      hostPlatform,
+                    );
                     yield* reportUnmediatedFileHashDiffs({
                       coreBridge: activeCoreBridge.value,
                       projectId: mediationMeta.projectId,
@@ -6902,10 +7003,30 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         ? {}
                         : { missionId: mediationMeta.missionId }),
                       before: beforeSnap.snapshot,
-                      after: captureWorkspaceFileHashSnapshot(beforeSnap.cwd, hostPlatform),
+                      after: afterSnap,
                       mediatedTargetPaths: mediatedPaths ?? new Set<string>(),
                       platform: hostPlatform,
                     }).pipe(Effect.ignore);
+                    if (mediationMeta.missionId !== undefined) {
+                      yield* activeCoreBridge.value
+                        .recordExecutionContext({
+                          projectId: mediationMeta.projectId,
+                          missionId: mediationMeta.missionId,
+                          contextId: mediationMeta.principalId,
+                          contextKind: "codex_app_server",
+                          event: "terminated",
+                        })
+                        .pipe(Effect.ignore);
+                      yield* activeCoreBridge.value
+                        .evaluateExecutionCoverage({
+                          projectId: mediationMeta.projectId,
+                          missionId: mediationMeta.missionId,
+                          baseTree: snapshotToCoreTreeEntries(beforeSnap.snapshot),
+                          candidateTree: snapshotToCoreTreeEntries(afterSnap),
+                          evaluatorPassed: settleStatus === "completed",
+                        })
+                        .pipe(Effect.ignore);
+                    }
                   }
                 }
               }

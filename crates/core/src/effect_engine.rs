@@ -186,7 +186,7 @@ impl From<LedgerStoreError> for EffectError {
     }
 }
 
-fn now_millis() -> u64 {
+pub(crate) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
@@ -286,7 +286,7 @@ fn validate_no_raw_secrets(fields: &[(&str, &str)], handles: &[String]) -> Resul
     Ok(())
 }
 
-fn load_project_policy(
+pub(crate) fn load_project_policy(
     store: &LedgerStore,
     project_id: &str,
 ) -> Result<ProjectPolicy, EffectError> {
@@ -375,7 +375,7 @@ fn resolve_logical_operation_id(
     Ok(format!("op-{hex}"))
 }
 
-fn require_nonempty<'a>(name: &str, value: &'a str) -> Result<&'a str, EffectError> {
+pub(crate) fn require_nonempty<'a>(name: &str, value: &'a str) -> Result<&'a str, EffectError> {
     if value.trim().is_empty() {
         Err(EffectError::InvalidInput(format!(
             "field `{name}` must be non-empty"
@@ -383,6 +383,29 @@ fn require_nonempty<'a>(name: &str, value: &'a str) -> Result<&'a str, EffectErr
     } else {
         Ok(value)
     }
+}
+
+fn exact_target_allows_relative_path(exact_target: &str, relative_path: &str) -> bool {
+    let rel_lower = relative_path
+        .replace('\\', "/")
+        .trim_matches('/')
+        .to_ascii_lowercase();
+    if rel_lower.is_empty() {
+        return false;
+    }
+    let suffix = format!("/{rel_lower}");
+    exact_target
+        .split('|')
+        .map(|seg| {
+            seg.trim()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_ascii_lowercase()
+        })
+        .any(|seg| {
+            let trimmed = seg.strip_prefix("./").unwrap_or(&seg);
+            trimmed == rel_lower || trimmed.ends_with(&suffix)
+        })
 }
 
 pub(crate) fn compute_retry_safety(
@@ -1037,6 +1060,50 @@ pub fn report_effect(
     if let Some(digest) = &payload.postcondition_digest {
         validate_no_raw_secrets(&[("postcondition_digest", digest)], &[])?;
     }
+    if let Some(ctx_id) = &payload.context_id {
+        validate_no_raw_secrets(&[("context_id", ctx_id)], &[])?;
+    }
+    let mut normalized_mutations = Vec::with_capacity(payload.tree_mutations.len());
+    for mutation in &payload.tree_mutations {
+        let rel = crate::coverage::normalize_tree_relative_path(&mutation.relative_path)?;
+        validate_no_raw_secrets(&[("tree_mutation.relative_path", &rel)], &[])?;
+        match mutation.kind.as_str() {
+            "write" => {
+                let sha = mutation.content_sha256.as_deref().ok_or_else(|| {
+                    EffectError::InvalidInput(format!(
+                        "write tree_mutation for `{rel}` requires `content_sha256`"
+                    ))
+                })?;
+                validate_no_raw_secrets(&[("tree_mutation.content_sha256", sha)], &[])?;
+                normalized_mutations.push(zain_contracts::MediatedTreeMutationWire {
+                    relative_path: rel,
+                    kind: "write".to_string(),
+                    mode: Some(
+                        mutation
+                            .mode
+                            .as_deref()
+                            .filter(|m| !m.trim().is_empty())
+                            .unwrap_or("100644")
+                            .to_string(),
+                    ),
+                    content_sha256: Some(sha.to_ascii_lowercase()),
+                });
+            }
+            "delete" => {
+                normalized_mutations.push(zain_contracts::MediatedTreeMutationWire {
+                    relative_path: rel,
+                    kind: "delete".to_string(),
+                    mode: None,
+                    content_sha256: None,
+                });
+            }
+            other => {
+                return Err(EffectError::InvalidInput(format!(
+                    "unknown tree_mutation kind `{other}`"
+                )));
+            }
+        }
+    }
 
     let dispatch = store.get_dispatch(dispatch_id)?.ok_or_else(|| {
         EffectError::InvalidDispatch(format!("unknown dispatch_id `{dispatch_id}`"))
@@ -1045,6 +1112,28 @@ pub fn report_effect(
         return Err(EffectError::InvalidDispatch(format!(
             "dispatch `{dispatch_id}` does not belong to project `{project_id}`"
         )));
+    }
+    if !normalized_mutations.is_empty() {
+        let fs_mutation_class = matches!(
+            dispatch.effect_class.as_str(),
+            "fs.write" | "fs.edit" | "fs.delete" | "fs.delete.bulk" | "acp.fs.write"
+        );
+        if !fs_mutation_class {
+            return Err(EffectError::InvalidInput(format!(
+                "tree_mutations not permitted for effect_class `{}`",
+                dispatch.effect_class
+            )));
+        }
+        if dispatch.effect_class != "fs.delete.bulk" {
+            for m in &normalized_mutations {
+                if !exact_target_allows_relative_path(&dispatch.exact_target, &m.relative_path) {
+                    return Err(EffectError::InvalidInput(format!(
+                        "tree_mutation `{}` does not match dispatched exact_target `{}`",
+                        m.relative_path, dispatch.exact_target
+                    )));
+                }
+            }
+        }
     }
     if dispatch.reported_seq.is_some() {
         return Err(EffectError::InvalidDispatch(format!(
@@ -1065,15 +1154,35 @@ pub fn report_effect(
     let retry_safety = compute_retry_safety(replay_class, outcome);
     let stored_outcome = outcome.canonical_str();
 
-    let event_payload = serde_json::json!({
+    let mut event_obj = serde_json::json!({
         "dispatch_id": dispatch_id,
         "logical_operation_id": dispatch.logical_operation_id,
         "outcome": stored_outcome,
         "content_observation": content_obs.as_str(),
         "retry_safety": retry_safety,
         "postcondition_digest": payload.postcondition_digest,
-    })
-    .to_string();
+    });
+    if !normalized_mutations.is_empty()
+        && let Some(map) = event_obj.as_object_mut()
+    {
+        map.insert(
+            "tree_mutations".to_string(),
+            serde_json::to_value(&normalized_mutations).unwrap_or(serde_json::Value::Null),
+        );
+    }
+    if let Some(ctx_id) = payload
+        .context_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(map) = event_obj.as_object_mut()
+    {
+        map.insert(
+            "context_id".to_string(),
+            serde_json::Value::String(ctx_id.to_string()),
+        );
+    }
+    let event_payload = event_obj.to_string();
 
     let (ledger_seq, ledger_hash) = store.append_event(
         "effect.report",

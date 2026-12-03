@@ -1,5 +1,7 @@
 import {
+  clampCorePermissionModeToCeiling,
   DEFAULT_SERVER_SETTINGS,
+  isCorePermissionModeAbove,
   isRuntimeModeAbove,
   type ManagedPolicySetting,
   ProjectSettingsOverrides,
@@ -211,25 +213,52 @@ const clampDefaultRuntimeModes = (
   ceiling: RuntimeMode,
 ): ServerSettings => {
   if (ceiling === "full-access") return settings;
+  const clampedGlobalRuntime = isRuntimeModeAbove(settings.defaultRuntimeMode, ceiling)
+    ? ceiling
+    : settings.defaultRuntimeMode;
+  const clampedGlobalCoreMode = clampCorePermissionModeToCeiling(
+    settings.corePermissionMode,
+    ceiling,
+  );
   const projectsAbove = Object.entries(settings.projectSettingsOverrides).filter(
     ([, overrides]) =>
-      overrides.defaultRuntimeMode !== undefined &&
-      isRuntimeModeAbove(overrides.defaultRuntimeMode, ceiling),
+      (overrides.defaultRuntimeMode !== undefined &&
+        isRuntimeModeAbove(overrides.defaultRuntimeMode, ceiling)) ||
+      (overrides.corePermissionMode !== undefined &&
+        isCorePermissionModeAbove(overrides.corePermissionMode, ceiling)),
   );
-  if (!isRuntimeModeAbove(settings.defaultRuntimeMode, ceiling) && projectsAbove.length === 0) {
+  if (
+    clampedGlobalRuntime === settings.defaultRuntimeMode &&
+    clampedGlobalCoreMode === settings.corePermissionMode &&
+    projectsAbove.length === 0
+  ) {
     return settings;
   }
   return {
     ...settings,
-    defaultRuntimeMode: isRuntimeModeAbove(settings.defaultRuntimeMode, ceiling)
-      ? ceiling
-      : settings.defaultRuntimeMode,
+    defaultRuntimeMode: clampedGlobalRuntime,
+    corePermissionMode: clampedGlobalCoreMode,
     projectSettingsOverrides: {
       ...settings.projectSettingsOverrides,
       ...Object.fromEntries(
         projectsAbove.map(([projectId, overrides]) => [
           projectId,
-          { ...overrides, defaultRuntimeMode: ceiling },
+          {
+            ...overrides,
+            ...(overrides.defaultRuntimeMode !== undefined &&
+            isRuntimeModeAbove(overrides.defaultRuntimeMode, ceiling)
+              ? { defaultRuntimeMode: ceiling }
+              : {}),
+            ...(overrides.corePermissionMode !== undefined &&
+            isCorePermissionModeAbove(overrides.corePermissionMode, ceiling)
+              ? {
+                  corePermissionMode: clampCorePermissionModeToCeiling(
+                    overrides.corePermissionMode,
+                    ceiling,
+                  ),
+                }
+              : {}),
+          },
         ]),
       ),
     },
@@ -358,6 +387,15 @@ export function makeManagedSettings(
     return {
       _tag: "Invalid",
       reason: `"defaultRuntimeMode" is above "limits.maxRuntimeMode"`,
+    };
+  }
+  if (
+    all.some((entry) => entry.path === "corePermissionMode") &&
+    isCorePermissionModeAbove(decoded.value.corePermissionMode, maxRuntimeMode)
+  ) {
+    return {
+      _tag: "Invalid",
+      reason: `"corePermissionMode" is above "limits.maxRuntimeMode"`,
     };
   }
 

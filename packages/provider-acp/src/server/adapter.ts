@@ -6410,6 +6410,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     return corePep.value
                       .mediateTerminalCreate({
                         sessionId: request.sessionId,
+                        ...(input.threadId !== undefined
+                          ? { threadId: String(input.threadId) }
+                          : {}),
                         runtimePolicy: policy,
                         turnKey,
                         clientGrantsAllowExecute,
@@ -6518,6 +6521,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   Option.isSome(corePep)
                     ? corePep.value.mediateReadTextFile({
                         sessionId: request.sessionId,
+                        ...(input.threadId !== undefined
+                          ? { threadId: String(input.threadId) }
+                          : {}),
                         runtimePolicy: policy,
                         request,
                         allowedExtraRoots: clientFileSystem.allowedReadRoots?.(policy.cwd),
@@ -6537,6 +6543,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     Option.isSome(corePep)
                       ? corePep.value.mediateWriteTextFile({
                           sessionId: request.sessionId,
+                          ...(input.threadId !== undefined
+                            ? { threadId: String(input.threadId) }
+                            : {}),
                           runtimePolicy: policy,
                           request,
                           fallbackWrite: () => writeTextFile(request, policy.cwd),

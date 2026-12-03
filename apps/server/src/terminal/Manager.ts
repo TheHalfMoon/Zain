@@ -2465,6 +2465,17 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     );
 
     if (attempt._tag === "Success") {
+      if (coreEnforced && Option.isSome(effectiveCoreBridge)) {
+        yield* effectiveCoreBridge.value
+          .recordExecutionContext({
+            projectId: spawnProjectId,
+            missionId: session.threadId,
+            contextId: `pty:${session.terminalId}`,
+            contextKind: "pty",
+            event: "terminal_exec",
+          })
+          .pipe(Effect.ignore);
+      }
       return {
         process: attempt.success,
         shell: candidate.shell,

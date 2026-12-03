@@ -263,10 +263,25 @@ function mergeProjectSettingsOverridesPatch(
       continue;
     }
     const storedProviderInstances = current[projectId]?.providerInstances;
+    const picked = pickOverrideKeys(entry, true);
+    const derivedCoreMode =
+      entry.defaultRuntimeMode !== undefined && entry.corePermissionMode === undefined
+        ? {
+            corePermissionMode:
+              entry.defaultRuntimeMode === "approval-required"
+                ? ("manual" as const)
+                : entry.defaultRuntimeMode === "auto-accept-edits"
+                  ? ("auto" as const)
+                  : current[projectId]?.corePermissionMode === "skip"
+                    ? ("skip" as const)
+                    : ("auto" as const),
+          }
+        : {};
     next.set(projectId, {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
-      ...pickOverrideKeys(entry, true),
+      ...picked,
+      ...derivedCoreMode,
       ...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined
         ? {}
         : { providerInstances: storedProviderInstances }),
@@ -388,7 +403,8 @@ export function applyServerSettingsPatch(
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
-    // Entry replacement: deepMerge would keep keys the client meant to clear.
+    // Entry replacement: deepMerge would keep keys the client meant to clear or corrupt arrays.
+    permissionToolRules: permissionToolRulesPatch,
     projectSettingsOverrides: projectSettingsOverridesPatch,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
     projectAutoPullOverrides: _legacyAutoPull,
@@ -589,6 +605,21 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
+      : {}),
+    ...(permissionToolRulesPatch !== undefined
+      ? { permissionToolRules: [...permissionToolRulesPatch] }
+      : {}),
+    ...(patch.defaultRuntimeMode !== undefined && patch.corePermissionMode === undefined
+      ? {
+          corePermissionMode:
+            patch.defaultRuntimeMode === "approval-required"
+              ? ("manual" as const)
+              : patch.defaultRuntimeMode === "auto-accept-edits"
+                ? ("auto" as const)
+                : current.corePermissionMode === "skip"
+                  ? ("skip" as const)
+                  : ("auto" as const),
+        }
       : {}),
     ...(usageLimitSourcesPatch !== undefined
       ? {

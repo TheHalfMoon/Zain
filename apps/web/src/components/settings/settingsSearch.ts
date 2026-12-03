@@ -296,6 +296,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "permission-policy",
+    title: "Permission policy",
+    to: "/settings/threads",
+    scope: "project-defaults",
+    searchTerms: [
+      "core permission mode manual auto skip per tool rules allow ask blocked git push shell commands",
+    ],
+  },
+  {
     id: "color-scheme",
     title: "Color scheme",
     to: "/settings/appearance",

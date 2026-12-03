@@ -19,6 +19,7 @@ import { CoreBridgeService, type CoreBridgeServiceShape } from "../coreBridge/Co
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@thehalfmoon/provider-core/server/ProviderAdapter";
 import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
+import { syncProjectCorePolicyIfConfigured } from "../security/CorePolicyCompiler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
@@ -165,6 +166,7 @@ const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(functio
   readonly cwd: string | null;
   readonly candidateMode: RuntimeMode;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
+  readonly preferSkipMediated?: boolean | undefined;
   readonly requireMediation: boolean;
 }): Effect.fn.Return<
   { readonly runtimeMode: RuntimeMode; readonly coreRuntimeGrant: CoreRuntimeGrant },
@@ -178,6 +180,7 @@ const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(functio
     cwd,
     candidateMode,
     supportedRuntimeModes,
+    preferSkipMediated,
     requireMediation,
   } = input;
   const mapCoreError = (cause: unknown) =>
@@ -291,6 +294,33 @@ const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(functio
   }
 
   if (candidateMode === "auto" || candidateMode === "auto-accept-edits") {
+    if (candidateMode === "auto" && preferSkipMediated === true) {
+      // Omit permissionMode so Core authorizes mediated Skip only when the project policy grants it.
+      const skipMediatedProposed = yield* bridge
+        .proposeEffect({
+          projectId,
+          logicalOperationId: `s1-policy-skip:${threadId}:${nonce}`,
+          effectClass: "runtime.policy.skip_mediated",
+          exactTarget,
+          inputDigest,
+          principalId: "server-s1",
+          missionId: threadId,
+          mediation: "MEDIATED",
+        })
+        .pipe(Effect.mapError(mapCoreError));
+      if (skipMediatedProposed.decision === "ALLOW" && skipMediatedProposed.grantId.length > 0) {
+        return {
+          runtimeMode: candidateMode,
+          coreRuntimeGrant: {
+            mediated: true,
+            grantId: skipMediatedProposed.grantId,
+            projectId,
+            effectiveMode: "skip",
+            allowBypassPermissions: false,
+          },
+        };
+      }
+    }
     // Omit permissionMode so unconfigured/manual Core projects stay Manual (POL-02 fail-closed).
     const autoProposed = yield* bridge
       .proposeEffect({
@@ -378,7 +408,8 @@ export function makeLayerFromProjectStore(
       const env = Option.getOrElse(maybeEnv, HostProcess.Environment.defaultValue);
       const requireMediation = env.ZAIN_REQUIRE_CORE_MEDIATION === "1";
       // The same ceiling the orchestrator enforces, fixed for the server's life.
-      const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const { managedPolicy } = serverSettings;
       const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
       return RuntimePolicyV2.of({
         resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
@@ -418,6 +449,30 @@ export function makeLayerFromProjectStore(
             supportedRuntimeModes,
           );
           if (Option.isSome(maybeCoreBridge) && bypass.skipCoreRuntimeClamp !== true) {
+            const currentSettings = yield* serverSettings.getSettings.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new RuntimePolicyResolveError({
+                    projectId: input.thread.projectId,
+                    providerInstanceId: input.modelSelection.instanceId,
+                    cause,
+                  }),
+              ),
+            );
+            const synced = yield* syncProjectCorePolicyIfConfigured({
+              bridge: maybeCoreBridge.value,
+              settings: currentSettings,
+              projectId: input.thread.projectId,
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new RuntimePolicyResolveError({
+                    projectId: input.thread.projectId,
+                    providerInstanceId: input.modelSelection.instanceId,
+                    cause,
+                  }),
+              ),
+            );
             const granted = yield* resolveS1WithCore({
               bridge: maybeCoreBridge.value,
               projectId: input.thread.projectId,
@@ -426,6 +481,7 @@ export function makeLayerFromProjectStore(
               cwd,
               candidateMode,
               supportedRuntimeModes,
+              preferSkipMediated: synced.isConfigured && synced.mode === "skip",
               requireMediation,
             });
             return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({

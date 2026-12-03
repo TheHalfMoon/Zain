@@ -138,12 +138,14 @@ fn v2_capabilities_expand_to_13_while_v1_stays_frozen_at_8() {
         ProtocolEnvelope::Response(ResponseEnvelope::Capabilities(fields)) => {
             assert_eq!(fields.protocol_version, ProtocolVersion::V2);
             let caps = fields.payload.capabilities.as_slice();
-            assert_eq!(caps.len(), 13);
+            assert_eq!(caps.len(), 15);
             assert!(caps.contains(&Capability::EffectReconcile));
             assert!(caps.contains(&Capability::CoreOpenDispatches));
             assert!(caps.contains(&Capability::PolicyManage));
             assert!(caps.contains(&Capability::LedgerVerify));
             assert!(caps.contains(&Capability::LedgerExport));
+            assert!(caps.contains(&Capability::CoverageRecordContext));
+            assert!(caps.contains(&Capability::CoverageEvaluate));
         }
         other => panic!("unexpected v2 capabilities: {other:?}"),
     }

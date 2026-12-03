@@ -39,6 +39,8 @@ import {
   evaluateProviderToolContainment,
 } from "../../security/ProviderContainmentFloor.ts";
 import { settleOrReconcileMediatedDispatch } from "../../security/EffectMediationTagging.ts";
+import { syncProjectCorePolicyIfConfigured } from "../../security/CorePolicyCompiler.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 
 const ACP_FILE_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -120,6 +122,20 @@ function resolveWorktreeTarget(
   };
 }
 
+function resolveAcpMissionAndPrincipal(input: {
+  readonly sessionId: string;
+  readonly threadId?: string | undefined;
+}): { readonly missionId: string; readonly principalId: string } {
+  const missionId =
+    input.threadId !== undefined && input.threadId.trim().length > 0
+      ? input.threadId.trim()
+      : input.sessionId;
+  return {
+    missionId,
+    principalId: `acp:session:${missionId}`,
+  };
+}
+
 function projectIdForPolicy(policy: AcpRuntimePolicy): string {
   return (
     policy.coreRuntimeGrant?.projectId ??
@@ -134,6 +150,9 @@ function permissionModeForPolicy(policy: AcpRuntimePolicy): "manual" | "auto" | 
   if (grant?.mediated === true && !grant.allowBypassPermissions) {
     if (policy.runtimeMode === "approval-required" || grant.effectiveMode === "manual") {
       return "manual";
+    }
+    if (grant.effectiveMode === "skip") {
+      return "skip";
     }
     return "auto";
   }
@@ -289,8 +308,43 @@ export function makeAcpCorePepLayer(
         bypass.skipFsGate !== undefined ||
         bypass.skipProcessHost !== undefined;
       const maybeEventStore = yield* Effect.serviceOption(OrchestrationEventStore);
+      const layerServerSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const maybePlatform = yield* Effect.serviceOption(HostProcess.Platform);
       const platform = Option.getOrElse(maybePlatform, HostProcess.Platform.defaultValue);
+
+      const syncConfiguredPolicyForAcp = Effect.fn("AcpCorePepLive.syncConfiguredPolicyForAcp")(
+        function* (
+          projectId: string,
+          policy: AcpRuntimePolicy,
+        ): Effect.fn.Return<"manual" | "auto" | "skip"> {
+          const baseMode = permissionModeForPolicy(policy);
+          const activeSettings = Option.orElse(
+            yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
+            () => layerServerSettings,
+          );
+          if (Option.isSome(activeSettings)) {
+            const resolved = yield* Effect.option(activeSettings.value.getSettings);
+            if (Option.isSome(resolved)) {
+              const synced = yield* Effect.option(
+                syncProjectCorePolicyIfConfigured({
+                  bridge: coreBridge,
+                  settings: resolved.value,
+                  projectId,
+                }),
+              );
+              if (Option.isSome(synced) && synced.value.isConfigured) {
+                if (baseMode === "manual" || synced.value.mode === "manual") {
+                  return "manual";
+                }
+                if (synced.value.mode === "skip" || baseMode === "skip") {
+                  return "skip";
+                }
+              }
+            }
+          }
+          return baseMode;
+        },
+      );
 
       const mediateReadTextFile: AcpCorePepServiceShape["mediateReadTextFile"] = Effect.fn(
         "AcpCorePepLive.mediateReadTextFile",
@@ -317,10 +371,11 @@ export function makeAcpCorePepLayer(
           return yield* input.fallbackRead();
         }
         const projectId = projectIdForPolicy(input.runtimePolicy);
-        const permissionMode = permissionModeForPolicy(input.runtimePolicy);
+        const { missionId, principalId } = resolveAcpMissionAndPrincipal(input);
+        const permissionMode = yield* syncConfiguredPolicyForAcp(projectId, input.runtimePolicy);
         const nonce = yield* randomUuidV4;
         const inputDigest = yield* sha256Hex(
-          `${input.sessionId}:${target.exactTarget}:${String(input.request.line ?? "")}:${String(input.request.limit ?? "")}`,
+          `${missionId}:${target.exactTarget}:${String(input.request.line ?? "")}:${String(input.request.limit ?? "")}`,
         );
 
         let containedRoot: string | null = null;
@@ -362,12 +417,12 @@ export function makeAcpCorePepLayer(
           const proposed = yield* coreBridge
             .proposeEffect({
               projectId,
-              logicalOperationId: `acp-s3-read:${input.sessionId}:${target.exactTarget}:${nonce}`,
+              logicalOperationId: `acp-s3-read:${missionId}:${target.exactTarget}:${nonce}`,
               effectClass: "acp.fs.read_text_file",
               exactTarget: target.exactTarget,
               inputDigest,
-              principalId: "acp-s3-pep",
-              missionId: input.sessionId,
+              principalId,
+              missionId,
               mediation: "MEDIATED",
               permissionMode,
               ...(target.outsideWorktree ? { scopes: ["out_of_worktree_read"] } : {}),
@@ -482,7 +537,8 @@ export function makeAcpCorePepLayer(
           );
         }
         const projectId = projectIdForPolicy(input.runtimePolicy);
-        const permissionMode = permissionModeForPolicy(input.runtimePolicy);
+        const { missionId, principalId } = resolveAcpMissionAndPrincipal(input);
+        const permissionMode = yield* syncConfiguredPolicyForAcp(projectId, input.runtimePolicy);
         const nonce = yield* randomUuidV4;
         const inputDigest = yield* sha256Hex(contents);
 
@@ -495,7 +551,7 @@ export function makeAcpCorePepLayer(
               "Trusted Core is unavailable for ACP fs/write_text_file",
             );
           }
-          logicalOperationId = `acp-s3-write:${input.sessionId}:${target.exactTarget}:${nonce}`;
+          logicalOperationId = `acp-s3-write:${missionId}:${target.exactTarget}:${nonce}`;
           const proposed = yield* coreBridge
             .proposeEffect({
               projectId,
@@ -503,8 +559,8 @@ export function makeAcpCorePepLayer(
               effectClass: "acp.fs.write",
               exactTarget: target.exactTarget,
               inputDigest,
-              principalId: "acp-s3-pep",
-              missionId: input.sessionId,
+              principalId,
+              missionId,
               mediation: "MEDIATED",
               permissionMode,
               ...(target.outsideWorktree ? { scopes: ["out_of_worktree_write"] } : {}),
@@ -522,7 +578,7 @@ export function makeAcpCorePepLayer(
             .dispatchEffect({
               projectId,
               grantId: proposed.grantId,
-              executionIdentity: `acp-s3-write:${input.sessionId}:${nonce}`,
+              executionIdentity: `acp-s3-write:${missionId}:${nonce}`,
             })
             .pipe(
               Effect.mapError((err) => toInternalAcpError("Core dispatch ACP write failed", err)),
@@ -544,12 +600,27 @@ export function makeAcpCorePepLayer(
 
         const completeAppliedWrite = Effect.gen(function* () {
           if (dispatchId === null) return;
+          const relMutationPath =
+            target.relativePath !== null ? target.relativePath.replace(/\\/gu, "/") : null;
           const reported = yield* coreBridge
             .reportEffect({
               projectId,
               dispatchId,
               outcome: "APPLIED",
               postconditionDigest: inputDigest,
+              contextId: principalId,
+              ...(relMutationPath === null
+                ? {}
+                : {
+                    treeMutations: [
+                      {
+                        relativePath: relMutationPath,
+                        kind: "write",
+                        mode: "100644",
+                        contentSha256: inputDigest,
+                      },
+                    ],
+                  }),
             })
             .pipe(
               Effect.mapError((err) => toInternalAcpError("Core report ACP write failed", err)),
@@ -558,7 +629,7 @@ export function makeAcpCorePepLayer(
             yield* maybeEventStore.value
               .appendRunReceiptLink({
                 projectId,
-                streamId: input.sessionId,
+                streamId: missionId,
                 dispatchId,
                 ...(grantId === undefined ? {} : { grantId }),
                 ...(logicalOperationId === undefined ? {} : { logicalOperationId }),
@@ -678,23 +749,24 @@ export function makeAcpCorePepLayer(
           );
         }
 
-        const permissionMode = permissionModeForPolicy(input.runtimePolicy);
+        const { missionId, principalId } = resolveAcpMissionAndPrincipal(input);
+        const permissionMode = yield* syncConfiguredPolicyForAcp(projectId, input.runtimePolicy);
         const exactTarget =
           targetCwd !== null && targetCwd.trim().length > 0
             ? `${NodePath.resolve(targetCwd)} :: ${commandLine}`
             : commandLine;
         const inputDigest = yield* sha256Hex(
-          `${input.sessionId}:${input.turnKey ?? ""}:${commandLine}:${targetCwd ?? ""}`,
+          `${missionId}:${input.turnKey ?? ""}:${commandLine}:${targetCwd ?? ""}`,
         );
         const proposed = yield* coreBridge
           .proposeEffect({
             projectId,
-            logicalOperationId: `acp-s3-term:${input.sessionId}:${nonce}`,
+            logicalOperationId: `acp-s3-term:${missionId}:${nonce}`,
             effectClass: "process.spawn",
             exactTarget,
             inputDigest,
-            principalId: "acp-s3-pep",
-            missionId: input.sessionId,
+            principalId,
+            missionId,
             mediation: "MEDIATED",
             permissionMode,
             ...(input.clientGrantsAllowExecute ? { explicitDecision: "ALLOW" as const } : {}),
@@ -711,11 +783,20 @@ export function makeAcpCorePepLayer(
           .dispatchEffect({
             projectId,
             grantId: proposed.grantId,
-            executionIdentity: `acp-s3-term:${input.sessionId}:${nonce}`,
+            executionIdentity: `acp-s3-term:${missionId}:${nonce}`,
           })
           .pipe(
             Effect.mapError((err) => toInternalAcpError("Core dispatch ACP terminal failed", err)),
           );
+        yield* coreBridge
+          .recordExecutionContext({
+            projectId,
+            missionId,
+            contextId: principalId,
+            contextKind: "shell_or_interpreter",
+            event: "terminal_exec",
+          })
+          .pipe(Effect.ignore);
         return { projectId, dispatchId: dispatched.dispatchId };
       });
 
@@ -897,6 +978,10 @@ export function makeAcpCorePepLayer(
                 ),
               );
         const nonce = yield* randomUuidV4;
+        const activeSettings = Option.orElse(
+          yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
+          () => layerServerSettings,
+        );
         const verdict = yield* mediateProviderToolProposal({
           coreBridge,
           projectId,
@@ -914,6 +999,7 @@ export function makeAcpCorePepLayer(
           platform,
           permissionMode: input.permissionMode ?? "manual",
           ...(existingGrantId !== undefined ? { authorizationGrantId: existingGrantId } : {}),
+          ...(Option.isSome(activeSettings) ? { serverSettings: activeSettings.value } : {}),
           bypass: callApprovalBypass,
         });
 

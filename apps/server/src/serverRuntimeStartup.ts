@@ -8,6 +8,7 @@ import {
   type Project,
   ProjectId,
   ProviderInstanceId,
+  type ServerSettings as ServerSettingsModel,
   ThreadId,
 } from "@thehalfmoon/contracts";
 import { resolveProjectSettings } from "@thehalfmoon/shared/projectSettings";
@@ -26,9 +27,11 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "./config.ts";
 import { CoreBridgeService } from "./coreBridge/CoreBridgeService.ts";
+import { syncProjectCorePolicyIfConfigured } from "./security/CorePolicyCompiler.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -551,6 +554,40 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       ),
       forkParked,
     );
+    if (Option.isSome(coreBridge)) {
+      const syncAllProjectCorePolicies = Effect.fn(
+        "serverRuntimeStartup.syncAllProjectCorePolicies",
+      )(function* (settings: ServerSettingsModel) {
+        const projects = yield* (yield* ProjectStore.ProjectStoreV2).listShells();
+        for (const project of projects) {
+          yield* syncProjectCorePolicyIfConfigured({
+            bridge: coreBridge.value,
+            settings,
+            projectId: project.id,
+          }).pipe(Effect.ignore);
+        }
+      });
+      yield* runStartupPhase(
+        "core-policy.initial-sync",
+        Effect.gen(function* () {
+          const settings = yield* serverSettings.getSettings;
+          yield* syncAllProjectCorePolicies(settings);
+        }),
+      ).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to sync initial Core project policies", { cause }),
+        ),
+        forkParked,
+      );
+      yield* forkParked(
+        serverSettings.streamChanges.pipe(
+          Stream.runForEach((nextSettings) => syncAllProjectCorePolicies(nextSettings)),
+          Effect.catch((cause) =>
+            Effect.logWarning("Core project policy sync stream stopped", { cause }),
+          ),
+        ),
+      );
+    }
 
     yield* forkParked(
       Effect.gen(function* () {

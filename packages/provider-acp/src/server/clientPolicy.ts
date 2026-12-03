@@ -47,6 +47,7 @@ export interface AcpPendingPermissionProposal {
 export interface AcpCorePepServiceShape {
   readonly mediateReadTextFile: (input: {
     readonly sessionId: string;
+    readonly threadId?: string | undefined;
     readonly runtimePolicy: AcpRuntimePolicy;
     readonly request: EffectAcpSchema.ReadTextFileRequest;
     readonly allowedExtraRoots?: ReadonlyArray<string> | undefined;
@@ -57,6 +58,7 @@ export interface AcpCorePepServiceShape {
   }) => Effect.Effect<EffectAcpSchema.ReadTextFileResponse, EffectAcpErrors.AcpError>;
   readonly mediateWriteTextFile: (input: {
     readonly sessionId: string;
+    readonly threadId?: string | undefined;
     readonly runtimePolicy: AcpRuntimePolicy;
     readonly request: EffectAcpSchema.WriteTextFileRequest;
     readonly fallbackWrite?:
@@ -65,6 +67,7 @@ export interface AcpCorePepServiceShape {
   }) => Effect.Effect<EffectAcpSchema.WriteTextFileResponse, EffectAcpErrors.AcpError>;
   readonly mediateTerminalCreate: (input: {
     readonly sessionId: string;
+    readonly threadId?: string | undefined;
     readonly runtimePolicy: AcpRuntimePolicy;
     readonly turnKey: string | null;
     readonly clientGrantsAllowExecute: boolean;

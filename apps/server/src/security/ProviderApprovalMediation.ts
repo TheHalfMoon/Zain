@@ -7,9 +7,12 @@ import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import type { CoreBridgeServiceShape } from "../coreBridge/CoreBridgeService.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { syncProjectCorePolicyIfConfigured } from "./CorePolicyCompiler.ts";
 import { sha256HexSync } from "./EffectMediationTagging.ts";
 import { canonicalizePathSync } from "./ProviderContainmentFloor.ts";
 
@@ -411,12 +414,21 @@ export function classifyProviderToolEffect(input: {
     effectClass = "fs.read";
   } else if (input.toolName.startsWith("mcp__") || input.toolName.startsWith("mcp:")) {
     effectClass = "mcp.tool.call";
+  } else if (
+    input.toolName === "WebFetch" ||
+    input.toolName === "WebSearch" ||
+    input.toolName === "web_fetch" ||
+    input.toolName === "web_search"
+  ) {
+    effectClass = "net.web_fetch";
   } else {
     effectClass = "process.spawn";
   }
 
+  const joinedCanonicalTargets =
+    canonicalTargets.length > 1 ? canonicalTargets.join(" | ") : canonicalTargets[0];
   const rawTarget =
-    canonicalTargets[0] ??
+    joinedCanonicalTargets ??
     (input.commandText && input.commandText.trim().length > 0
       ? `cmd:${input.commandText.trim()}`
       : `${input.workspaceRoot ?? "."}:${input.toolName}`);
@@ -452,6 +464,22 @@ export function mapPermissionModeToCore(
     case "auto":
       return "auto";
   }
+}
+
+export function resolveCorePermissionModeForRuntimePolicy(runtimePolicy: {
+  readonly runtimeMode: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+  readonly coreRuntimeGrant?: { readonly effectiveMode: "manual" | "auto" | "skip" } | undefined;
+}): "manual" | "auto" | "skip" {
+  if (
+    runtimePolicy.runtimeMode === "approval-required" ||
+    runtimePolicy.coreRuntimeGrant?.effectiveMode === "manual"
+  ) {
+    return "manual";
+  }
+  if (runtimePolicy.coreRuntimeGrant?.effectiveMode === "skip") {
+    return "skip";
+  }
+  return mapPermissionModeToCore(runtimePolicy.runtimeMode);
 }
 
 export type MediateProviderToolResult =
@@ -520,8 +548,23 @@ export const mediateProviderToolProposal = Effect.fn(
   readonly permissionMode?: "manual" | "auto" | "skip" | undefined;
   readonly scopes?: ReadonlyArray<string> | undefined;
   readonly authorizationGrantId?: string | undefined;
+  readonly serverSettings?: ServerSettings.ServerSettingsService["Service"] | undefined;
   readonly bypass?: ProviderApprovalMediationBypassFlags | undefined;
 }): Effect.fn.Return<MediateProviderToolResult> {
+  const maybeRuntimeSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const activeSettingsService =
+    input.serverSettings ??
+    (Option.isSome(maybeRuntimeSettings) ? maybeRuntimeSettings.value : undefined);
+  if (activeSettingsService !== undefined) {
+    const resolvedSettings = yield* Effect.option(activeSettingsService.getSettings);
+    if (Option.isSome(resolvedSettings)) {
+      yield* syncProjectCorePolicyIfConfigured({
+        bridge: input.coreBridge,
+        settings: resolvedSettings.value,
+        projectId: input.projectId,
+      }).pipe(Effect.ignore);
+    }
+  }
   const classified = classifyProviderToolEffect({
     provider: input.provider,
     toolKind: input.toolKind,

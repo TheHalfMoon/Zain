@@ -8,6 +8,10 @@ import * as Semaphore from "effect/Semaphore";
 import { CoreBridgeError } from "./CoreBridge.ts";
 import {
   CoreBridgeSession,
+  type CoreCoverageEvaluateInput,
+  type CoreCoverageEvaluateResult,
+  type CoreCoverageRecordContextInput,
+  type CoreCoverageRecordContextResult,
   type CoreEffectDispatchInput,
   type CoreEffectDispatchResult,
   type CoreEffectProposeInput,
@@ -74,6 +78,12 @@ export interface CoreBridgeServiceShape {
   readonly exportLedgerJsonl: (
     projectId?: string,
   ) => Effect.Effect<CoreLedgerExportResult, CoreBridgeError>;
+  readonly recordExecutionContext: (
+    input: CoreCoverageRecordContextInput,
+  ) => Effect.Effect<CoreCoverageRecordContextResult, CoreBridgeError>;
+  readonly evaluateExecutionCoverage: (
+    input: CoreCoverageEvaluateInput,
+  ) => Effect.Effect<CoreCoverageEvaluateResult, CoreBridgeError>;
   /** C-10 / W9 barrier: ensures Core `process_loss` reconciliation ran and returns unsettled open dispatches from crash recovery. */
   readonly reconcileProcessLossBarrier: Effect.Effect<
     ReadonlyArray<CoreOpenDispatchRecord>,
@@ -282,6 +292,12 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
         verifyLedger: runWithSession("verifyLedger", (live) => live.verifyLedger()),
         exportLedgerJsonl: (projectId) =>
           runWithSession("exportLedgerJsonl", (live) => live.exportLedgerJsonl(projectId)),
+        recordExecutionContext: (input) =>
+          runWithSession("recordExecutionContext", (live) => live.recordExecutionContext(input)),
+        evaluateExecutionCoverage: (input) =>
+          runWithSession("evaluateExecutionCoverage", (live) =>
+            live.evaluateExecutionCoverage(input),
+          ),
         reconcileProcessLossBarrier: semaphore.withPermits(1)(
           Effect.gen(function* () {
             if (!available || session.state !== "running") {
@@ -340,6 +356,8 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
       openDispatches: unavailableCall,
       verifyLedger: unavailable,
       exportLedgerJsonl: unavailableCall,
+      recordExecutionContext: unavailableCall,
+      evaluateExecutionCoverage: unavailableCall,
       reconcileProcessLossBarrier: unavailable,
       killChildForTesting: Effect.void,
     });

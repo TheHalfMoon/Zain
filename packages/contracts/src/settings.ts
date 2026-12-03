@@ -35,7 +35,10 @@ import { ModelSelection } from "./modelSelection.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import {
   clampSelectableRuntimeMode,
+  CorePermissionMode,
+  DEFAULT_CORE_PERMISSION_MODE,
   DEFAULT_RUNTIME_MODE,
+  PermissionToolRule,
   RuntimeMode,
   SelectableRuntimeMode,
 } from "./providerPolicy.ts";
@@ -1034,6 +1037,8 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "worktreeCleanup",
   "defaultModelSelection",
   "defaultRuntimeMode",
+  "corePermissionMode",
+  "permissionToolRules",
   "defaultThreadEnvMode",
   "newWorktreesStartFromOrigin",
   "worktreeSubmodules",
@@ -1081,6 +1086,8 @@ export const ProjectSettingsOverrides = Schema.Struct({
   worktreeCleanup: Schema.optionalKey(WorktreeCleanup),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(PersistedDefaultRuntimeMode),
+  corePermissionMode: Schema.optionalKey(CorePermissionMode),
+  permissionToolRules: Schema.optionalKey(Schema.Array(PermissionToolRule)),
   defaultThreadEnvMode: Schema.optionalKey(ThreadEnvMode),
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
   worktreeSubmodules: ForwardCompatibleOptional(WorktreeSubmodules),
@@ -1246,6 +1253,12 @@ export const ServerSettings = Schema.Struct({
   ),
   defaultRuntimeMode: PersistedDefaultRuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
+  ),
+  corePermissionMode: CorePermissionMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CORE_PERMISSION_MODE)),
+  ),
+  permissionToolRules: Schema.Array(PermissionToolRule).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
   ),
 
   projectSettingsOverrides: Schema.Record(
@@ -1642,6 +1655,8 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(SelectableRuntimeMode),
+  corePermissionMode: Schema.optionalKey(CorePermissionMode),
+  permissionToolRules: Schema.optionalKey(Schema.Array(PermissionToolRule)),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(

@@ -301,6 +301,7 @@ fn c26_reconcile_contracts_end_to_end_across_effect_classes() {
             project_id: "proj-c26".to_string(),
             content_observation: None,
             postcondition_digest: None,
+            ..Default::default()
         },
         "desktop_host",
     )

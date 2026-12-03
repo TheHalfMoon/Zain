@@ -449,6 +449,8 @@ pub enum Capability {
     PolicyManage,
     LedgerVerify,
     LedgerExport,
+    CoverageRecordContext,
+    CoverageEvaluate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1082,6 +1084,25 @@ pub struct EffectDispatchResponsePayload {
     pub ledger_hash: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TreeEntryWire {
+    pub relative_path: String,
+    pub mode: String,
+    pub content_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MediatedTreeMutationWire {
+    pub relative_path: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_sha256: Option<String>,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectReportRequestPayload {
@@ -1092,6 +1113,10 @@ pub struct EffectReportRequestPayload {
     pub postcondition_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_observation: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tree_mutations: Vec<MediatedTreeMutationWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1302,6 +1327,70 @@ pub struct LedgerExportResponsePayload {
     pub head_hash: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionContextCoverageWire {
+    pub context_id: String,
+    pub mission_id: String,
+    pub context_kind: String,
+    pub fs: String,
+    pub net: String,
+    pub proc: String,
+    pub terminated: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageRecordContextRequestPayload {
+    pub project_id: String,
+    pub mission_id: String,
+    pub context_id: String,
+    pub context_kind: String,
+    #[serde(default)]
+    pub declares_no_network: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageRecordContextResponsePayload {
+    pub context: ExecutionContextCoverageWire,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageEvaluateRequestPayload {
+    pub project_id: String,
+    pub mission_id: String,
+    #[serde(default)]
+    pub declared_scopes: Vec<String>,
+    #[serde(default)]
+    pub base_tree: Vec<TreeEntryWire>,
+    #[serde(default)]
+    pub candidate_tree: Vec<TreeEntryWire>,
+    #[serde(default)]
+    pub evaluator_passed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageEvaluateResponsePayload {
+    pub project_id: String,
+    pub mission_id: String,
+    pub ace_equivalent: bool,
+    pub divergent_paths: Vec<String>,
+    pub causal_provenance_verified: bool,
+    pub effective_critical_scopes: Vec<String>,
+    pub required_dimensions: Vec<String>,
+    pub unknown_contexts: Vec<String>,
+    pub contexts: Vec<ExecutionContextCoverageWire>,
+    pub completion_ceiling: String,
+    pub r1_completion_claim_active: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HealthResponsePayload {
@@ -1364,6 +1453,10 @@ pub enum RequestEnvelope {
     LedgerVerify(RequestFields<LedgerVerifyRequestPayload>),
     #[serde(rename = "ledger.export")]
     LedgerExport(RequestFields<LedgerExportRequestPayload>),
+    #[serde(rename = "coverage.record_context")]
+    CoverageRecordContext(RequestFields<CoverageRecordContextRequestPayload>),
+    #[serde(rename = "coverage.evaluate")]
+    CoverageEvaluate(RequestFields<CoverageEvaluateRequestPayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1390,6 +1483,10 @@ pub enum ResponseEnvelope {
     LedgerVerify(ResponseFields<LedgerVerifyResponsePayload>),
     #[serde(rename = "ledger.export")]
     LedgerExport(ResponseFields<LedgerExportResponsePayload>),
+    #[serde(rename = "coverage.record_context")]
+    CoverageRecordContext(ResponseFields<CoverageRecordContextResponsePayload>),
+    #[serde(rename = "coverage.evaluate")]
+    CoverageEvaluate(ResponseFields<CoverageEvaluateResponsePayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

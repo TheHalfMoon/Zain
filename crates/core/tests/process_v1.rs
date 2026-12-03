@@ -353,6 +353,7 @@ fn effect_propose_dispatch_report_chain_under_data_root() {
                 project_id: "proj".to_string(),
                 postcondition_digest: Some("b".repeat(64)),
                 content_observation: None,
+                ..Default::default()
             },
         ))),
     );

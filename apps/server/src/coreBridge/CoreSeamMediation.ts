@@ -9,6 +9,8 @@ import * as Option from "effect/Option";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
+import { syncProjectCorePolicyIfConfigured } from "../security/CorePolicyCompiler.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   CoreBridgeService,
   type CoreBridgeServiceShape,
@@ -41,6 +43,7 @@ export type CoreCallerAuthorityShape =
       readonly threadId: string;
       readonly providerInstanceId: string;
       readonly runtimeMode: RuntimeMode;
+      readonly effectiveCoreMode?: "manual" | "auto" | "skip" | undefined;
       readonly projectId?: string | undefined;
       readonly coreGrantId?: string | undefined;
     }
@@ -117,6 +120,7 @@ function resolveAuthorityProposalParams(
   options?: {
     readonly authorizationGrantId?: string | undefined;
     readonly requireExplicitGrant?: boolean | undefined;
+    readonly syncedMode?: "manual" | "auto" | "skip" | undefined;
   },
 ): {
   readonly principalId: string;
@@ -168,9 +172,11 @@ function resolveAuthorityProposalParams(
         principalId: `agent:${auth.providerInstanceId}`,
         missionId: auth.threadId,
         permissionMode:
-          auth.runtimeMode === "approval-required"
+          auth.runtimeMode === "approval-required" || auth.effectiveCoreMode === "manual"
             ? "manual"
-            : auth.runtimeMode === "full-access"
+            : auth.runtimeMode === "full-access" ||
+                auth.effectiveCoreMode === "skip" ||
+                options?.syncedMode === "skip"
               ? "skip"
               : "auto",
         scopes,
@@ -310,9 +316,27 @@ export const mediateServerEffect: <A, ERun, R, EMediation = ERun>(
       maybeProjectStore,
       maybeProjectionStore,
     );
+    let syncedMode: "manual" | "auto" | "skip" | undefined;
+    const maybeRuntimeSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    if (Option.isSome(maybeRuntimeSettings)) {
+      const resolvedSettings = yield* Effect.option(maybeRuntimeSettings.value.getSettings);
+      if (Option.isSome(resolvedSettings)) {
+        const synced = yield* Effect.option(
+          syncProjectCorePolicyIfConfigured({
+            bridge: coreBridge,
+            settings: resolvedSettings.value,
+            projectId: effectiveProjectId,
+          }),
+        );
+        if (Option.isSome(synced) && synced.value.isConfigured) {
+          syncedMode = synced.value.mode;
+        }
+      }
+    }
     const policyParams = resolveAuthorityProposalParams(authority, input.scopes, {
       authorizationGrantId: input.authorizationGrantId,
       requireExplicitGrant: input.requireExplicitGrant,
+      syncedMode,
     });
     const nonce = yield* randomUuidV4;
     const inputDigest = yield* sha256Hex(input.inputPayload);

@@ -1,6 +1,7 @@
 #![deny(unsafe_code)]
 
 pub mod cli;
+pub mod coverage;
 pub mod data_root_lock;
 pub mod doctor;
 pub mod effect_engine;
@@ -60,8 +61,13 @@ pub use identity::{
 pub use ledger::{
     HashHex, LEDGER_DB_FILE_NAME, LEDGER_ENVELOPE_VERSION, LEDGER_SCHEMA_VERSION,
     LedgerChainSummary, LedgerEnvelope, LedgerExportBundle, LedgerHashError, LedgerStore,
-    LedgerStoreError, StoredDispatch, StoredGrant, StoredPolicy, envelope_hash, genesis_prev_hash,
-    payload_digest, verify_envelope_hash,
+    LedgerStoreError, StoredDispatch, StoredExecutionContext, StoredGrant, StoredMediatedWrite,
+    StoredPolicy, envelope_hash, genesis_prev_hash, payload_digest, verify_envelope_hash,
+};
+pub use coverage::{
+    CoverageLevel, CoverageMutationControls, CoverageTuple, evaluate_coverage_and_ace,
+    evaluate_coverage_and_ace_with_controls, initial_coverage_for_context_kind,
+    normalize_tree_relative_path, record_execution_context, required_dimensions_for_scopes,
 };
 pub use policy::{
     ExplicitDecision, MANDATORY_CRITICAL_SCOPES, PermissionMode, PolicyDecision, PolicyEvalInput,

@@ -118,6 +118,31 @@ pub struct StoredPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredExecutionContext {
+    pub project_id: String,
+    pub mission_id: String,
+    pub context_id: String,
+    pub context_kind: String,
+    pub fs: String,
+    pub net: String,
+    pub proc_cov: String,
+    pub terminated: bool,
+    pub updated_seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredMediatedWrite {
+    pub seq: u64,
+    pub dispatch_id: String,
+    pub project_id: String,
+    pub mission_id: String,
+    pub principal_id: String,
+    pub effect_class: String,
+    pub exact_target: String,
+    pub tree_mutations_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerChainSummary {
     pub valid: bool,
     pub event_count: u64,
@@ -223,6 +248,60 @@ CREATE TABLE IF NOT EXISTS ledger_policies (
   critical_scopes_json TEXT NOT NULL,
   updated_seq INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS ledger_execution_contexts (
+  project_id TEXT NOT NULL,
+  mission_id TEXT NOT NULL,
+  context_id TEXT NOT NULL,
+  context_kind TEXT NOT NULL,
+  fs_cov TEXT NOT NULL,
+  net_cov TEXT NOT NULL,
+  proc_cov TEXT NOT NULL,
+  terminated INTEGER NOT NULL DEFAULT 0,
+  updated_seq INTEGER NOT NULL,
+  PRIMARY KEY (project_id, mission_id, context_id)
+);
+
+CREATE TABLE IF NOT EXISTS ledger_mediated_writes (
+  seq INTEGER PRIMARY KEY NOT NULL,
+  dispatch_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  mission_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  effect_class TEXT NOT NULL,
+  exact_target TEXT NOT NULL,
+  tree_mutations_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_mediated_writes_mission
+  ON ledger_mediated_writes(project_id, mission_id, seq);
+";
+
+const V2_AUX_PROJECTION_TABLES_SQL: &str = "
+CREATE TABLE IF NOT EXISTS ledger_execution_contexts (
+  project_id TEXT NOT NULL,
+  mission_id TEXT NOT NULL,
+  context_id TEXT NOT NULL,
+  context_kind TEXT NOT NULL,
+  fs_cov TEXT NOT NULL,
+  net_cov TEXT NOT NULL,
+  proc_cov TEXT NOT NULL,
+  terminated INTEGER NOT NULL DEFAULT 0,
+  updated_seq INTEGER NOT NULL,
+  PRIMARY KEY (project_id, mission_id, context_id)
+);
+
+CREATE TABLE IF NOT EXISTS ledger_mediated_writes (
+  seq INTEGER PRIMARY KEY NOT NULL,
+  dispatch_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  mission_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  effect_class TEXT NOT NULL,
+  exact_target TEXT NOT NULL,
+  tree_mutations_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_mediated_writes_mission
+  ON ledger_mediated_writes(project_id, mission_id, seq);
 ";
 
 impl LedgerStore {
@@ -320,6 +399,8 @@ impl LedgerStore {
                         [LEDGER_SCHEMA_VERSION.to_string()],
                     )?;
                     tx.commit()?;
+                } else {
+                    self.conn.execute_batch(V2_AUX_PROJECTION_TABLES_SQL)?;
                 }
                 Ok(())
             }
@@ -785,6 +866,103 @@ impl LedgerStore {
             .optional()
             .map_err(LedgerStoreError::from)
     }
+
+    pub fn get_execution_context(
+        &self,
+        project_id: &str,
+        mission_id: &str,
+        context_id: &str,
+    ) -> Result<Option<StoredExecutionContext>, LedgerStoreError> {
+        self.conn
+            .query_row(
+                "
+                SELECT project_id, mission_id, context_id, context_kind, fs_cov, net_cov, proc_cov, terminated, updated_seq
+                FROM ledger_execution_contexts
+                WHERE project_id = ?1 AND mission_id = ?2 AND context_id = ?3
+                ",
+                [project_id, mission_id, context_id],
+                |row| {
+                    Ok(StoredExecutionContext {
+                        project_id: row.get(0)?,
+                        mission_id: row.get(1)?,
+                        context_id: row.get(2)?,
+                        context_kind: row.get(3)?,
+                        fs: row.get(4)?,
+                        net: row.get(5)?,
+                        proc_cov: row.get(6)?,
+                        terminated: row.get::<_, i64>(7)? != 0,
+                        updated_seq: row.get::<_, i64>(8)? as u64,
+                    })
+                },
+            )
+            .optional()
+            .map_err(LedgerStoreError::from)
+    }
+
+    pub fn list_mission_execution_contexts(
+        &self,
+        project_id: &str,
+        mission_id: &str,
+    ) -> Result<Vec<StoredExecutionContext>, LedgerStoreError> {
+        let mut stmt = self.conn.prepare(
+            "
+            SELECT project_id, mission_id, context_id, context_kind, fs_cov, net_cov, proc_cov, terminated, updated_seq
+            FROM ledger_execution_contexts
+            WHERE project_id = ?1 AND mission_id = ?2
+            ORDER BY updated_seq ASC, context_id ASC
+            ",
+        )?;
+        let rows = stmt.query_map([project_id, mission_id], |row| {
+            Ok(StoredExecutionContext {
+                project_id: row.get(0)?,
+                mission_id: row.get(1)?,
+                context_id: row.get(2)?,
+                context_kind: row.get(3)?,
+                fs: row.get(4)?,
+                net: row.get(5)?,
+                proc_cov: row.get(6)?,
+                terminated: row.get::<_, i64>(7)? != 0,
+                updated_seq: row.get::<_, i64>(8)? as u64,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_mission_mediated_writes(
+        &self,
+        project_id: &str,
+        mission_id: &str,
+    ) -> Result<Vec<StoredMediatedWrite>, LedgerStoreError> {
+        let mut stmt = self.conn.prepare(
+            "
+            SELECT seq, dispatch_id, project_id, mission_id, principal_id, effect_class, exact_target, tree_mutations_json
+            FROM ledger_mediated_writes
+            WHERE project_id = ?1 AND mission_id = ?2
+            ORDER BY seq ASC
+            ",
+        )?;
+        let rows = stmt.query_map([project_id, mission_id], |row| {
+            Ok(StoredMediatedWrite {
+                seq: row.get::<_, i64>(0)? as u64,
+                dispatch_id: row.get(1)?,
+                project_id: row.get(2)?,
+                mission_id: row.get(3)?,
+                principal_id: row.get(4)?,
+                effect_class: row.get(5)?,
+                exact_target: row.get(6)?,
+                tree_mutations_json: row.get(7)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
 }
 
 fn query_grant(
@@ -919,6 +1097,8 @@ fn rebuild_projections_tx(tx: &Transaction<'_>) -> Result<(), LedgerStoreError> 
         DELETE FROM ledger_grants;
         DELETE FROM ledger_dispatches;
         DELETE FROM ledger_policies;
+        DELETE FROM ledger_execution_contexts;
+        DELETE FROM ledger_mediated_writes;
         ",
     )?;
     let mut rows_to_apply = Vec::new();
@@ -960,6 +1140,138 @@ fn rebuild_projections_tx(tx: &Transaction<'_>) -> Result<(), LedgerStoreError> 
         )?;
     }
     Ok(())
+}
+
+fn coverage_rank_str(level: &str) -> u8 {
+    match level {
+        "COVERED" => 2,
+        "CONTAINED" => 1,
+        _ => 0,
+    }
+}
+
+fn min_coverage_str(a: &str, b: &str) -> &'static str {
+    let min_rank = coverage_rank_str(a).min(coverage_rank_str(b));
+    match min_rank {
+        2 => "COVERED",
+        1 => "CONTAINED",
+        _ => "UNKNOWN",
+    }
+}
+
+fn upsert_execution_context_tx(
+    tx: &Transaction<'_>,
+    project_id: &str,
+    mission_id: &str,
+    context_id: &str,
+    context_kind: &str,
+    fs: &str,
+    net: &str,
+    proc_cov: &str,
+    terminated: bool,
+    seq: u64,
+    allow_preserve_existing_on_init: bool,
+) -> Result<(), LedgerStoreError> {
+    if project_id.is_empty() || mission_id.is_empty() || context_id.is_empty() {
+        return Ok(());
+    }
+    let existing: Option<(String, String, String, i64)> = tx
+        .query_row(
+            "
+            SELECT fs_cov, net_cov, proc_cov, terminated
+            FROM ledger_execution_contexts
+            WHERE project_id = ?1 AND mission_id = ?2 AND context_id = ?3
+            ",
+            [project_id, mission_id, context_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+
+    let (eff_fs, eff_net, eff_proc, eff_term) = match existing {
+        Some((cur_fs, cur_net, cur_proc, cur_term)) => {
+            if allow_preserve_existing_on_init {
+                (cur_fs, cur_net, cur_proc, (cur_term != 0 || terminated) as i64)
+            } else {
+                (
+                    min_coverage_str(&cur_fs, fs).to_string(),
+                    min_coverage_str(&cur_net, net).to_string(),
+                    min_coverage_str(&cur_proc, proc_cov).to_string(),
+                    (cur_term != 0 || terminated) as i64,
+                )
+            }
+        }
+        None => (
+            min_coverage_str(fs, fs).to_string(),
+            min_coverage_str(net, net).to_string(),
+            min_coverage_str(proc_cov, proc_cov).to_string(),
+            i64::from(terminated),
+        ),
+    };
+
+    tx.execute(
+        "
+        INSERT INTO ledger_execution_contexts(
+          project_id, mission_id, context_id, context_kind, fs_cov, net_cov, proc_cov, terminated, updated_seq
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        ON CONFLICT(project_id, mission_id, context_id) DO UPDATE SET
+          context_kind = CASE WHEN excluded.fs_cov = 'UNKNOWN' THEN excluded.context_kind ELSE ledger_execution_contexts.context_kind END,
+          fs_cov = excluded.fs_cov,
+          net_cov = excluded.net_cov,
+          proc_cov = excluded.proc_cov,
+          terminated = excluded.terminated,
+          updated_seq = excluded.updated_seq
+        ",
+        rusqlite::params![
+            project_id,
+            mission_id,
+            context_id,
+            context_kind,
+            eff_fs,
+            eff_net,
+            eff_proc,
+            eff_term,
+            seq as i64,
+        ],
+    )?;
+    Ok(())
+}
+
+fn is_unsandboxed_or_internal_effect(effect_class: &str, principal_id: &str) -> bool {
+    matches!(
+        effect_class,
+        "process.spawn"
+            | "acp.terminal.create"
+            | "terminal.exec"
+            | "terminal.spawn"
+            | "shell.exec"
+            | "codex.internal.auto_run"
+            | "codex.auto_run"
+    ) || effect_class.starts_with("browser.")
+        || principal_id.starts_with("opencode:")
+        || principal_id.starts_with("pi:")
+        || principal_id.starts_with("pty:")
+        || principal_id.starts_with("terminal:")
+        || principal_id.starts_with("cli_agent:")
+        || principal_id.starts_with("claude:subagent:")
+        || principal_id.starts_with("subagent:")
+}
+
+fn infer_context_kind(principal_id: &str, effect_class: &str) -> &'static str {
+    if is_unsandboxed_or_internal_effect(effect_class, principal_id) {
+        if effect_class.starts_with("codex.internal") {
+            "provider_internal"
+        } else if principal_id.starts_with("opencode:") || principal_id.starts_with("pi:") {
+            "unqualified_provider"
+        } else {
+            "shell_or_interpreter"
+        }
+    } else if effect_class.starts_with("acp.") || principal_id.starts_with("acp:") {
+        "acp_standard"
+    } else if principal_id.starts_with("codex:") {
+        "codex_app_server"
+    } else {
+        "claude_sdk"
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1115,6 +1427,24 @@ fn apply_projection_event_tx(
                     expires_at_ms,
                 ],
             )?;
+            if !mission_id.is_empty()
+                && mediation == "UNMEDIATED"
+                && principal_id != "server-s1"
+            {
+                upsert_execution_context_tx(
+                    tx,
+                    project_id,
+                    mission_id,
+                    principal_id,
+                    infer_context_kind(principal_id, effect_class),
+                    "UNKNOWN",
+                    "UNKNOWN",
+                    "UNKNOWN",
+                    false,
+                    seq,
+                    false,
+                )?;
+            }
         }
         "effect.dispatch" => {
             let (Some(dispatch_id), Some(grant_id), Some(execution_identity)) = (
@@ -1176,6 +1506,111 @@ fn apply_projection_event_tx(
                     hash,
                 ],
             )?;
+            if let Some((grant_principal_id, grant_mission_id, grant_mediation)) = tx
+                .query_row(
+                    "SELECT principal_id, mission_id, mediation FROM ledger_grants WHERE grant_id = ?1",
+                    [grant_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+                )
+                .optional()?
+                && !grant_mission_id.is_empty()
+                && grant_principal_id != "server-s1"
+                && !logical_operation_id.starts_with("s1-policy")
+                && !effect_class.starts_with("runtime.")
+                && !effect_class.starts_with("provider.grant.")
+                && effect_class != "session.fork_lineage"
+            {
+                if grant_mediation == "UNMEDIATED"
+                    || is_unsandboxed_or_internal_effect(effect_class, &grant_principal_id)
+                {
+                    upsert_execution_context_tx(
+                        tx,
+                        project_id,
+                        &grant_mission_id,
+                        &grant_principal_id,
+                        infer_context_kind(&grant_principal_id, effect_class),
+                        "UNKNOWN",
+                        "UNKNOWN",
+                        "UNKNOWN",
+                        false,
+                        seq,
+                        false,
+                    )?;
+                } else if matches!(
+                    effect_class,
+                    "acp.fs.write"
+                        | "acp.fs.read_text_file"
+                        | "fs.write"
+                        | "fs.edit"
+                        | "fs.read"
+                        | "fs.delete"
+                        | "fs.delete.bulk"
+                ) || effect_class.starts_with("read.")
+                {
+                    upsert_execution_context_tx(
+                        tx,
+                        project_id,
+                        &grant_mission_id,
+                        &grant_principal_id,
+                        infer_context_kind(&grant_principal_id, effect_class),
+                        "COVERED",
+                        "UNKNOWN",
+                        "COVERED",
+                        false,
+                        seq,
+                        true,
+                    )?;
+                } else if effect_class.starts_with("net.")
+                    || effect_class.starts_with("web.")
+                    || effect_class == "git.push"
+                    || effect_class.starts_with("git.pr.")
+                    || effect_class.starts_with("github.")
+                    || effect_class.starts_with("vcs.pr.")
+                {
+                    // External network / VCS publish effects degrade any `declares_no_network` assumption.
+                    upsert_execution_context_tx(
+                        tx,
+                        project_id,
+                        &grant_mission_id,
+                        &grant_principal_id,
+                        infer_context_kind(&grant_principal_id, effect_class),
+                        "COVERED",
+                        "UNKNOWN",
+                        "COVERED",
+                        false,
+                        seq,
+                        false,
+                    )?;
+                } else if effect_class.starts_with("git.") {
+                    upsert_execution_context_tx(
+                        tx,
+                        project_id,
+                        &grant_mission_id,
+                        &grant_principal_id,
+                        infer_context_kind(&grant_principal_id, effect_class),
+                        "COVERED",
+                        "UNKNOWN",
+                        "COVERED",
+                        false,
+                        seq,
+                        true,
+                    )?;
+                } else {
+                    upsert_execution_context_tx(
+                        tx,
+                        project_id,
+                        &grant_mission_id,
+                        &grant_principal_id,
+                        infer_context_kind(&grant_principal_id, effect_class),
+                        "UNKNOWN",
+                        "UNKNOWN",
+                        "UNKNOWN",
+                        false,
+                        seq,
+                        false,
+                    )?;
+                }
+            }
         }
         "effect.report" | "effect.reconcile" => {
             let (Some(dispatch_id), Some(outcome)) = (
@@ -1215,6 +1650,84 @@ fn apply_projection_event_tx(
                     postcondition_digest,
                     dispatch_id,
                 ],
+            )?;
+            if kind == "effect.report"
+                && outcome == "APPLIED"
+                && let Some(mutations_val) = value.get("tree_mutations").filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+                && let Some((grant_id, effect_class, exact_target)) = tx
+                    .query_row(
+                        "SELECT grant_id, effect_class, exact_target FROM ledger_dispatches WHERE dispatch_id = ?1",
+                        [dispatch_id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+                    )
+                    .optional()?
+                && let Some((principal_id, mission_id, mediation)) = tx
+                    .query_row(
+                        "SELECT principal_id, mission_id, mediation FROM ledger_grants WHERE grant_id = ?1",
+                        [grant_id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+                    )
+                    .optional()?
+                && mediation == "MEDIATED"
+                && !mission_id.is_empty()
+                && matches!(
+                    effect_class.as_str(),
+                    "fs.write" | "fs.edit" | "fs.delete" | "fs.delete.bulk" | "acp.fs.write"
+                )
+            {
+                let eff_principal = value
+                    .get("context_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&principal_id);
+                tx.execute(
+                    "
+                    INSERT INTO ledger_mediated_writes(
+                      seq, dispatch_id, project_id, mission_id, principal_id, effect_class, exact_target, tree_mutations_json
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    ON CONFLICT(seq) DO NOTHING
+                    ",
+                    rusqlite::params![
+                        seq as i64,
+                        dispatch_id,
+                        project_id,
+                        mission_id,
+                        eff_principal,
+                        effect_class,
+                        exact_target,
+                        mutations_val.to_string(),
+                    ],
+                )?;
+            }
+        }
+        "coverage.context_updated" => {
+            let (Some(mission_id), Some(context_id), Some(context_kind), Some(fs), Some(net), Some(proc_cov)) = (
+                value.get("mission_id").and_then(|v| v.as_str()),
+                value.get("context_id").and_then(|v| v.as_str()),
+                value.get("context_kind").and_then(|v| v.as_str()),
+                value.get("fs").and_then(|v| v.as_str()),
+                value.get("net").and_then(|v| v.as_str()),
+                value.get("proc").and_then(|v| v.as_str()),
+            ) else {
+                return Ok(());
+            };
+            let terminated = value
+                .get("terminated")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            upsert_execution_context_tx(
+                tx,
+                project_id,
+                mission_id,
+                context_id,
+                context_kind,
+                fs,
+                net,
+                proc_cov,
+                terminated,
+                seq,
+                false,
             )?;
         }
         "ledger.tombstone" => {

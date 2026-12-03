@@ -356,6 +356,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
                   onClick={() =>
                     updateSettings({
                       defaultRuntimeMode: DEFAULT_SERVER_SETTINGS.defaultRuntimeMode,
+                      corePermissionMode: DEFAULT_SERVER_SETTINGS.corePermissionMode,
                     })
                   }
                 />
@@ -365,7 +366,19 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
               <Select
                 value={mixedPermissions ? null : settings.defaultRuntimeMode}
                 onValueChange={(value) => {
-                  if (value) updateSettings({ defaultRuntimeMode: value });
+                  if (value) {
+                    updateSettings({
+                      defaultRuntimeMode: value,
+                      corePermissionMode:
+                        value === "approval-required"
+                          ? "manual"
+                          : value === "auto-accept-edits"
+                            ? "auto"
+                            : settings.corePermissionMode === "skip"
+                              ? "skip"
+                              : "auto",
+                    });
+                  }
                 }}
               >
                 <SelectTrigger size="sm" aria-label="Default permissions">

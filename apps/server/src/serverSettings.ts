@@ -290,11 +290,25 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   overrides: DeepPartial<ServerSettings> = {},
   managedPolicy?: ManagedPolicySummary,
 ) {
-  const { automaticGitFetchInterval, providerHealthRefreshInterval, ...overridesForMerge } =
-    overrides;
+  const {
+    automaticGitFetchInterval,
+    providerHealthRefreshInterval,
+    permissionToolRules,
+    projectSettingsOverrides,
+    ...overridesForMerge
+  } = overrides;
   const merged = deepMerge(DEFAULT_SERVER_SETTINGS, overridesForMerge);
   const initialSettings = yield* normalizeServerSettings({
     ...merged,
+    ...(permissionToolRules !== undefined
+      ? { permissionToolRules: [...(permissionToolRules as ServerSettings["permissionToolRules"])] }
+      : {}),
+    ...(projectSettingsOverrides !== undefined
+      ? {
+          projectSettingsOverrides:
+            projectSettingsOverrides as ServerSettings["projectSettingsOverrides"],
+        }
+      : {}),
     ...(automaticGitFetchInterval !== undefined
       ? { automaticGitFetchInterval: automaticGitFetchInterval as Duration.Duration }
       : {}),

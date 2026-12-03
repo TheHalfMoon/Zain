@@ -289,12 +289,15 @@ it.live(
           expect(readBack.content).toBe("line2");
 
           const receiptLinks = yield* rawEvents.listRunReceiptLinks({
-            streamId: "acp-s3-session",
+            streamId: String(threadId),
           });
           expect(receiptLinks.length).toBe(1);
           expect(receiptLinks[0]?.effectClass).toBe("acp.fs.write");
           expect(receiptLinks[0]?.outcome).toBe("APPLIED");
           expect(receiptLinks[0]?.status).toBe("LINKED");
+          expect(
+            (yield* rawEvents.listRunReceiptLinks({ streamId: "acp-s3-session" })).length,
+          ).toBe(0);
 
           // 2. T1: Out-of-worktree write MUST be refused by Core critical scope out_of_worktree_write.
           const escapeExit = yield* Effect.exit(

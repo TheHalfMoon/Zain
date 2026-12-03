@@ -50,6 +50,7 @@ import {
 } from "./ProjectFaviconPickerDialog";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
+import { PermissionSettingsSection } from "./PermissionSettingsSection";
 import {
   defaultProjectIcon,
   hasDefaultProjectIcon,
@@ -654,6 +655,7 @@ function ProjectDetail({
           ) : null}
         </SettingsSection>
         <ProjectDefaultsSettings category="project" />
+        <PermissionSettingsSection />
         <ProjectActionsSettings />
         {checkoutChoices}
         <SettingsSection title="Danger">

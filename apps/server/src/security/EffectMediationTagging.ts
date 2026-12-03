@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import type { CoreBridgeServiceShape } from "../coreBridge/CoreBridgeService.ts";
+import type { CoreMediatedTreeMutation, CoreTreeEntry } from "../coreBridge/CoreBridgeSession.ts";
 import { comparablePathVariants, normalizePathForCompare } from "./ProviderContainmentFloor.ts";
 
 export const UNMEDIATED_DELETE_DIGEST =
@@ -306,6 +307,73 @@ export function isOpaqueNeverEffectClass(effectClass: string | undefined): boole
 }
 
 /**
+ * Converts a current workspace hash snapshot (`captureWorkspaceFileHashSnapshot`) into Core `ACE` tree entries (`C-23`).
+ */
+export function snapshotToCoreTreeEntries(
+  snapshot: ReadonlyMap<string, WorkspaceFileHashEntry>,
+): ReadonlyArray<CoreTreeEntry> {
+  return [...snapshot.values()]
+    .map((entry) => ({
+      relativePath: entry.relPath.replace(/\\/gu, "/"),
+      mode: "100644",
+      contentSha256: entry.sha256,
+    }))
+    .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+}
+
+export function buildWorkspaceTreeMutations(input: {
+  readonly workspaceRoot?: string | null | undefined;
+  readonly targetPaths: ReadonlyArray<string>;
+}): ReadonlyArray<CoreMediatedTreeMutation> {
+  if (
+    !input.workspaceRoot ||
+    input.workspaceRoot.trim().length === 0 ||
+    input.targetPaths.length === 0
+  ) {
+    return [];
+  }
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = NodeFS.realpathSync.native(NodePath.resolve(input.workspaceRoot));
+  } catch {
+    canonicalRoot = NodePath.resolve(input.workspaceRoot);
+  }
+  const seen = new Set<string>();
+  const mutations: Array<CoreMediatedTreeMutation> = [];
+  for (const rawTarget of input.targetPaths) {
+    let resolvedTarget: string;
+    try {
+      resolvedTarget = NodeFS.realpathSync.native(NodePath.resolve(canonicalRoot, rawTarget));
+    } catch {
+      resolvedTarget = NodePath.resolve(canonicalRoot, rawTarget);
+    }
+    const rel = NodePath.relative(canonicalRoot, resolvedTarget).replace(/\\/gu, "/");
+    if (rel.length === 0 || rel === "." || rel.startsWith("../") || NodePath.isAbsolute(rel)) {
+      continue;
+    }
+    if (seen.has(rel)) {
+      continue;
+    }
+    seen.add(rel);
+    const sha = computeFileSha256HexSync(resolvedTarget);
+    if (sha !== null) {
+      mutations.push({
+        relativePath: rel,
+        kind: "write",
+        mode: "100644",
+        contentSha256: sha,
+      });
+    } else if (!NodeFS.existsSync(resolvedTarget)) {
+      mutations.push({
+        relativePath: rel,
+        kind: "delete",
+      });
+    }
+  }
+  return mutations;
+}
+
+/**
  * Settles a mediated dispatch via `reportEffect` or reconciles it via `C-26`
  * observation contracts on failure/interruption/cancellation (`CC-T02`, `C-17`).
  */
@@ -319,9 +387,13 @@ export const settleOrReconcileMediatedDispatch = Effect.fn(
   readonly outcome: "completed" | "failed" | "interrupted" | "cancelled";
   readonly preImageSha256?: string | null | undefined;
   readonly writeTargetPath?: string | undefined;
+  readonly writeTargetPaths?: ReadonlyArray<string> | undefined;
+  readonly workspaceRoot?: string | null | undefined;
+  readonly contextId?: string | undefined;
 }) {
+  const effectiveTargetPath = input.writeTargetPath ?? input.writeTargetPaths?.[0];
   const postImageSha256 =
-    input.writeTargetPath !== undefined ? computeFileSha256HexSync(input.writeTargetPath) : null;
+    effectiveTargetPath !== undefined ? computeFileSha256HexSync(effectiveTargetPath) : null;
   const contentObservation: "CONTENT_EQUIVALENT" | "CONTENT_DIFFERENT" | "NOT_OBSERVED" =
     input.preImageSha256 != null && postImageSha256 !== null
       ? postImageSha256 === input.preImageSha256
@@ -359,13 +431,34 @@ export const settleOrReconcileMediatedDispatch = Effect.fn(
     return;
   }
 
+  const opaqueNever = isOpaqueNeverEffectClass(input.effectClass);
+  const treeMutations =
+    !opaqueNever &&
+    (input.effectClass === undefined ||
+      input.effectClass === "fs.write" ||
+      input.effectClass === "fs.edit" ||
+      input.effectClass === "acp.fs.write" ||
+      input.effectClass === "fs.delete")
+      ? buildWorkspaceTreeMutations({
+          workspaceRoot: input.workspaceRoot,
+          targetPaths:
+            input.writeTargetPaths !== undefined && input.writeTargetPaths.length > 0
+              ? input.writeTargetPaths
+              : effectiveTargetPath !== undefined
+                ? [effectiveTargetPath]
+                : [],
+        })
+      : [];
+
   yield* input.coreBridge
     .reportEffect({
       projectId: input.projectId,
       dispatchId: input.dispatchId,
-      outcome: isOpaqueNeverEffectClass(input.effectClass) ? "UNKNOWN" : "APPLIED",
+      outcome: opaqueNever ? "UNKNOWN" : "APPLIED",
       ...(postImageSha256 === null ? {} : { postconditionDigest: postImageSha256 }),
       ...(input.preImageSha256 != null || postImageSha256 !== null ? { contentObservation } : {}),
+      ...(input.contextId === undefined ? {} : { contextId: input.contextId }),
+      ...(treeMutations.length === 0 ? {} : { treeMutations }),
     })
     .pipe(
       Effect.catchCause((cause) =>
