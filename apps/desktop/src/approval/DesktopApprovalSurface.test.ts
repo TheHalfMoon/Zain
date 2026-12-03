@@ -239,6 +239,9 @@ describe("DesktopApprovalSurface HTML & APR-01 digest binding", () => {
     expect(a3Html).not.toContain("Approved with your device authenticator");
     expect(a3Html).toContain('id="submit-totp-btn"');
     expect(a3Html).not.toContain('id="submit-webauthn-btn"');
+    expect(a3Html).toContain('role="status" aria-live="polite"');
+    expect(a3Html).toContain('ev.key === "Escape"');
+    expect(a3Html).toContain('ev.key === "Enter"');
   });
 
   it("escapes JS string literals safely and renders credential_add/replace/recover ceremony modes (P1-2)", () => {

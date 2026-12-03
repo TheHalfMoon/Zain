@@ -51,6 +51,10 @@ import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { toastManager } from "../ui/toast";
+import {
+  notifyCoreInboxAfterApprovalResolution,
+  runCoreApprovalCeremonyIfNeeded,
+} from "./runCoreApprovalCeremony";
 
 import type { ChatComposerHandle } from "./ChatComposer";
 
@@ -266,15 +270,23 @@ export function usePendingThreadRequests(input: {
   ) => {
     if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
       return;
-    if (
-      pendingApprovals.find((approval) => approval.requestId === requestId)?.responseCapability !==
-      "live"
-    )
-      return;
+    const pendingApproval = pendingApprovals.find((approval) => approval.requestId === requestId);
+    if (pendingApproval?.responseCapability !== "live") return;
 
     setRespondingRequestIds((existing) =>
       existing.includes(requestId) ? existing : [...existing, requestId],
     );
+
+    const ceremony = await runCoreApprovalCeremonyIfNeeded({
+      approval: pendingApproval,
+      decision,
+    });
+    if (!ceremony.ok) {
+      setThreadError(activeThreadId, ceremony.errorMessage);
+      setRespondingRequestIds((existing) => existing.filter((id) => id !== requestId));
+      return;
+    }
+
     const result = await respondToThreadApproval({
       environmentId,
       input: {
@@ -282,6 +294,12 @@ export function usePendingThreadRequests(input: {
         requestId,
         decision,
         ...(feedback === undefined ? {} : { feedback }),
+        ...(ceremony.approvedGrantId === undefined
+          ? {}
+          : { approvedGrantId: ceremony.approvedGrantId }),
+        ...(ceremony.approvedScopedGrantId === undefined
+          ? {}
+          : { approvedScopedGrantId: ceremony.approvedScopedGrantId }),
       },
     });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -290,6 +308,8 @@ export function usePendingThreadRequests(input: {
         activeThreadId,
         error instanceof Error ? error.message : "Failed to submit approval decision.",
       );
+    } else if (result._tag === "Success") {
+      notifyCoreInboxAfterApprovalResolution();
     }
     setRespondingRequestIds((existing) => existing.filter((id) => id !== requestId));
     return result;

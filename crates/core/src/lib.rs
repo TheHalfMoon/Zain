@@ -16,7 +16,9 @@ pub mod fs_gate;
 pub mod git_topology;
 pub mod host_cli;
 pub mod identity;
+pub mod inbox;
 pub mod ledger;
+pub mod ledger_anchor;
 pub mod policy;
 pub mod process_host;
 pub mod project;
@@ -71,12 +73,19 @@ pub use identity::{
     compare_match_strength, complete_reservation, match_strength_rank, recover_reservation,
     resolve_identity,
 };
+pub use inbox::build_core_inbox_snapshot;
 pub use ledger::{
     HashHex, LEDGER_DB_FILE_NAME, LEDGER_ENVELOPE_VERSION, LEDGER_SCHEMA_VERSION,
     LedgerChainSummary, LedgerEnvelope, LedgerExportBundle, LedgerHashError, LedgerStore,
     LedgerStoreError, StoredApprovalChallenge, StoredApprovalConfig, StoredApprovalCredential,
-    StoredDispatch, StoredExecutionContext, StoredGrant, StoredMediatedWrite, StoredPolicy,
-    envelope_hash, genesis_prev_hash, payload_digest, verify_envelope_hash,
+    StoredDispatch, StoredExecutionContext, StoredGrant, StoredInboxExpiredItem,
+    StoredInboxOutcomeRecord, StoredInboxPendingApproval, StoredInboxUnknownOutcome,
+    StoredLocalAnchor, StoredMediatedWrite, StoredPolicy, envelope_hash, genesis_prev_hash,
+    payload_digest, verify_envelope_hash,
+};
+pub use ledger_anchor::{
+    DEFAULT_ALLOWED_SIGNERS_REL_PATH, LEDGER_ANCHOR_NOTE_REF, LEDGER_ANCHOR_TAG_PREFIX,
+    anchor_ledger, verify_ledger_with_anchors, verify_ledger_with_anchors_internal,
 };
 pub use coverage::{
     CoverageLevel, CoverageMutationControls, CoverageTuple, evaluate_coverage_and_ace,

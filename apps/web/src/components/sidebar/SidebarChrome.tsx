@@ -1,4 +1,10 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChartNoAxesColumnIcon,
+  SettingsIcon,
+  ShieldAlertIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { memo } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
@@ -33,6 +39,9 @@ import {
 } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
+import { useCoreInboxStore } from "../inbox/coreInboxStore";
+import { computeActionableInboxCount } from "../inbox/inboxLogic";
+import { TrustIndicatorPill } from "../inbox/TrustIndicatorPill";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
@@ -223,6 +232,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
   const pullRequestsSupported = usePullRequestsSupported();
+  const coreInbox = useCoreInboxStore();
+  const actionableInboxCount = computeActionableInboxCount(coreInbox.view);
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);
@@ -238,6 +249,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const handleSettingsClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/settings" });
+  };
+  const handleInboxClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/inbox" });
   };
 
   const handleUsageClick = () => {
@@ -280,6 +295,15 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             label="Usage"
             onClick={handleUsageClick}
           />
+          <SidebarUtilityItem
+            icon={<ShieldAlertIcon />}
+            label={
+              actionableInboxCount > 0
+                ? `Security Inbox (${actionableInboxCount})`
+                : "Security Inbox"
+            }
+            onClick={handleInboxClick}
+          />
         </>
       )}
       <SidebarThreadUndoNotice />
@@ -291,6 +315,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   return (
     <SidebarFooter>
+      <TrustIndicatorPill />
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
       <SidebarUtilityMenu />

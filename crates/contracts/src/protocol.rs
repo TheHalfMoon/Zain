@@ -453,6 +453,8 @@ pub enum Capability {
     CoverageEvaluate,
     ApprovalManage,
     CoreModeManage,
+    LedgerAnchor,
+    InboxQuery,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1314,9 +1316,14 @@ pub struct PolicySetResponsePayload {
     pub ledger_hash: String,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LedgerVerifyRequestPayload {}
+pub struct LedgerVerifyRequestPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_signers_path: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1325,6 +1332,160 @@ pub struct LedgerVerifyResponsePayload {
     pub event_count: u64,
     pub head_seq: u64,
     pub head_hash: String,
+    pub anchor_status: String,
+    pub anchored_through_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchored_head_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchored_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchored_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanchored_start_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanchored_end_seq: Option<u64>,
+    pub unanchored_event_count: u64,
+    pub unanchored_chain_tamper_detectable: bool,
+    pub integrity_notice: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invalid_anchor_tags: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerAnchorRequestPayload {
+    pub repo_path: String,
+    pub signing_key_path: String,
+    pub signer_identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_signers_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach_git_note: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerAnchorResponsePayload {
+    pub tag_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_ref: Option<String>,
+    pub head_seq: u64,
+    pub head_hash: String,
+    pub anchored_at_ms: u64,
+    pub signer_identity: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreInboxSnapshotRequestPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_signers_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreTrustIndicatorWire {
+    pub core_mode: String,
+    pub observe_compiled_in: bool,
+    pub banner_required: bool,
+    pub enrolled: bool,
+    pub active_level: String,
+    pub claim_template: String,
+    pub mediation_summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downgraded_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_banner_until_ms: Option<u64>,
+    pub ledger_integrity: LedgerVerifyResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreInboxPendingApprovalWire {
+    pub proposal_id: String,
+    pub logical_operation_id: String,
+    pub project_id: String,
+    pub mission_id: String,
+    pub effect_class: String,
+    pub exact_target: String,
+    pub principal_id: String,
+    pub replay_class: String,
+    pub fencing_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreInboxUnknownOutcomeWire {
+    pub dispatch_id: String,
+    pub grant_id: String,
+    pub logical_operation_id: String,
+    pub project_id: String,
+    pub mission_id: String,
+    pub effect_class: String,
+    pub exact_target: String,
+    pub execution_identity: String,
+    pub replay_class: String,
+    pub fencing_epoch: u64,
+    pub outcome_state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_observation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_safety: Option<String>,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreInboxExpiredItemWire {
+    pub item_id: String,
+    pub item_kind: String,
+    pub project_id: String,
+    pub effect_class: String,
+    pub exact_target: String,
+    pub expired_at_ms: u64,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreInboxOutcomeRecordWire {
+    pub record_id: String,
+    pub record_kind: String,
+    pub project_id: String,
+    pub mission_id: String,
+    pub effect_class: String,
+    pub exact_target: String,
+    pub status: String,
+    pub replay_class: String,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreInboxSnapshotResponsePayload {
+    pub generated_at_ms: u64,
+    pub trust_indicator: CoreTrustIndicatorWire,
+    #[serde(default)]
+    pub pending_approvals: Vec<CoreInboxPendingApprovalWire>,
+    #[serde(default)]
+    pub unknown_outcomes: Vec<CoreInboxUnknownOutcomeWire>,
+    #[serde(default)]
+    pub expired_items: Vec<CoreInboxExpiredItemWire>,
+    #[serde(default)]
+    pub recent_outcomes: Vec<CoreInboxOutcomeRecordWire>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1617,6 +1778,10 @@ pub enum RequestEnvelope {
     LedgerVerify(RequestFields<LedgerVerifyRequestPayload>),
     #[serde(rename = "ledger.export")]
     LedgerExport(RequestFields<LedgerExportRequestPayload>),
+    #[serde(rename = "ledger.anchor")]
+    LedgerAnchor(RequestFields<LedgerAnchorRequestPayload>),
+    #[serde(rename = "core.inbox_snapshot")]
+    CoreInboxSnapshot(RequestFields<CoreInboxSnapshotRequestPayload>),
     #[serde(rename = "coverage.record_context")]
     CoverageRecordContext(RequestFields<CoverageRecordContextRequestPayload>),
     #[serde(rename = "coverage.evaluate")]
@@ -1651,6 +1816,10 @@ pub enum ResponseEnvelope {
     LedgerVerify(ResponseFields<LedgerVerifyResponsePayload>),
     #[serde(rename = "ledger.export")]
     LedgerExport(ResponseFields<LedgerExportResponsePayload>),
+    #[serde(rename = "ledger.anchor")]
+    LedgerAnchor(ResponseFields<LedgerAnchorResponsePayload>),
+    #[serde(rename = "core.inbox_snapshot")]
+    CoreInboxSnapshot(ResponseFields<CoreInboxSnapshotResponsePayload>),
     #[serde(rename = "coverage.record_context")]
     CoverageRecordContext(ResponseFields<CoverageRecordContextResponsePayload>),
     #[serde(rename = "coverage.evaluate")]

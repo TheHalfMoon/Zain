@@ -10,7 +10,8 @@ pub use store::{
     LEDGER_DB_FILE_NAME, LEDGER_SCHEMA_VERSION, LedgerChainSummary, LedgerExportBundle,
     LedgerStore, LedgerStoreError, StoredApprovalChallenge, StoredApprovalConfig,
     StoredApprovalCredential, StoredDispatch, StoredExecutionContext, StoredGrant,
-    StoredMediatedWrite, StoredPolicy,
+    StoredInboxExpiredItem, StoredInboxOutcomeRecord, StoredInboxPendingApproval,
+    StoredInboxUnknownOutcome, StoredLocalAnchor, StoredMediatedWrite, StoredPolicy,
 };
 
 use sha2::{Digest, Sha256};

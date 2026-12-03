@@ -11,9 +11,21 @@ import type {
   CoreApprovalStatus,
   CoreApprovalSubmitInput,
   CoreApprovalSubmitResult,
+  CoreInboxExpiredItem,
+  CoreInboxOutcomeRecord,
+  CoreInboxPendingApproval,
+  CoreInboxSnapshot,
+  CoreInboxSnapshotRequest,
+  CoreInboxUnknownOutcome,
   CoreModeSetRequest,
   CoreModeStatus,
   CoreOperatingMode,
+  CoreTrustIndicator,
+  LedgerAnchorRequest,
+  LedgerAnchorResult,
+  LedgerAnchorStatus,
+  LedgerVerifyReport,
+  LedgerVerifyRequest,
   WebAuthnAssertionInput,
 } from "@thehalfmoon/contracts";
 
@@ -267,12 +279,7 @@ export type CoreOpenDispatchRecord = {
   readonly fencingEpoch: number;
 };
 
-export type CoreLedgerVerifyResult = {
-  readonly valid: boolean;
-  readonly eventCount: number;
-  readonly headSeq: number;
-  readonly headHash: string;
-};
+export type CoreLedgerVerifyResult = LedgerVerifyReport;
 
 export type CoreLedgerExportResult = {
   readonly jsonl: string;
@@ -745,21 +752,59 @@ export class CoreBridgeSession {
     });
   }
 
-  async verifyLedger(): Promise<CoreLedgerVerifyResult> {
-    const frame = await this.#request("ledger.verify", {});
+  async verifyLedger(input?: LedgerVerifyRequest): Promise<CoreLedgerVerifyResult> {
+    const frame = await this.#request("ledger.verify", {
+      ...(input?.repoPath !== undefined ? { repo_path: input.repoPath } : {}),
+      ...(input?.allowedSignersPath !== undefined
+        ? { allowed_signers_path: input.allowedSignersPath }
+        : {}),
+    });
     if (!isRecord(frame.payload)) {
       throw new CoreBridgeError("malformed_response", "ledger.verify response missing payload");
     }
-    const p = frame.payload;
-    if (typeof p.valid !== "boolean") {
-      throw new CoreBridgeError("malformed_response", "ledger.verify missing boolean `valid`");
+    return decodeLedgerVerifyReport(frame.payload, "ledger.verify");
+  }
+
+  async anchorLedger(input: LedgerAnchorRequest): Promise<LedgerAnchorResult> {
+    const frame = await this.#request("ledger.anchor", {
+      repo_path: input.repoPath,
+      signing_key_path: input.signingKeyPath,
+      signer_identity: input.signerIdentity,
+      ...(input.allowedSignersPath !== undefined
+        ? { allowed_signers_path: input.allowedSignersPath }
+        : {}),
+      ...(input.attachGitNote !== undefined ? { attach_git_note: input.attachGitNote } : {}),
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "ledger.anchor response missing payload");
     }
+    const p = frame.payload;
     return {
-      valid: p.valid,
-      eventCount: readNumber(p, "event_count", "ledger.verify"),
-      headSeq: readNumber(p, "head_seq", "ledger.verify"),
-      headHash: readString(p, "head_hash", "ledger.verify"),
+      tagName: readString(p, "tag_name", "ledger.anchor"),
+      ...(typeof p.note_ref === "string" ? { noteRef: p.note_ref } : {}),
+      headSeq: readNumber(p, "head_seq", "ledger.anchor"),
+      headHash: readString(p, "head_hash", "ledger.anchor"),
+      anchoredAtMs: readNumber(p, "anchored_at_ms", "ledger.anchor"),
+      signerIdentity: readString(p, "signer_identity", "ledger.anchor"),
     };
+  }
+
+  async inboxSnapshot(input?: CoreInboxSnapshotRequest): Promise<CoreInboxSnapshot> {
+    const frame = await this.#request("core.inbox_snapshot", {
+      ...(input?.projectId !== undefined ? { project_id: input.projectId } : {}),
+      ...(input?.repoPath !== undefined ? { repo_path: input.repoPath } : {}),
+      ...(input?.allowedSignersPath !== undefined
+        ? { allowed_signers_path: input.allowedSignersPath }
+        : {}),
+      ...(input?.limit !== undefined ? { limit: input.limit } : {}),
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError(
+        "malformed_response",
+        "core.inbox_snapshot response missing payload",
+      );
+    }
+    return decodeCoreInboxSnapshot(frame.payload);
   }
 
   async exportLedgerJsonl(projectId?: string): Promise<CoreLedgerExportResult> {
@@ -1485,3 +1530,146 @@ const decodeCoreModeStatus = (p: Record<string, unknown>): CoreModeStatus => ({
   ...(typeof p.ledger_seq === "number" ? { ledgerSeq: p.ledger_seq } : {}),
   ...(typeof p.ledger_hash === "string" ? { ledgerHash: p.ledger_hash } : {}),
 });
+
+const decodeLedgerVerifyReport = (p: Record<string, unknown>, ctx: string): LedgerVerifyReport => {
+  if (typeof p.valid !== "boolean") {
+    throw new CoreBridgeError("malformed_response", `${ctx} missing boolean \`valid\``);
+  }
+  const rawInvalid = Array.isArray(p.invalid_anchor_tags) ? p.invalid_anchor_tags : [];
+  if (!rawInvalid.every((item) => typeof item === "string")) {
+    throw new CoreBridgeError("malformed_response", `${ctx} invalid \`invalid_anchor_tags\``);
+  }
+  return {
+    valid: p.valid,
+    eventCount: readNumber(p, "event_count", ctx),
+    headSeq: readNumber(p, "head_seq", ctx),
+    headHash: readString(p, "head_hash", ctx),
+    anchorStatus: readString(p, "anchor_status", ctx) as LedgerAnchorStatus,
+    anchoredThroughSeq: readNumber(p, "anchored_through_seq", ctx),
+    ...(typeof p.anchored_head_hash === "string" ? { anchoredHeadHash: p.anchored_head_hash } : {}),
+    ...(typeof p.anchored_at_ms === "number" ? { anchoredAtMs: p.anchored_at_ms } : {}),
+    ...(typeof p.anchored_tag === "string" ? { anchoredTag: p.anchored_tag } : {}),
+    ...(typeof p.unanchored_start_seq === "number"
+      ? { unanchoredStartSeq: p.unanchored_start_seq }
+      : {}),
+    ...(typeof p.unanchored_end_seq === "number" ? { unanchoredEndSeq: p.unanchored_end_seq } : {}),
+    unanchoredEventCount: readNumber(p, "unanchored_event_count", ctx),
+    unanchoredChainTamperDetectable: Boolean(p.unanchored_chain_tamper_detectable),
+    integrityNotice: readString(p, "integrity_notice", ctx),
+    invalidAnchorTags: rawInvalid,
+  };
+};
+
+const decodeCoreInboxSnapshot = (p: Record<string, unknown>): CoreInboxSnapshot => {
+  const ctx = "core.inbox_snapshot";
+  if (!isRecord(p.trust_indicator)) {
+    throw new CoreBridgeError("malformed_response", `${ctx} missing \`trust_indicator\``);
+  }
+  const ti = p.trust_indicator;
+  if (!isRecord(ti.ledger_integrity)) {
+    throw new CoreBridgeError("malformed_response", `${ctx} missing \`ledger_integrity\``);
+  }
+  const trustIndicator: CoreTrustIndicator = {
+    coreMode: readString(ti, "core_mode", ctx) as CoreOperatingMode,
+    observeCompiledIn: Boolean(ti.observe_compiled_in),
+    bannerRequired: Boolean(ti.banner_required),
+    enrolled: Boolean(ti.enrolled),
+    activeLevel: readString(ti, "active_level", ctx) as ApprovalDisplayLevel,
+    claimTemplate: readString(ti, "claim_template", ctx),
+    mediationSummary: readString(ti, "mediation_summary", ctx),
+    ...(typeof ti.downgraded_from === "string"
+      ? { downgradedFrom: ti.downgraded_from as ApprovalLevel }
+      : {}),
+    ...(typeof ti.recovery_banner_until_ms === "number"
+      ? { recoveryBannerUntilMs: ti.recovery_banner_until_ms }
+      : {}),
+    ledgerIntegrity: decodeLedgerVerifyReport(ti.ledger_integrity, `${ctx}.ledger_integrity`),
+  };
+  const rawPending = Array.isArray(p.pending_approvals) ? p.pending_approvals : [];
+  const pendingApprovals: Array<CoreInboxPendingApproval> = rawPending.map((item) => {
+    if (!isRecord(item)) {
+      throw new CoreBridgeError("malformed_response", `${ctx} pending_approvals entry invalid`);
+    }
+    return {
+      proposalId: readString(item, "proposal_id", ctx),
+      logicalOperationId: readString(item, "logical_operation_id", ctx),
+      projectId: readString(item, "project_id", ctx),
+      missionId: readString(item, "mission_id", ctx),
+      effectClass: readString(item, "effect_class", ctx),
+      exactTarget: readString(item, "exact_target", ctx),
+      principalId: readString(item, "principal_id", ctx),
+      replayClass: readString(item, "replay_class", ctx),
+      fencingEpoch: readNumber(item, "fencing_epoch", ctx),
+      ...(typeof item.expires_at_ms === "number" ? { expiresAtMs: item.expires_at_ms } : {}),
+      ledgerSeq: readNumber(item, "ledger_seq", ctx),
+      ledgerHash: readString(item, "ledger_hash", ctx),
+    };
+  });
+  const rawUnknown = Array.isArray(p.unknown_outcomes) ? p.unknown_outcomes : [];
+  const unknownOutcomes: Array<CoreInboxUnknownOutcome> = rawUnknown.map((item) => {
+    if (!isRecord(item)) {
+      throw new CoreBridgeError("malformed_response", `${ctx} unknown_outcomes entry invalid`);
+    }
+    return {
+      dispatchId: readString(item, "dispatch_id", ctx),
+      grantId: readString(item, "grant_id", ctx),
+      logicalOperationId: readString(item, "logical_operation_id", ctx),
+      projectId: readString(item, "project_id", ctx),
+      missionId: readString(item, "mission_id", ctx),
+      effectClass: readString(item, "effect_class", ctx),
+      exactTarget: readString(item, "exact_target", ctx),
+      executionIdentity: readString(item, "execution_identity", ctx),
+      replayClass: readString(item, "replay_class", ctx),
+      fencingEpoch: readNumber(item, "fencing_epoch", ctx),
+      outcomeState: readString(item, "outcome_state", ctx) as "OPEN_DISPATCH" | "UNKNOWN",
+      ...(typeof item.content_observation === "string"
+        ? { contentObservation: item.content_observation }
+        : {}),
+      ...(typeof item.retry_safety === "string" ? { retrySafety: item.retry_safety } : {}),
+      ledgerSeq: readNumber(item, "ledger_seq", ctx),
+      ledgerHash: readString(item, "ledger_hash", ctx),
+    };
+  });
+  const rawExpired = Array.isArray(p.expired_items) ? p.expired_items : [];
+  const expiredItems: Array<CoreInboxExpiredItem> = rawExpired.map((item) => {
+    if (!isRecord(item)) {
+      throw new CoreBridgeError("malformed_response", `${ctx} expired_items entry invalid`);
+    }
+    return {
+      itemId: readString(item, "item_id", ctx),
+      itemKind: readString(item, "item_kind", ctx) as "proposal" | "challenge",
+      projectId: readString(item, "project_id", ctx),
+      effectClass: readString(item, "effect_class", ctx),
+      exactTarget: readString(item, "exact_target", ctx),
+      expiredAtMs: readNumber(item, "expired_at_ms", ctx),
+      ledgerSeq: readNumber(item, "ledger_seq", ctx),
+      ledgerHash: readString(item, "ledger_hash", ctx),
+    };
+  });
+  const rawRecent = Array.isArray(p.recent_outcomes) ? p.recent_outcomes : [];
+  const recentOutcomes: Array<CoreInboxOutcomeRecord> = rawRecent.map((item) => {
+    if (!isRecord(item)) {
+      throw new CoreBridgeError("malformed_response", `${ctx} recent_outcomes entry invalid`);
+    }
+    return {
+      recordId: readString(item, "record_id", ctx),
+      recordKind: readString(item, "record_kind", ctx) as "dispatch" | "grant",
+      projectId: readString(item, "project_id", ctx),
+      missionId: readString(item, "mission_id", ctx),
+      effectClass: readString(item, "effect_class", ctx),
+      exactTarget: readString(item, "exact_target", ctx),
+      status: readString(item, "status", ctx),
+      replayClass: readString(item, "replay_class", ctx),
+      ledgerSeq: readNumber(item, "ledger_seq", ctx),
+      ledgerHash: readString(item, "ledger_hash", ctx),
+    };
+  });
+  return {
+    generatedAtMs: readNumber(p, "generated_at_ms", ctx),
+    trustIndicator,
+    pendingApprovals,
+    unknownOutcomes,
+    expiredItems,
+    recentOutcomes,
+  };
+};

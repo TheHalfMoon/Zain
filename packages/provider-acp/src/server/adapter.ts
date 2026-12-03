@@ -2,6 +2,7 @@
 
 import {
   type ChatAttachment,
+  type CoreApprovalSubmission,
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
@@ -93,6 +94,7 @@ import {
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
   AcpCorePepService,
+  type AcpPendingPermissionProposal,
   type AcpPermissionDisposition,
   makeAcpClientPolicyGrants,
   unknownRecord,
@@ -1601,6 +1603,13 @@ type AcpCarryoverSubagents = {
   readonly subagents: ReadonlyArray<ActiveAcpSubagent>;
 };
 
+type AcpPendingApprovalAnswer = {
+  readonly decision: ProviderApprovalDecision;
+  readonly approvedGrantId?: string | undefined;
+  readonly approvedScopedGrantId?: string | undefined;
+  readonly approvalSubmission?: CoreApprovalSubmission | undefined;
+};
+
 type PendingRuntimeRequest = {
   readonly generation: number;
   readonly nativeResponseAcknowledgement: Deferred.Deferred<void, EffectAcpErrors.AcpError>;
@@ -1612,7 +1621,7 @@ type PendingRuntimeRequest = {
 } & (
   | {
       readonly type: "approval";
-      readonly decision: Deferred.Deferred<ProviderApprovalDecision>;
+      readonly decision: Deferred.Deferred<AcpPendingApprovalAnswer>;
     }
   | {
       readonly type: "user_input";
@@ -5571,6 +5580,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           params: EffectAcpSchema.RequestPermissionRequest,
           generation: number,
           transportRequestId: string,
+          pendingProposal?: AcpPendingPermissionProposal | undefined,
         ) {
           yield* closeTextStreams(context);
           const parsed = parsePermissionRequest(params);
@@ -5581,7 +5591,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             providerTurnId: context.providerTurnId,
             nativeRequestId,
           });
-          const decision = yield* Deferred.make<ProviderApprovalDecision>();
+          const decision = yield* Deferred.make<AcpPendingApprovalAnswer>();
           const nativeResponseAcknowledgement = yield* Deferred.make<
             void,
             EffectAcpErrors.AcpError
@@ -5612,6 +5622,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             },
             createdAt: now,
             resolvedAt: null,
+            ...(pendingProposal?.proposalId !== undefined
+              ? { coreProposalId: pendingProposal.proposalId }
+              : {}),
+            ...(pendingProposal?.logicalOperationId !== undefined
+              ? { coreLogicalOperationId: pendingProposal.logicalOperationId }
+              : {}),
+            ...(pendingProposal?.projectId !== undefined
+              ? { coreProjectId: pendingProposal.projectId }
+              : {}),
           };
           const node: OrchestrationV2ExecutionNode = {
             id: nodeId,
@@ -5893,7 +5912,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             (request) =>
               Effect.gen(function* () {
                 const cancelled = yield* request.type === "approval"
-                  ? Deferred.succeed(request.decision, "cancel")
+                  ? Deferred.succeed(request.decision, { decision: "cancel" })
                   : Deferred.succeed(request.answers, null);
                 if (!cancelled) return;
 
@@ -6714,6 +6733,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           params,
                           handlerGeneration,
                           transportRequestId,
+                          verdict.pendingProposal,
                         ),
                       };
                     }
@@ -6764,6 +6784,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           params,
                           handlerGeneration,
                           transportRequestId,
+                          verdict.pendingProposal,
                         ),
                       };
                     }
@@ -6797,6 +6818,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       params,
                       handlerGeneration,
                       transportRequestId,
+                      pepVerdict?.pendingProposal,
                     ),
                   };
                 }),
@@ -6834,7 +6856,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 transportRequestId: pendingTransportRequestId,
               } = admitted.value.pending;
               const parsedPermission = parsePermissionRequest(params);
-              const answered = yield* Deferred.await(pendingDecision).pipe(
+              const answeredPayload = yield* Deferred.await(pendingDecision).pipe(
                 Effect.ensuring(
                   runRuntimeCallbackAtGeneration(
                     handlerGeneration,
@@ -6846,6 +6868,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   ).pipe(Effect.asVoid),
                 ),
               );
+              const answered = answeredPayload.decision;
               // A card that never offered "this session" (Kiro's, whose
               // allow_always saves a workspace rule) cannot be answered with
               // it by a stale client or a hand-made respond call.
@@ -6871,6 +6894,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     threadId: String(input.threadId ?? ""),
                     decision: answered,
                     pendingProposal: admitted.value.pendingProposal,
+                    ...(answeredPayload.approvedGrantId === undefined
+                      ? {}
+                      : { approvedGrantId: answeredPayload.approvedGrantId }),
+                    ...(answeredPayload.approvedScopedGrantId === undefined
+                      ? {}
+                      : { approvedScopedGrantId: answeredPayload.approvedScopedGrantId }),
+                    ...(answeredPayload.approvalSubmission === undefined
+                      ? {}
+                      : { approvalSubmission: answeredPayload.approvalSubmission }),
                   });
                   decision = resolved.wireDecision;
                   if (resolved.approved && resolved.dispatchId !== undefined) {
@@ -8859,7 +8891,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               requests,
               (request) =>
                 request.type === "approval"
-                  ? Deferred.succeed(request.decision, "cancel").pipe(Effect.ignore)
+                  ? Deferred.succeed(request.decision, { decision: "cancel" }).pipe(Effect.ignore)
                   : Deferred.succeed(request.answers, null).pipe(Effect.ignore),
               { discard: true },
             );
@@ -9506,7 +9538,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                             driver,
                             detail: `ACP approval request ${requestInput.requestId} requires a decision`,
                           })
-                        : yield* Deferred.succeed(pending.decision, requestInput.decision);
+                        : yield* Deferred.succeed(pending.decision, {
+                            decision: requestInput.decision,
+                            ...(requestInput.approvedGrantId === undefined
+                              ? {}
+                              : { approvedGrantId: requestInput.approvedGrantId }),
+                            ...(requestInput.approvedScopedGrantId === undefined
+                              ? {}
+                              : { approvedScopedGrantId: requestInput.approvedScopedGrantId }),
+                            ...(requestInput.approvalSubmission === undefined
+                              ? {}
+                              : { approvalSubmission: requestInput.approvalSubmission }),
+                          });
                   if (!settled) {
                     return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                       driver,

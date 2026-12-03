@@ -133,11 +133,11 @@ export function renderApprovalCeremonyHtml(input: {
   const ceremonyMode = resolveCeremonyMode({ opKind, bundle, credentialKind });
   const targetRpId = targetLevel === "A1" ? "zain-approve.core" : "localhost";
   const downgradeBanner = bundle.downgradedFrom
-    ? `<div id="downgrade-banner" class="banner warn">Security level was downgraded from ${escapeHtml(bundle.downgradedFrom)} to ${escapeHtml(bundle.activeLevel)}.</div>`
+    ? `<div id="downgrade-banner" class="banner warn" role="alert">Security level was downgraded from ${escapeHtml(bundle.downgradedFrom)} to ${escapeHtml(bundle.activeLevel)}.</div>`
     : "";
   const recoveryBanner =
     bundle.recoveryBannerUntilMs !== undefined
-      ? `<div id="recovery-banner" class="banner warn">Recovery code reset active (active until epoch ms ${escapeHtml(String(bundle.recoveryBannerUntilMs))}).</div>`
+      ? `<div id="recovery-banner" class="banner warn" role="alert">Recovery code reset active (active until epoch ms ${escapeHtml(String(bundle.recoveryBannerUntilMs))}).</div>`
       : "";
 
   const authBadge =
@@ -258,6 +258,13 @@ export function renderApprovalCeremonyHtml(input: {
         };
       }
 
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape" && surface) {
+          ev.preventDefault();
+          void surface.cancel(token);
+        }
+      });
+
       const cancelBtn = document.getElementById("cancel-btn");
       if (cancelBtn) {
         cancelBtn.addEventListener("click", function () {
@@ -278,11 +285,25 @@ export function renderApprovalCeremonyHtml(input: {
           setStatus("Verifying code with Trusted Core...", false);
           await surface.submitCeremony(token, { totpCode: code });
         });
+        totpInput.addEventListener("keydown", function (ev) {
+          if (ev.key === "Enter" && !totpBtn.hasAttribute("disabled")) {
+            ev.preventDefault();
+            totpBtn.click();
+          }
+        });
       }
 
       const webauthnBtn = document.getElementById("submit-webauthn-btn");
       const recoveryInput = document.getElementById("recovery-code-input");
       if (webauthnBtn) {
+        if (recoveryInput) {
+          recoveryInput.addEventListener("keydown", function (ev) {
+            if (ev.key === "Enter" && !webauthnBtn.hasAttribute("disabled")) {
+              ev.preventDefault();
+              webauthnBtn.click();
+            }
+          });
+        }
         webauthnBtn.addEventListener("click", async function () {
           try {
             webauthnBtn.setAttribute("disabled", "true");
@@ -348,15 +369,15 @@ export function renderApprovalCeremonyHtml(input: {
   </style>
 </head>
 <body>
-  <main class="card">
+  <main class="card" aria-labelledby="ceremony-heading">
     ${authBadge}
-    <h1>Trusted Core Approval Request</h1>
+    <h1 id="ceremony-heading">Trusted Core Approval Request</h1>
     ${downgradeBanner}
     ${recoveryBanner}
     <div id="approval-claim-template" class="claim">${escapeHtml(claimTemplate)}</div>
-    <pre id="core-display-text">${escapeHtml(bundle.displayText)}</pre>
+    <pre id="core-display-text" aria-label="Canonical Core approval payload">${escapeHtml(bundle.displayText)}</pre>
     ${actionControls}
-    <div id="ceremony-status" class="status"></div>
+    <div id="ceremony-status" class="status" role="status" aria-live="polite"></div>
   </main>
   <script nonce="${escapeHtml(nonce)}">${scriptBody}</script>
 </body>

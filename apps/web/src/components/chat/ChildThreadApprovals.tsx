@@ -11,6 +11,10 @@ import { useEnvironmentScope } from "../../state/session";
 import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
+import {
+  notifyCoreInboxAfterApprovalResolution,
+  runCoreApprovalCeremonyIfNeeded,
+} from "./runCoreApprovalCeremony";
 
 function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
@@ -51,15 +55,36 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
             if (!canRespond || responding) return;
             setResponding(true);
             setError(null);
+            const ceremony = await runCoreApprovalCeremonyIfNeeded({
+              approval,
+              decision,
+            });
+            if (!ceremony.ok) {
+              setError(ceremony.errorMessage);
+              setResponding(false);
+              return;
+            }
             const result = await respond({
               environmentId: entry.thread.environmentId,
-              input: { threadId: entry.thread.threadId, requestId, decision },
+              input: {
+                threadId: entry.thread.threadId,
+                requestId,
+                decision,
+                ...(ceremony.approvedGrantId === undefined
+                  ? {}
+                  : { approvedGrantId: ceremony.approvedGrantId }),
+                ...(ceremony.approvedScopedGrantId === undefined
+                  ? {}
+                  : { approvedScopedGrantId: ceremony.approvedScopedGrantId }),
+              },
             });
             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
               const failure = squashAtomCommandFailure(result);
               setError(
                 failure instanceof Error ? failure.message : "Failed to submit approval decision.",
               );
+            } else if (result._tag === "Success") {
+              notifyCoreInboxAfterApprovalResolution();
             }
             setResponding(false);
             return result;

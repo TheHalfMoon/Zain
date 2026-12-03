@@ -4,8 +4,13 @@ import type {
   CoreApprovalStatus,
   CoreApprovalSubmitInput,
   CoreApprovalSubmitResult,
+  CoreInboxSnapshot,
+  CoreInboxSnapshotRequest,
   CoreModeSetRequest,
   CoreModeStatus,
+  LedgerAnchorRequest,
+  LedgerAnchorResult,
+  LedgerVerifyRequest,
 } from "@thehalfmoon/contracts";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -84,6 +89,15 @@ export interface CoreBridgeServiceShape {
     projectId?: string,
   ) => Effect.Effect<ReadonlyArray<CoreOpenDispatchRecord>, CoreBridgeError>;
   readonly verifyLedger: Effect.Effect<CoreLedgerVerifyResult, CoreBridgeError>;
+  readonly verifyLedgerWithAnchors: (
+    input?: LedgerVerifyRequest,
+  ) => Effect.Effect<CoreLedgerVerifyResult, CoreBridgeError>;
+  readonly anchorLedger: (
+    input: LedgerAnchorRequest,
+  ) => Effect.Effect<LedgerAnchorResult, CoreBridgeError>;
+  readonly inboxSnapshot: (
+    input?: CoreInboxSnapshotRequest,
+  ) => Effect.Effect<CoreInboxSnapshot, CoreBridgeError>;
   readonly exportLedgerJsonl: (
     projectId?: string,
   ) => Effect.Effect<CoreLedgerExportResult, CoreBridgeError>;
@@ -311,6 +325,11 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
         openDispatches: (projectId) =>
           runWithSession("openDispatches", (live) => live.openDispatches(projectId)),
         verifyLedger: runWithSession("verifyLedger", (live) => live.verifyLedger()),
+        verifyLedgerWithAnchors: (input) =>
+          runWithSession("verifyLedgerWithAnchors", (live) => live.verifyLedger(input)),
+        anchorLedger: (input) => runWithSession("anchorLedger", (live) => live.anchorLedger(input)),
+        inboxSnapshot: (input) =>
+          runWithSession("inboxSnapshot", (live) => live.inboxSnapshot(input)),
         exportLedgerJsonl: (projectId) =>
           runWithSession("exportLedgerJsonl", (live) => live.exportLedgerJsonl(projectId)),
         recordExecutionContext: (input) =>
@@ -383,6 +402,9 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
       reconcileEffects: unavailableCall,
       openDispatches: unavailableCall,
       verifyLedger: unavailable,
+      verifyLedgerWithAnchors: unavailableCall,
+      anchorLedger: unavailableCall,
+      inboxSnapshot: unavailableCall,
       exportLedgerJsonl: unavailableCall,
       recordExecutionContext: unavailableCall,
       evaluateExecutionCoverage: unavailableCall,

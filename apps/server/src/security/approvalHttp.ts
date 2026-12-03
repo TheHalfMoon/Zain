@@ -6,11 +6,18 @@ import {
   CoreApprovalStatusSchema,
   CoreApprovalSubmitRequestSchema,
   CoreApprovalSubmitResultSchema,
+  CoreInboxSnapshotRequestSchema,
+  CoreInboxSnapshotSchema,
   CoreModeSetRequestSchema,
   CoreModeStatusSchema,
+  LedgerAnchorRequestSchema,
+  LedgerAnchorResultSchema,
+  LedgerVerifyReportSchema,
+  LedgerVerifyRequestSchema,
 } from "@thehalfmoon/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
@@ -18,6 +25,7 @@ import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
 import { CoreBridgeError, type CoreBridgeFailureReason } from "../coreBridge/CoreBridge.ts";
 import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
 import { authenticateRawRouteWithScope } from "../http.ts";
+import { requestUrl } from "../requestUrl.ts";
 
 const ApprovalErrorResponseSchema = Schema.Struct({
   error: Schema.Struct({
@@ -41,6 +49,13 @@ const decodeSubmitPayload = Schema.decodeUnknownEffect(CoreApprovalSubmitRequest
 const decodeCoreModeSetJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(CoreModeSetRequestSchema),
 );
+const decodeInboxRequest = Schema.decodeUnknownEffect(CoreInboxSnapshotRequestSchema);
+const decodeLedgerVerifyJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(LedgerVerifyRequestSchema),
+);
+const decodeLedgerAnchorJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(LedgerAnchorRequestSchema),
+);
 
 const encodeStatus = Schema.encodeSync(Schema.fromJsonString(CoreApprovalStatusSchema));
 const encodeChallengeBundle = Schema.encodeSync(
@@ -48,6 +63,9 @@ const encodeChallengeBundle = Schema.encodeSync(
 );
 const encodeSubmitResult = Schema.encodeSync(Schema.fromJsonString(CoreApprovalSubmitResultSchema));
 const encodeCoreModeStatus = Schema.encodeSync(Schema.fromJsonString(CoreModeStatusSchema));
+const encodeInboxSnapshot = Schema.encodeSync(Schema.fromJsonString(CoreInboxSnapshotSchema));
+const encodeLedgerVerifyReport = Schema.encodeSync(Schema.fromJsonString(LedgerVerifyReportSchema));
+const encodeLedgerAnchorResult = Schema.encodeSync(Schema.fromJsonString(LedgerAnchorResultSchema));
 const encodeErrorResponse = Schema.encodeSync(Schema.fromJsonString(ApprovalErrorResponseSchema));
 
 const CORE_BRIDGE_HTTP_STATUS: Readonly<Record<CoreBridgeFailureReason, number>> = {
@@ -204,10 +222,83 @@ export const layerCoreModeSetRoute = HttpRouter.add(
   ),
 );
 
+export const layerCoreInboxGetRoute = HttpRouter.add(
+  "GET",
+  "/api/core/inbox",
+  makeApprovalRoute(
+    AuthOrchestrationReadScope,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const parsedUrl = requestUrl(request);
+      const searchParams = Option.isSome(parsedUrl)
+        ? parsedUrl.value.searchParams
+        : new URLSearchParams();
+      const rawProjectId = searchParams.get("projectId");
+      const rawRepoPath = searchParams.get("repoPath");
+      const rawAllowedSigners = searchParams.get("allowedSignersPath");
+      const rawLimit = searchParams.get("limit");
+      const parsedLimit =
+        rawLimit !== null && rawLimit.trim().length > 0 ? Number(rawLimit) : undefined;
+      const queryPayload = yield* decodeInboxRequest({
+        ...(rawProjectId !== null && rawProjectId.trim().length > 0
+          ? { projectId: rawProjectId.trim() }
+          : {}),
+        ...(rawRepoPath !== null && rawRepoPath.trim().length > 0
+          ? { repoPath: rawRepoPath.trim() }
+          : {}),
+        ...(rawAllowedSigners !== null && rawAllowedSigners.trim().length > 0
+          ? { allowedSignersPath: rawAllowedSigners.trim() }
+          : {}),
+        ...(parsedLimit !== undefined && Number.isFinite(parsedLimit)
+          ? { limit: parsedLimit }
+          : {}),
+      });
+      const bridge = yield* CoreBridgeService;
+      const snapshot = yield* bridge.inboxSnapshot(queryPayload);
+      return jsonResponse(encodeInboxSnapshot(snapshot));
+    }),
+  ),
+);
+
+export const layerLedgerVerifyRoute = HttpRouter.add(
+  "POST",
+  "/api/core/ledger/verify",
+  makeApprovalRoute(
+    AuthOrchestrationReadScope,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const bodyText = yield* request.text;
+      const input = bodyText.trim().length > 0 ? yield* decodeLedgerVerifyJson(bodyText) : {};
+      const bridge = yield* CoreBridgeService;
+      const report = yield* bridge.verifyLedgerWithAnchors(input);
+      return jsonResponse(encodeLedgerVerifyReport(report));
+    }),
+  ),
+);
+
+export const layerLedgerAnchorRoute = HttpRouter.add(
+  "POST",
+  "/api/core/ledger/anchor",
+  makeApprovalRoute(
+    AuthOrchestrationOperateScope,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const bodyText = yield* request.text;
+      const input = yield* decodeLedgerAnchorJson(bodyText);
+      const bridge = yield* CoreBridgeService;
+      const result = yield* bridge.anchorLedger(input);
+      return jsonResponse(encodeLedgerAnchorResult(result));
+    }),
+  ),
+);
+
 export const layer = Layer.mergeAll(
   layerApprovalStatusRoute,
   layerApprovalPrepareRoute,
   layerApprovalSubmitRoute,
   layerCoreModeGetRoute,
   layerCoreModeSetRoute,
+  layerCoreInboxGetRoute,
+  layerLedgerVerifyRoute,
+  layerLedgerAnchorRoute,
 );

@@ -2,14 +2,15 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use zain_contracts::{
     ApprovalRequestPayload, CancelEnvelope, CancelResponsePayload, CancellationOutcome,
-    CapabilitiesResponsePayload, CapabilityList, CoreModeRequestPayload, CoreReqId,
-    CoverageEvaluateRequestPayload, CoverageRecordContextRequestPayload,
-    EffectDispatchRequestPayload, EffectProposeRequestPayload, EffectReconcileRequestPayload,
-    EffectReportRequestPayload, EventEnvelope, EventFields, FencingEpoch,
-    HealthObservationEventPayload, HealthResponsePayload, HealthStatus, IdReplayError,
-    IdReplayGuard, LedgerExportRequestPayload, ObserveHealthResponsePayload,
-    OpenDispatchesRequestPayload, PolicySetRequestPayload, Principal, ProtocolVersion,
-    RequestEnvelope, ResponseEnvelope, ResponseFields, VersionResponsePayload,
+    CapabilitiesResponsePayload, CapabilityList, CoreInboxSnapshotRequestPayload,
+    CoreModeRequestPayload, CoreReqId, CoverageEvaluateRequestPayload,
+    CoverageRecordContextRequestPayload, EffectDispatchRequestPayload, EffectProposeRequestPayload,
+    EffectReconcileRequestPayload, EffectReportRequestPayload, EventEnvelope, EventFields,
+    FencingEpoch, HealthObservationEventPayload, HealthResponsePayload, HealthStatus,
+    IdReplayError, IdReplayGuard, LedgerAnchorRequestPayload, LedgerExportRequestPayload,
+    LedgerVerifyRequestPayload, ObserveHealthResponsePayload, OpenDispatchesRequestPayload,
+    PolicySetRequestPayload, Principal, ProtocolVersion, RequestEnvelope, ResponseEnvelope,
+    ResponseFields, VersionResponsePayload,
 };
 
 pub const MAX_IN_FLIGHT_REQUESTS: usize = 32;
@@ -87,6 +88,8 @@ enum OperationKind {
     PolicySet,
     LedgerVerify,
     LedgerExport,
+    LedgerAnchor,
+    CoreInboxSnapshot,
     CoverageRecordContext,
     CoverageEvaluate,
     ApprovalOp,
@@ -102,6 +105,8 @@ impl OperationKind {
                 | Self::PolicySet
                 | Self::LedgerVerify
                 | Self::LedgerExport
+                | Self::LedgerAnchor
+                | Self::CoreInboxSnapshot
                 | Self::CoverageRecordContext
                 | Self::CoverageEvaluate
                 | Self::ApprovalOp
@@ -124,6 +129,8 @@ impl OperationKind {
                 | Self::PolicySet
                 | Self::LedgerVerify
                 | Self::LedgerExport
+                | Self::LedgerAnchor
+                | Self::CoreInboxSnapshot
                 | Self::CoverageRecordContext
                 | Self::CoverageEvaluate
                 | Self::ApprovalOp
@@ -141,8 +148,10 @@ pub enum PendingPayload {
     EffectReconcile(EffectReconcileRequestPayload),
     CoreOpenDispatches(OpenDispatchesRequestPayload),
     PolicySet(PolicySetRequestPayload),
-    LedgerVerify,
+    LedgerVerify(LedgerVerifyRequestPayload),
     LedgerExport(LedgerExportRequestPayload),
+    LedgerAnchor(LedgerAnchorRequestPayload),
+    CoreInboxSnapshot(CoreInboxSnapshotRequestPayload),
     CoverageRecordContext(CoverageRecordContextRequestPayload),
     CoverageEvaluate(CoverageEvaluateRequestPayload),
     ApprovalOp(ApprovalRequestPayload),
@@ -810,7 +819,7 @@ fn extract_request_parts(
             fields.fencing_epoch,
             fields.request_id,
             OperationKind::LedgerVerify,
-            PendingPayload::LedgerVerify,
+            PendingPayload::LedgerVerify(fields.payload),
         ),
         RequestEnvelope::LedgerExport(fields) => (
             fields.protocol_version,
@@ -819,6 +828,22 @@ fn extract_request_parts(
             fields.request_id,
             OperationKind::LedgerExport,
             PendingPayload::LedgerExport(fields.payload),
+        ),
+        RequestEnvelope::LedgerAnchor(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::LedgerAnchor,
+            PendingPayload::LedgerAnchor(fields.payload),
+        ),
+        RequestEnvelope::CoreInboxSnapshot(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::CoreInboxSnapshot,
+            PendingPayload::CoreInboxSnapshot(fields.payload),
         ),
         RequestEnvelope::CoverageRecordContext(fields) => (
             fields.protocol_version,
@@ -902,7 +927,7 @@ mod tests {
             launch_id: 7,
             fencing_epoch: None,
             request_id: 1,
-            payload: LedgerVerifyRequestPayload {},
+            payload: LedgerVerifyRequestPayload::default(),
         });
         let err = state
             .accept_request(req)

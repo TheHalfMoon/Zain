@@ -27,6 +27,7 @@ import {
   type ThreadEnvMode,
   type UploadChatAttachment,
   type GuestMessageId,
+  type CoreApprovalSubmission,
 } from "@thehalfmoon/contracts";
 import { derivePendingBackgroundWork } from "@thehalfmoon/shared/orchestrationV2PendingBackgroundWork";
 import { visibleThreadPullRequests } from "@thehalfmoon/shared/threadPullRequests";
@@ -127,7 +128,9 @@ export interface VisitThreadInput extends ThreadCommandInput {
 export type MarkThreadUnreadInput = ThreadCommandInput;
 
 export interface UpdateThreadMetadataInput extends ThreadCommandInput {
-  readonly limitRecovery?: import("@thehalfmoon/contracts").OrchestrationV2LimitRecoveryUpdate | null;
+  readonly limitRecovery?:
+    | import("@thehalfmoon/contracts").OrchestrationV2LimitRecoveryUpdate
+    | null;
   readonly title?: string;
   readonly modelSelection?: ModelSelection;
   readonly branch?: string | null;
@@ -195,6 +198,9 @@ export interface RespondToThreadApprovalInput extends ThreadCommandInput {
   readonly requestId: RuntimeRequestId;
   readonly decision: ProviderApprovalDecision;
   readonly feedback?: string;
+  readonly approvedGrantId?: string;
+  readonly approvedScopedGrantId?: string;
+  readonly approvalSubmission?: CoreApprovalSubmission;
 }
 
 export interface RespondToThreadUserInputInput extends ThreadCommandInput {
@@ -885,6 +891,13 @@ export const respondToThreadApproval = Effect.fn("EnvironmentCommands.respondToT
       requestId: input.requestId,
       decision: input.decision,
       ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+      ...(input.approvedGrantId === undefined ? {} : { approvedGrantId: input.approvedGrantId }),
+      ...(input.approvedScopedGrantId === undefined
+        ? {}
+        : { approvedScopedGrantId: input.approvedScopedGrantId }),
+      ...(input.approvalSubmission === undefined
+        ? {}
+        : { approvalSubmission: input.approvalSubmission }),
     });
   },
 );

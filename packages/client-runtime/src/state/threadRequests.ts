@@ -60,6 +60,9 @@ export interface ThreadPendingApproval {
   readonly options?: ReadonlyArray<ProviderApprovalOption>;
   readonly responseCapability: "live" | "not_resumable";
   readonly supportsFeedback?: boolean;
+  readonly coreProposalId?: string;
+  readonly coreLogicalOperationId?: string;
+  readonly coreProjectId?: string;
 }
 
 export const FULL_ACCESS_OVERRIDE_QUESTION = "Why am I being asked this?";
@@ -278,6 +281,11 @@ export function derivePendingThreadRequests(
       ...(request.responseCapability.type === "live" && request.responseCapability.supportsFeedback
         ? { supportsFeedback: true }
         : {}),
+      ...(request.coreProposalId !== undefined ? { coreProposalId: request.coreProposalId } : {}),
+      ...(request.coreLogicalOperationId !== undefined
+        ? { coreLogicalOperationId: request.coreLogicalOperationId }
+        : {}),
+      ...(request.coreProjectId !== undefined ? { coreProjectId: request.coreProjectId } : {}),
     });
   }
 

@@ -213,3 +213,150 @@ export const DesktopApprovalCeremonyResultSchema = Schema.Struct({
   error: Schema.optionalKey(Schema.String),
 });
 export type DesktopApprovalCeremonyResult = typeof DesktopApprovalCeremonyResultSchema.Type;
+
+export const LedgerAnchorStatus = Schema.Literals([
+  "UNANCHORED",
+  "ANCHORED_COMPLETE",
+  "ANCHORED_PARTIAL",
+  "DIVERGED_PREFIX_REWRITTEN",
+  "DIVERGED_TRUNCATED_BELOW_ANCHOR",
+  "ANCHOR_SIGNATURE_INVALID",
+]);
+export type LedgerAnchorStatus = typeof LedgerAnchorStatus.Type;
+
+export const LedgerVerifyRequestSchema = Schema.Struct({
+  repoPath: Schema.optionalKey(Schema.String),
+  allowedSignersPath: Schema.optionalKey(Schema.String),
+});
+export type LedgerVerifyRequest = typeof LedgerVerifyRequestSchema.Type;
+
+export const LedgerVerifyReportSchema = Schema.Struct({
+  valid: Schema.Boolean,
+  eventCount: Schema.Number,
+  headSeq: Schema.Number,
+  headHash: Schema.String,
+  anchorStatus: LedgerAnchorStatus,
+  anchoredThroughSeq: Schema.Number,
+  anchoredHeadHash: Schema.optionalKey(Schema.String),
+  anchoredAtMs: Schema.optionalKey(Schema.Number),
+  anchoredTag: Schema.optionalKey(Schema.String),
+  unanchoredStartSeq: Schema.optionalKey(Schema.Number),
+  unanchoredEndSeq: Schema.optionalKey(Schema.Number),
+  unanchoredEventCount: Schema.Number,
+  unanchoredChainTamperDetectable: Schema.Boolean,
+  integrityNotice: Schema.String,
+  invalidAnchorTags: Schema.Array(Schema.String),
+});
+export type LedgerVerifyReport = typeof LedgerVerifyReportSchema.Type;
+
+export const LedgerAnchorRequestSchema = Schema.Struct({
+  repoPath: TrimmedNonEmptyString,
+  signingKeyPath: TrimmedNonEmptyString,
+  signerIdentity: TrimmedNonEmptyString,
+  allowedSignersPath: Schema.optionalKey(Schema.String),
+  attachGitNote: Schema.optionalKey(Schema.Boolean),
+});
+export type LedgerAnchorRequest = typeof LedgerAnchorRequestSchema.Type;
+
+export const LedgerAnchorResultSchema = Schema.Struct({
+  tagName: Schema.String,
+  noteRef: Schema.optionalKey(Schema.String),
+  headSeq: Schema.Number,
+  headHash: Schema.String,
+  anchoredAtMs: Schema.Number,
+  signerIdentity: Schema.String,
+});
+export type LedgerAnchorResult = typeof LedgerAnchorResultSchema.Type;
+
+export const CoreTrustIndicatorSchema = Schema.Struct({
+  coreMode: CoreOperatingMode,
+  observeCompiledIn: Schema.Boolean,
+  bannerRequired: Schema.Boolean,
+  enrolled: Schema.Boolean,
+  activeLevel: ApprovalDisplayLevel,
+  claimTemplate: Schema.String,
+  mediationSummary: Schema.String,
+  downgradedFrom: Schema.optionalKey(ApprovalLevel),
+  recoveryBannerUntilMs: Schema.optionalKey(Schema.Number),
+  ledgerIntegrity: LedgerVerifyReportSchema,
+});
+export type CoreTrustIndicator = typeof CoreTrustIndicatorSchema.Type;
+
+export const CoreInboxPendingApprovalSchema = Schema.Struct({
+  proposalId: TrimmedNonEmptyString,
+  logicalOperationId: Schema.String,
+  projectId: Schema.String,
+  missionId: Schema.String,
+  effectClass: Schema.String,
+  exactTarget: Schema.String,
+  principalId: Schema.String,
+  replayClass: Schema.String,
+  fencingEpoch: Schema.Number,
+  expiresAtMs: Schema.optionalKey(Schema.Number),
+  ledgerSeq: Schema.Number,
+  ledgerHash: Schema.String,
+});
+export type CoreInboxPendingApproval = typeof CoreInboxPendingApprovalSchema.Type;
+
+export const CoreInboxUnknownOutcomeSchema = Schema.Struct({
+  dispatchId: TrimmedNonEmptyString,
+  grantId: Schema.String,
+  logicalOperationId: Schema.String,
+  projectId: Schema.String,
+  missionId: Schema.String,
+  effectClass: Schema.String,
+  exactTarget: Schema.String,
+  executionIdentity: Schema.String,
+  replayClass: Schema.String,
+  fencingEpoch: Schema.Number,
+  outcomeState: Schema.Literals(["OPEN_DISPATCH", "UNKNOWN"]),
+  contentObservation: Schema.optionalKey(Schema.String),
+  retrySafety: Schema.optionalKey(Schema.String),
+  ledgerSeq: Schema.Number,
+  ledgerHash: Schema.String,
+});
+export type CoreInboxUnknownOutcome = typeof CoreInboxUnknownOutcomeSchema.Type;
+
+export const CoreInboxExpiredItemSchema = Schema.Struct({
+  itemId: TrimmedNonEmptyString,
+  itemKind: Schema.Literals(["proposal", "challenge"]),
+  projectId: Schema.String,
+  effectClass: Schema.String,
+  exactTarget: Schema.String,
+  expiredAtMs: Schema.Number,
+  ledgerSeq: Schema.Number,
+  ledgerHash: Schema.String,
+});
+export type CoreInboxExpiredItem = typeof CoreInboxExpiredItemSchema.Type;
+
+export const CoreInboxOutcomeRecordSchema = Schema.Struct({
+  recordId: TrimmedNonEmptyString,
+  recordKind: Schema.Literals(["dispatch", "grant"]),
+  projectId: Schema.String,
+  missionId: Schema.String,
+  effectClass: Schema.String,
+  exactTarget: Schema.String,
+  status: Schema.String,
+  replayClass: Schema.String,
+  ledgerSeq: Schema.Number,
+  ledgerHash: Schema.String,
+});
+export type CoreInboxOutcomeRecord = typeof CoreInboxOutcomeRecordSchema.Type;
+
+export const CoreInboxSnapshotRequestSchema = Schema.Struct({
+  projectId: Schema.optionalKey(Schema.String),
+  repoPath: Schema.optionalKey(Schema.String),
+  allowedSignersPath: Schema.optionalKey(Schema.String),
+  limit: Schema.optionalKey(Schema.Number),
+});
+export type CoreInboxSnapshotRequest = typeof CoreInboxSnapshotRequestSchema.Type;
+
+export const CoreInboxSnapshotSchema = Schema.Struct({
+  generatedAtMs: Schema.Number,
+  trustIndicator: CoreTrustIndicatorSchema,
+  pendingApprovals: Schema.Array(CoreInboxPendingApprovalSchema),
+  unknownOutcomes: Schema.Array(CoreInboxUnknownOutcomeSchema),
+  expiredItems: Schema.Array(CoreInboxExpiredItemSchema),
+  recentOutcomes: Schema.Array(CoreInboxOutcomeRecordSchema),
+});
+export type CoreInboxSnapshot = typeof CoreInboxSnapshotSchema.Type;

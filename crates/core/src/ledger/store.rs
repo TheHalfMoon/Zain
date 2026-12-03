@@ -209,6 +209,78 @@ pub struct LedgerExportBundle {
     pub head_hash: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredLocalAnchor {
+    pub anchor_seq: u64,
+    pub head_hash: String,
+    pub anchored_at_ms: u64,
+    pub tag_name: String,
+    pub note_ref: Option<String>,
+    pub repo_path: String,
+    pub allowed_signers_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredInboxPendingApproval {
+    pub proposal_id: String,
+    pub logical_operation_id: String,
+    pub project_id: String,
+    pub mission_id: String,
+    pub effect_class: String,
+    pub exact_target: String,
+    pub principal_id: String,
+    pub replay_class: String,
+    pub fencing_epoch: u64,
+    pub expires_at_ms: Option<u64>,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredInboxUnknownOutcome {
+    pub dispatch_id: String,
+    pub grant_id: String,
+    pub logical_operation_id: String,
+    pub project_id: String,
+    pub mission_id: String,
+    pub effect_class: String,
+    pub exact_target: String,
+    pub execution_identity: String,
+    pub replay_class: String,
+    pub fencing_epoch: u64,
+    pub outcome_state: String,
+    pub content_observation: Option<String>,
+    pub retry_safety: Option<String>,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredInboxExpiredItem {
+    pub item_id: String,
+    pub item_kind: String,
+    pub project_id: String,
+    pub effect_class: String,
+    pub exact_target: String,
+    pub expired_at_ms: u64,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredInboxOutcomeRecord {
+    pub record_id: String,
+    pub record_kind: String,
+    pub project_id: String,
+    pub mission_id: String,
+    pub effect_class: String,
+    pub exact_target: String,
+    pub status: String,
+    pub replay_class: String,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
 pub struct LedgerStore {
     path: PathBuf,
     conn: Connection,
@@ -383,6 +455,16 @@ CREATE TABLE IF NOT EXISTS ledger_approval_challenges (
   consumed_seq INTEGER,
   failed_attempts INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS core_local_anchors (
+  anchor_seq INTEGER PRIMARY KEY NOT NULL,
+  head_hash TEXT NOT NULL,
+  anchored_at_ms INTEGER NOT NULL,
+  tag_name TEXT NOT NULL,
+  note_ref TEXT,
+  repo_path TEXT NOT NULL,
+  allowed_signers_path TEXT NOT NULL
+);
 ";
 
 const V2_AUX_PROJECTION_TABLES_SQL: &str = "
@@ -466,6 +548,16 @@ CREATE TABLE IF NOT EXISTS ledger_approval_challenges (
   expires_at_ms INTEGER NOT NULL,
   consumed_seq INTEGER,
   failed_attempts INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS core_local_anchors (
+  anchor_seq INTEGER PRIMARY KEY NOT NULL,
+  head_hash TEXT NOT NULL,
+  anchored_at_ms INTEGER NOT NULL,
+  tag_name TEXT NOT NULL,
+  note_ref TEXT,
+  repo_path TEXT NOT NULL,
+  allowed_signers_path TEXT NOT NULL
 );
 ";
 
@@ -1461,6 +1553,285 @@ impl LedgerStore {
         self.conn
             .execute("DELETE FROM core_local_totp_secrets", [])?;
         Ok(())
+    }
+
+    pub fn upsert_local_anchor(&mut self, anchor: &StoredLocalAnchor) -> Result<(), LedgerStoreError> {
+        self.conn.execute(
+            "
+            INSERT INTO core_local_anchors(
+              anchor_seq, head_hash, anchored_at_ms, tag_name, note_ref, repo_path, allowed_signers_path
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(anchor_seq) DO UPDATE SET
+              head_hash = excluded.head_hash,
+              anchored_at_ms = excluded.anchored_at_ms,
+              tag_name = excluded.tag_name,
+              note_ref = excluded.note_ref,
+              repo_path = excluded.repo_path,
+              allowed_signers_path = excluded.allowed_signers_path
+            ",
+            rusqlite::params![
+                anchor.anchor_seq as i64,
+                anchor.head_hash,
+                anchor.anchored_at_ms as i64,
+                anchor.tag_name,
+                anchor.note_ref,
+                anchor.repo_path,
+                anchor.allowed_signers_path,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn latest_local_anchor(&self) -> Result<Option<StoredLocalAnchor>, LedgerStoreError> {
+        self.conn
+            .query_row(
+                "
+                SELECT anchor_seq, head_hash, anchored_at_ms, tag_name, note_ref, repo_path, allowed_signers_path
+                FROM core_local_anchors
+                ORDER BY anchor_seq DESC
+                LIMIT 1
+                ",
+                [],
+                |row| {
+                    Ok(StoredLocalAnchor {
+                        anchor_seq: row.get::<_, i64>(0)? as u64,
+                        head_hash: row.get(1)?,
+                        anchored_at_ms: row.get::<_, i64>(2)? as u64,
+                        tag_name: row.get(3)?,
+                        note_ref: row.get(4)?,
+                        repo_path: row.get(5)?,
+                        allowed_signers_path: row.get(6)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(LedgerStoreError::from)
+    }
+
+    pub fn list_inbox_pending_approvals(
+        &self,
+        project_id: Option<&str>,
+        now_ms: u64,
+        limit: usize,
+    ) -> Result<Vec<StoredInboxPendingApproval>, LedgerStoreError> {
+        let mut stmt = self.conn.prepare(
+            "
+            SELECT grant_id, logical_operation_id, project_id, mission_id, effect_class, exact_target,
+                   principal_id, replay_class, fencing_epoch, expires_at_ms, created_seq, created_hash
+            FROM ledger_grants
+            WHERE decision = 'REQUIRE_APPROVAL'
+              AND revoked = 0
+              AND (expires_at_ms IS NULL OR expires_at_ms >= ?1)
+              AND (?2 IS NULL OR project_id = ?2)
+            ORDER BY created_seq DESC, grant_id DESC
+            LIMIT ?3
+            ",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![now_ms as i64, project_id, limit as i64],
+            |row| {
+                Ok(StoredInboxPendingApproval {
+                    proposal_id: row.get(0)?,
+                    logical_operation_id: row.get(1)?,
+                    project_id: row.get(2)?,
+                    mission_id: row.get(3)?,
+                    effect_class: row.get(4)?,
+                    exact_target: row.get(5)?,
+                    principal_id: row.get(6)?,
+                    replay_class: row.get(7)?,
+                    fencing_epoch: row.get::<_, i64>(8)? as u64,
+                    expires_at_ms: row.get::<_, Option<i64>>(9)?.map(|v| v as u64),
+                    ledger_seq: row.get::<_, i64>(10)? as u64,
+                    ledger_hash: row.get(11)?,
+                })
+            },
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_inbox_unknown_outcomes(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<StoredInboxUnknownOutcome>, LedgerStoreError> {
+        let mut stmt = self.conn.prepare(
+            "
+            SELECT d.dispatch_id, d.grant_id, d.logical_operation_id, d.project_id,
+                   COALESCE(g.mission_id, ''), d.effect_class, d.exact_target, d.execution_identity,
+                   d.replay_class, d.fencing_epoch,
+                   CASE WHEN d.reported_seq IS NULL THEN 'OPEN_DISPATCH' ELSE 'UNKNOWN' END AS outcome_state,
+                   d.content_observation, d.retry_safety,
+                   COALESCE(d.reported_seq, d.dispatched_seq) AS eff_seq,
+                   COALESCE(e.hash, d.dispatched_hash) AS eff_hash
+            FROM ledger_dispatches d
+            LEFT JOIN ledger_grants g ON g.grant_id = d.grant_id
+            LEFT JOIN ledger_events e ON e.seq = d.reported_seq
+            WHERE (d.reported_seq IS NULL OR d.outcome = 'UNKNOWN')
+              AND (?1 IS NULL OR d.project_id = ?1)
+            ORDER BY eff_seq DESC, d.dispatch_id DESC
+            LIMIT ?2
+            ",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![project_id, limit as i64], |row| {
+            Ok(StoredInboxUnknownOutcome {
+                dispatch_id: row.get(0)?,
+                grant_id: row.get(1)?,
+                logical_operation_id: row.get(2)?,
+                project_id: row.get(3)?,
+                mission_id: row.get(4)?,
+                effect_class: row.get(5)?,
+                exact_target: row.get(6)?,
+                execution_identity: row.get(7)?,
+                replay_class: row.get(8)?,
+                fencing_epoch: row.get::<_, i64>(9)? as u64,
+                outcome_state: row.get(10)?,
+                content_observation: row.get(11)?,
+                retry_safety: row.get(12)?,
+                ledger_seq: row.get::<_, i64>(13)? as u64,
+                ledger_hash: row.get(14)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_inbox_expired_items(
+        &self,
+        project_id: Option<&str>,
+        now_ms: u64,
+        limit: usize,
+    ) -> Result<Vec<StoredInboxExpiredItem>, LedgerStoreError> {
+        let mut stmt = self.conn.prepare(
+            "
+            SELECT item_id, item_kind, project_id, effect_class, exact_target, expired_at_ms, ledger_seq, ledger_hash
+            FROM (
+              SELECT grant_id AS item_id,
+                     'proposal' AS item_kind,
+                     project_id,
+                     effect_class,
+                     exact_target,
+                     expires_at_ms AS expired_at_ms,
+                     created_seq AS ledger_seq,
+                     created_hash AS ledger_hash
+              FROM ledger_grants
+              WHERE decision = 'REQUIRE_APPROVAL'
+                AND revoked = 0
+                AND expires_at_ms IS NOT NULL
+                AND expires_at_ms < ?1
+                AND (?2 IS NULL OR project_id = ?2)
+              UNION ALL
+              SELECT c.challenge_id AS item_id,
+                     'challenge' AS item_kind,
+                     COALESCE(NULLIF(e.project_id, ''), '_core') AS project_id,
+                     COALESCE(NULLIF(c.effect_class, ''), c.op_kind) AS effect_class,
+                     COALESCE(NULLIF(c.exact_target, ''), c.rp_id) AS exact_target,
+                     c.expires_at_ms AS expired_at_ms,
+                     e.seq AS ledger_seq,
+                     e.hash AS ledger_hash
+              FROM ledger_approval_challenges c
+              INNER JOIN ledger_events e
+                ON e.kind = 'approval.challenge_prepared' AND e.subject_id = c.challenge_id
+              WHERE c.consumed_seq IS NULL
+                AND c.expires_at_ms < ?1
+                AND (?2 IS NULL OR COALESCE(NULLIF(e.project_id, ''), '_core') = ?2)
+            )
+            ORDER BY expired_at_ms DESC, ledger_seq DESC
+            LIMIT ?3
+            ",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![now_ms as i64, project_id, limit as i64],
+            |row| {
+                Ok(StoredInboxExpiredItem {
+                    item_id: row.get(0)?,
+                    item_kind: row.get(1)?,
+                    project_id: row.get(2)?,
+                    effect_class: row.get(3)?,
+                    exact_target: row.get(4)?,
+                    expired_at_ms: row.get::<_, i64>(5)? as u64,
+                    ledger_seq: row.get::<_, i64>(6)? as u64,
+                    ledger_hash: row.get(7)?,
+                })
+            },
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_inbox_recent_outcomes(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<StoredInboxOutcomeRecord>, LedgerStoreError> {
+        let mut stmt = self.conn.prepare(
+            "
+            SELECT record_id, record_kind, project_id, mission_id, effect_class, exact_target, status, replay_class, ledger_seq, ledger_hash
+            FROM (
+              SELECT d.dispatch_id AS record_id,
+                     'dispatch' AS record_kind,
+                     d.project_id,
+                     COALESCE(g.mission_id, '') AS mission_id,
+                     d.effect_class,
+                     d.exact_target,
+                     d.outcome AS status,
+                     d.replay_class,
+                     d.reported_seq AS ledger_seq,
+                     COALESCE(e.hash, d.dispatched_hash) AS ledger_hash
+              FROM ledger_dispatches d
+              LEFT JOIN ledger_grants g ON g.grant_id = d.grant_id
+              LEFT JOIN ledger_events e ON e.seq = d.reported_seq
+              WHERE d.reported_seq IS NOT NULL
+                AND d.outcome IS NOT NULL
+                AND d.outcome != 'UNKNOWN'
+                AND (?1 IS NULL OR d.project_id = ?1)
+              UNION ALL
+              SELECT g.grant_id AS record_id,
+                     'grant' AS record_kind,
+                     g.project_id,
+                     g.mission_id,
+                     g.effect_class,
+                     g.exact_target,
+                     CASE WHEN g.revoked = 1 THEN 'REVOKED' ELSE g.decision END AS status,
+                     g.replay_class,
+                     g.created_seq AS ledger_seq,
+                     g.created_hash AS ledger_hash
+              FROM ledger_grants g
+              WHERE (g.decision = 'DENY' OR g.revoked = 1)
+                AND (?1 IS NULL OR g.project_id = ?1)
+            )
+            ORDER BY ledger_seq DESC, record_id DESC
+            LIMIT ?2
+            ",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![project_id, limit as i64], |row| {
+            Ok(StoredInboxOutcomeRecord {
+                record_id: row.get(0)?,
+                record_kind: row.get(1)?,
+                project_id: row.get(2)?,
+                mission_id: row.get(3)?,
+                effect_class: row.get(4)?,
+                exact_target: row.get(5)?,
+                status: row.get(6)?,
+                replay_class: row.get(7)?,
+                ledger_seq: row.get::<_, i64>(8)? as u64,
+                ledger_hash: row.get(9)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 }
 
