@@ -2381,16 +2381,27 @@ fn op_resolve(
 }
 
 pub(crate) fn is_subagent_principal(principal_id: &str) -> bool {
-    principal_id.contains(":subagent:") || principal_id.starts_with("subagent:")
+    let norm = principal_id.trim().to_ascii_lowercase();
+    norm.contains(":subagent:") || norm.starts_with("subagent:")
+}
+
+pub(crate) fn is_reviewer_readonly_principal(principal_id: &str) -> bool {
+    let norm = principal_id.trim().to_ascii_lowercase();
+    norm.starts_with("review:")
+        || norm.starts_with("reviewer:")
+        || norm.contains(":review:")
+        || norm.contains(":reviewer:")
 }
 
 fn ensure_subagent_once_only_scope(
     principal_id: &str,
     scope: ApprovalScope,
 ) -> Result<(), EffectError> {
-    if is_subagent_principal(principal_id) && scope != ApprovalScope::Once {
+    if (is_subagent_principal(principal_id) || is_reviewer_readonly_principal(principal_id))
+        && scope != ApprovalScope::Once
+    {
         return Err(EffectError::InvalidGrant(
-            "subagent principals may only receive `once` scope grants (`POL-03` / Wave2C4-P3)"
+            "subagent and reviewer principals may only receive `once` scope grants (`POL-03` / Wave2C4-P3)"
                 .to_string(),
         ));
     }

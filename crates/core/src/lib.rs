@@ -60,9 +60,9 @@ pub use core_mode::{
 pub use effect_engine::{
     ContentObservation, EffectError, ExecutionOutcome, ReplayClass as EffectReplayClass,
     compute_allow_grant_id, dispatch_effect, list_grants, list_open_dispatches, propose_effect,
-    reconcile_effects, reconcile_effects_with_controls, report_effect,
-    resolve_approved_proposal_in_tx_args, resolve_approved_proposal_in_tx_args_with_expiry,
-    revoke_grants, set_project_policy,
+    propose_effect_with_reviewer_floor_control, reconcile_effects, reconcile_effects_with_controls,
+    report_effect, resolve_approved_proposal_in_tx_args,
+    resolve_approved_proposal_in_tx_args_with_expiry, revoke_grants, set_project_policy,
 };
 pub use effect_spike::{
     DecisionKind, DispatchRequest, DispatchResult, EFFECT_CLASS_ACP_FS_WRITE,

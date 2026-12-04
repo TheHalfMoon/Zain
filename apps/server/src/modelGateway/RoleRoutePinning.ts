@@ -17,6 +17,8 @@ export class Pol03ViolationError extends Schema.TaggedError<Pol03ViolationError>
   },
 ) {}
 
+export const isPol03ViolationError = Schema.is(Pol03ViolationError);
+
 export interface Pol03BypassFlags {
   readonly skipPol03CheckForTest?: boolean | undefined;
 }
@@ -117,6 +119,45 @@ export interface EnforceRoleIndependenceInput {
   readonly reviewer?: RoleRouteCandidate | undefined;
 }
 
+function normalizeOptionalEndpoint(raw?: string | null): string | null {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = raw.trim().replace(/\/+$/, "").toLowerCase();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function inlineCandidateConflictsWithPin(
+  candidate: RoleRouteCandidate,
+  pin: {
+    readonly routeId: string;
+    readonly providerFamily: string;
+    readonly canonicalModel: string;
+    readonly endpointUrl?: string | null | undefined;
+    readonly accountRef?: string | null | undefined;
+  },
+): string | null {
+  if (candidate.routeId.trim().toLowerCase() !== pin.routeId.trim().toLowerCase()) {
+    return `routeId '${candidate.routeId}' != stored '${pin.routeId}'`;
+  }
+  if (candidate.providerFamily.trim().toLowerCase() !== pin.providerFamily.trim().toLowerCase()) {
+    return `providerFamily '${candidate.providerFamily}' != stored '${pin.providerFamily}'`;
+  }
+  const candidateCanonical = canonicalizeModelSlugTs(candidate.modelId);
+  if (candidateCanonical !== pin.canonicalModel) {
+    return `model '${candidateCanonical}' != stored '${pin.canonicalModel}'`;
+  }
+  const pinEp = normalizeOptionalEndpoint(pin.endpointUrl);
+  const candEp = normalizeOptionalEndpoint(candidate.endpointUrl);
+  if (pinEp !== null && candEp !== null && candEp !== pinEp) {
+    return `endpointUrl '${candEp}' != stored '${pinEp}'`;
+  }
+  const pinAcct = (pin.accountRef ?? "").trim().toLowerCase();
+  const candAcct = (candidate.accountRef ?? "").trim().toLowerCase();
+  if (pinAcct.length > 0 && candAcct.length > 0 && candAcct !== pinAcct) {
+    return `accountRef '${candAcct}' != stored '${pinAcct}'`;
+  }
+  return null;
+}
+
 export const enforceReviewerBuilderIndependence = Effect.fn(
   "RoleRoutePinning.enforceReviewerBuilderIndependence",
 )(function* (
@@ -133,9 +174,36 @@ export const enforceReviewerBuilderIndependence = Effect.fn(
     };
   }
 
+  const bridge = yield* CoreBridgeService;
+  const pinList = yield* bridge.listRolePins({ projectId: input.projectId });
+  const storedBuilder = pinList.pins.find((p) => p.role === "builder");
+  const storedReviewer = pinList.pins.find((p) => p.role === "reviewer");
+
+  // [P0]-2: Stored Core role pins must never be shadowed by caller-supplied inline candidates.
+  if (storedBuilder !== undefined && input.builder !== undefined) {
+    const mismatch = inlineCandidateConflictsWithPin(input.builder, storedBuilder);
+    if (mismatch !== null) {
+      return yield* new Pol03ViolationError({
+        projectId: input.projectId,
+        reasonCode: "POL03_ROLE_PIN_MISMATCH",
+        message: `Inline builder candidate conflicts with stored Core builder role pin (${mismatch})`,
+      });
+    }
+  }
+  if (storedReviewer !== undefined && input.reviewer !== undefined) {
+    const mismatch = inlineCandidateConflictsWithPin(input.reviewer, storedReviewer);
+    if (mismatch !== null) {
+      return yield* new Pol03ViolationError({
+        projectId: input.projectId,
+        reasonCode: "POL03_ROLE_PIN_MISMATCH",
+        message: `Inline reviewer candidate conflicts with stored Core reviewer role pin (${mismatch})`,
+      });
+    }
+  }
+
   const verifyPayload: RolePinVerifyInput = {
     projectId: input.projectId,
-    ...(input.builder !== undefined
+    ...(storedBuilder === undefined && input.builder !== undefined
       ? {
           builderRouteId: input.builder.routeId,
           builderProviderFamily: input.builder.providerFamily,
@@ -148,7 +216,7 @@ export const enforceReviewerBuilderIndependence = Effect.fn(
             : {}),
         }
       : {}),
-    ...(input.reviewer !== undefined
+    ...(storedReviewer === undefined && input.reviewer !== undefined
       ? {
           reviewerRouteId: input.reviewer.routeId,
           reviewerProviderFamily: input.reviewer.providerFamily,
@@ -163,7 +231,6 @@ export const enforceReviewerBuilderIndependence = Effect.fn(
       : {}),
   };
 
-  const bridge = yield* CoreBridgeService;
   const result = yield* bridge.verifyRoleIndependence(verifyPayload);
   if (!result.independent) {
     return yield* new Pol03ViolationError({

@@ -24,10 +24,14 @@ import {
 } from "@thehalfmoon/contracts";
 import type { ReviewGuideStackLayer } from "@thehalfmoon/provider-core/server/textGeneration";
 import { resolveProjectSettings } from "@thehalfmoon/shared/projectSettings";
+import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
 import * as ServerConfig from "../config.ts";
-import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
+import {
+  CoreBridgeService,
+  isCoreBridgeMediationEnforced,
+} from "../coreBridge/CoreBridgeService.ts";
 import * as ModelRouteGate from "../modelGateway/ModelRouteGate.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -397,13 +401,31 @@ const make = Effect.gen(function* () {
     const bridgeAvailable = Option.isSome(effectiveCoreBridge)
       ? yield* effectiveCoreBridge.value.isAvailable
       : false;
+    const maybeEnv = yield* Effect.serviceOption(HostProcess.Environment);
+    const envMediationEnforced =
+      Option.isSome(maybeEnv) &&
+      (maybeEnv.value.ZAIN_REQUIRE_CORE_MEDIATION === "1" ||
+        maybeEnv.value.ZAIN_PACKAGED_RELEASE === "1");
+    const bridgeMediationEnforced = Option.isSome(effectiveCoreBridge)
+      ? yield* isCoreBridgeMediationEnforced(effectiveCoreBridge.value)
+      : false;
+    const mediationEnforced = envMediationEnforced || bridgeMediationEnforced;
+    const callRouteGate = yield* Effect.serviceOption(ModelRouteGate.ModelRouteGate);
+    const effectiveRouteGate = Option.orElse(callRouteGate, () => capturedRouteGate);
+    const selectedProvider = providers.find(
+      (candidate) => candidate.instanceId === modelSelection.instanceId,
+    );
+    const driverKind = selectedProvider?.driver ?? String(modelSelection.instanceId);
+
+    if (mediationEnforced && !bridgeAvailable) {
+      return yield* new PullRequestOperationError({
+        operation: "generateReviewGuide",
+        detail:
+          "POL03_CORE_UNAVAILABLE: Core mediation required to verify reviewer!=builder independence before generating review guide.",
+      });
+    }
+
     if (Option.isSome(effectiveCoreBridge) && bridgeAvailable) {
-      const callRouteGate = yield* Effect.serviceOption(ModelRouteGate.ModelRouteGate);
-      const effectiveRouteGate = Option.orElse(callRouteGate, () => capturedRouteGate);
-      const selectedProvider = providers.find(
-        (candidate) => candidate.instanceId === modelSelection.instanceId,
-      );
-      const driverKind = selectedProvider?.driver ?? String(modelSelection.instanceId);
       const pinList = yield* effectiveCoreBridge.value
         .listRolePins({ projectId: input.projectId })
         .pipe(
@@ -452,6 +474,25 @@ const make = Effect.gen(function* () {
           ),
         );
       }
+    } else if (Option.isSome(effectiveRouteGate)) {
+      yield* effectiveRouteGate.value
+        .authorizeBeforeNetwork({
+          driverKind,
+          providerInstanceId: modelSelection.instanceId,
+          projectId: input.projectId,
+          modelId: modelSelection.model,
+          accountRef: `instance:${modelSelection.instanceId}`,
+        })
+        .pipe(
+          Effect.mapError(
+            (err) =>
+              new PullRequestOperationError({
+                operation: "generateReviewGuide",
+                detail: err.message,
+                cause: err,
+              }),
+          ),
+        );
     }
     const { generated, change } = yield* checkoutHead(
       workspaceRoot,

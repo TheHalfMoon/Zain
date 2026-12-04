@@ -27,7 +27,7 @@ use zain_contracts::{
 use crate::ledger::{LedgerStore, LedgerStoreError, StoredDispatch, StoredGrant, StoredPolicy};
 use crate::policy::{
     ExplicitDecision, PermissionMode, PolicyDecision, PolicyEvalInput, PolicyRule, ProjectPolicy,
-    evaluate_policy,
+    evaluate_policy, evaluate_policy_with_reviewer_floor_flag,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +41,12 @@ impl ReplayClass {
     pub fn classify(effect_class: &str) -> Self {
         if matches!(
             effect_class,
-            "ledger.verify" | "fs.read" | "acp.fs.read_text_file" | "git.status"
+            "ledger.verify"
+                | "fs.read"
+                | "acp.fs.read_text_file"
+                | "git.status"
+                | "review.run"
+                | "review.disposition"
         ) || effect_class.starts_with("read.")
         {
             Self::Safe
@@ -720,6 +725,29 @@ pub fn propose_effect(
         data_root,
         true,
         true,
+        false,
+    )
+}
+
+pub fn propose_effect_with_reviewer_floor_control(
+    store: &mut LedgerStore,
+    protocol_version: ProtocolVersion,
+    fencing_epoch: FencingEpoch,
+    payload: &EffectProposeRequestPayload,
+    principal_wire: &str,
+    data_root: Option<&Path>,
+    skip_reviewer_readonly_floor: bool,
+) -> Result<EffectProposeResponsePayload, EffectError> {
+    propose_effect_impl(
+        store,
+        protocol_version,
+        fencing_epoch,
+        payload,
+        principal_wire,
+        data_root,
+        true,
+        true,
+        skip_reviewer_readonly_floor,
     )
 }
 
@@ -733,12 +761,13 @@ fn propose_effect_impl(
     data_root: Option<&Path>,
     enforce_secret_guard: bool,
     enforce_opid_conflict_guard: bool,
+    skip_reviewer_readonly_floor: bool,
 ) -> Result<EffectProposeResponsePayload, EffectError> {
     let project_id = require_nonempty("project_id", &payload.project_id)?;
     let effect_class = require_nonempty("effect_class", &payload.effect_class)?;
     let exact_target = require_nonempty("exact_target", &payload.exact_target)?;
     let input_digest = require_nonempty("input_digest", &payload.input_digest)?;
-    let scopes = payload.scopes.clone().unwrap_or_default();
+    let mut scopes = payload.scopes.clone().unwrap_or_default();
     let handles = payload.secret_handles.clone().unwrap_or_default();
 
     let mut check_fields: Vec<(&str, &str)> = vec![
@@ -797,6 +826,12 @@ fn propose_effect_impl(
 
     let logical_operation_id = resolve_logical_operation_id(payload, principal_wire)?;
     let caller_principal_id = payload.principal_id.as_deref().unwrap_or(principal_wire);
+    if !skip_reviewer_readonly_floor
+        && crate::approval::is_reviewer_readonly_principal(caller_principal_id)
+        && !scopes.iter().any(|s| s == "review_readonly_session")
+    {
+        scopes.push("review_readonly_session".to_string());
+    }
     let existing = store.get_grant_by_operation(&logical_operation_id)?;
 
     if mediation == "UNMEDIATED"
@@ -816,7 +851,8 @@ fn propose_effect_impl(
     }
 
     if existing.is_none()
-        && crate::approval::is_subagent_principal(caller_principal_id)
+        && (crate::approval::is_subagent_principal(caller_principal_id)
+            || crate::approval::is_reviewer_readonly_principal(caller_principal_id))
         && (scopes
             .iter()
             .any(|s| s == "grant_scope:session" || s == "grant_scope:persistent")
@@ -824,7 +860,7 @@ fn propose_effect_impl(
             || effect_class == "mcp.client.grant")
     {
         return Err(EffectError::InvalidGrant(
-            "subagent principals may only receive `once` scope grants (`POL-03` / Wave2C4-P3)"
+            "subagent and reviewer principals may only receive `once` scope grants (`POL-03` / Wave2C4-P3)"
                 .to_string(),
         ));
     }
@@ -878,14 +914,15 @@ fn propose_effect_impl(
             || caller_principal_id.starts_with("codex:")
             || caller_principal_id.starts_with("acp:")
             || caller_principal_id.starts_with("mcp-client:")
-            || crate::approval::is_subagent_principal(caller_principal_id);
+            || crate::approval::is_subagent_principal(caller_principal_id)
+            || crate::approval::is_reviewer_readonly_principal(caller_principal_id);
         let baseline_policy = load_project_policy(store, project_id)?;
         let baseline_requested_mode = if baseline_policy.has_explicit_store_entry {
             requested_mode
         } else {
             None
         };
-        let baseline_decision = evaluate_policy(
+        let baseline_decision = evaluate_policy_with_reviewer_floor_flag(
             &baseline_policy,
             &PolicyEvalInput {
                 protocol_version,
@@ -896,6 +933,7 @@ fn propose_effect_impl(
                 explicit_decision: None,
                 data_root,
             },
+            skip_reviewer_readonly_floor,
         );
         let baseline_requires_approval =
             matches!(baseline_decision, PolicyDecision::RequireApproval { .. });
@@ -986,7 +1024,7 @@ fn propose_effect_impl(
         )
     } else {
         let policy = load_project_policy(store, project_id)?;
-        let decision = evaluate_policy(
+        let decision = evaluate_policy_with_reviewer_floor_flag(
             &policy,
             &PolicyEvalInput {
                 protocol_version,
@@ -997,6 +1035,7 @@ fn propose_effect_impl(
                 explicit_decision: effective_explicit_decision,
                 data_root,
             },
+            skip_reviewer_readonly_floor,
         );
 
         #[allow(unused_mut)]
@@ -1214,7 +1253,9 @@ fn validate_authorization_grant(
     let is_persistent_grant = parent_scopes.iter().any(|s| s == "grant_scope:persistent");
 
     let persistent_provider_session_matches = |grant_principal: &str, caller_principal: &str| {
-        if crate::approval::is_subagent_principal(caller_principal) {
+        if crate::approval::is_subagent_principal(caller_principal)
+            || crate::approval::is_reviewer_readonly_principal(caller_principal)
+        {
             return false;
         }
         if grant_principal == "*" {
@@ -1229,6 +1270,8 @@ fn validate_authorization_grant(
 
     let is_scoped_mcp_grant = auth_grant.effect_class == "mcp.client.grant"
         && auth_grant.explicit_decision.as_deref() == Some("ALLOW")
+        && !crate::approval::is_subagent_principal(caller_principal_id)
+        && !crate::approval::is_reviewer_readonly_principal(caller_principal_id)
         && caller_principal_id
             .strip_prefix("mcp-client:")
             .is_some_and(|session_id| {
@@ -2181,6 +2224,7 @@ mod tests {
             Some(&dir),
             false,
             true,
+            false,
         )
         .expect("mutation control: disabling secret guard allows raw secret write");
         assert_eq!(bypassed.decision, "ALLOW");
@@ -2233,6 +2277,7 @@ mod tests {
             "desktop_host",
             Some(&dir),
             true,
+            false,
             false,
         )
         .expect("mutation control: disabling OPID-01 guard skips conflict error");

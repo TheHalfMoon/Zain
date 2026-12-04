@@ -396,6 +396,15 @@ fn is_read_only_safe_class(effect_class: &str) -> bool {
     ) || effect_class.starts_with("read.")
 }
 
+/// Effect classes allowed inside a `review_readonly_session` (`ZCR-T17`, `19 §2`).
+pub fn is_allowed_reviewer_session_effect(effect_class: &str) -> bool {
+    matches!(
+        effect_class,
+        "review.disposition" | "fs.read" | "acp.fs.read_text_file" | "git.status"
+    ) || effect_class.starts_with("read.")
+        || effect_class.starts_with("mcp.review.read_broker")
+}
+
 fn is_onedrive_synced_path(exact_target: &str) -> bool {
     let raw_lower = exact_target.replace('\\', "/").to_ascii_lowercase();
     let normalized = lexical_normalize_path(exact_target);
@@ -491,7 +500,7 @@ fn is_protected_profile_descendant(target: &str) -> bool {
 }
 
 pub fn evaluate_policy(policy: &ProjectPolicy, input: &PolicyEvalInput<'_>) -> PolicyDecision {
-    evaluate_policy_with_floor_flags(policy, input, false, false, false)
+    evaluate_policy_all_flags(policy, input, false, false, false, false)
 }
 
 pub fn evaluate_policy_for_mutation_test(
@@ -499,7 +508,22 @@ pub fn evaluate_policy_for_mutation_test(
     input: &PolicyEvalInput<'_>,
     skip_data_root_floor: bool,
 ) -> PolicyDecision {
-    evaluate_policy_with_floor_flags(policy, input, false, false, skip_data_root_floor)
+    evaluate_policy_all_flags(policy, input, false, false, skip_data_root_floor, false)
+}
+
+pub fn evaluate_policy_for_reviewer_mutation_test(
+    policy: &ProjectPolicy,
+    input: &PolicyEvalInput<'_>,
+    skip_reviewer_readonly_floor: bool,
+) -> PolicyDecision {
+    evaluate_policy_all_flags(
+        policy,
+        input,
+        false,
+        false,
+        false,
+        skip_reviewer_readonly_floor,
+    )
 }
 
 #[cfg(test)]
@@ -509,23 +533,50 @@ pub(crate) fn evaluate_policy_impl(
     skip_browser_floor: bool,
     skip_protected_path_floor: bool,
 ) -> PolicyDecision {
-    evaluate_policy_with_floor_flags(
+    evaluate_policy_all_flags(
         policy,
         input,
         skip_browser_floor,
         skip_protected_path_floor,
         false,
+        false,
     )
 }
 
-fn evaluate_policy_with_floor_flags(
+pub(crate) fn evaluate_policy_with_reviewer_floor_flag(
+    policy: &ProjectPolicy,
+    input: &PolicyEvalInput<'_>,
+    skip_reviewer_readonly_floor: bool,
+) -> PolicyDecision {
+    evaluate_policy_all_flags(
+        policy,
+        input,
+        false,
+        false,
+        false,
+        skip_reviewer_readonly_floor,
+    )
+}
+
+fn evaluate_policy_all_flags(
     policy: &ProjectPolicy,
     input: &PolicyEvalInput<'_>,
     skip_browser_floor: bool,
     skip_protected_path_floor: bool,
     skip_data_root_floor: bool,
+    skip_reviewer_readonly_floor: bool,
 ) -> PolicyDecision {
-    // 1. Unconditional safety floor: protected data-root, protected system/synced roots, & browser hard blocks.
+    // 1. Unconditional safety floor: reviewer read-only, data-root, protected roots, & browser hard blocks.
+    if !skip_reviewer_readonly_floor
+        && input.scopes.iter().any(|s| s == "review_readonly_session")
+        && !is_allowed_reviewer_session_effect(input.effect_class)
+    {
+        return PolicyDecision::Deny {
+            reason: "reviewer_readonly_floor: reviewer session cannot write, spawn, or mutate state"
+                .to_string(),
+            rule_id: Some("floor:reviewer_readonly".to_string()),
+        };
+    }
     if !skip_data_root_floor && targets_data_root(input.exact_target, input.scopes, input.data_root)
     {
         return PolicyDecision::Deny {
@@ -620,6 +671,18 @@ fn evaluate_policy_with_floor_flags(
         };
     }
 
+    // 5b. Code Review cloud / secret-screen approval floor (`R14 §5.2`, `19 §2`, `ZCR-T33`).
+    if input.effect_class == "review.run"
+        && input
+            .scopes
+            .iter()
+            .any(|s| s == "cloud_review_egress" || s == "review_secret_screen_hit")
+    {
+        return PolicyDecision::RequireApproval {
+            reason: "cloud_review_or_secret_screen_requires_approval".to_string(),
+        };
+    }
+
     // 6. Per-tool Ask rules take precedence over Allow rules / permissive modes.
     for rule in &policy.rules {
         if rule.effect == RuleEffect::Ask
@@ -629,6 +692,28 @@ fn evaluate_policy_with_floor_flags(
                 reason: format!("ask by rule `{}`", rule.id),
             };
         }
+    }
+
+    if input.effect_class == "review.run"
+        && input.scopes.iter().any(|s| s == "local_review_route")
+    {
+        return PolicyDecision::Allow {
+            reason: "local_review_run_default_allow".to_string(),
+        };
+    }
+
+    if input.effect_class.starts_with("mcp.review.read_broker")
+        && input.scopes.iter().any(|s| s == "review_readonly_session")
+    {
+        return PolicyDecision::Allow {
+            reason: "reviewer_read_broker_default_allow".to_string(),
+        };
+    }
+
+    if input.effect_class == "review.disposition" {
+        return PolicyDecision::Allow {
+            reason: "review_disposition_default_allow".to_string(),
+        };
     }
 
     // 7. Per-tool Allow rules.

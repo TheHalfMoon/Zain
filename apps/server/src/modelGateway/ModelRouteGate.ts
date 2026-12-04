@@ -275,6 +275,8 @@ export type AuthorizeBeforeNetworkInput = {
   readonly projectId?: string;
   readonly modelId?: string;
   readonly accountRef?: string;
+  /** Optional explicit route ID override (e.g. a pinned custom CodeReview route id). */
+  readonly routeIdOverride?: string;
   readonly builderCandidate?: RoleRouteCandidate;
   readonly reviewerCandidate?: RoleRouteCandidate;
 };
@@ -360,43 +362,45 @@ export const authorizeBeforeNetworkWithRegistry = Effect.fn(
           undefined)
         : undefined))
     : undefined;
-  const effectiveRouteId = matchedLocalRoute?.id ?? route.id;
+  const trimmedRouteIdOverride = input.routeIdOverride?.trim();
+  const effectiveRouteId =
+    trimmedRouteIdOverride && trimmedRouteIdOverride.length > 0
+      ? trimmedRouteIdOverride
+      : (matchedLocalRoute?.id ?? route.id);
   if (effectiveUrl && isLocalhostEndpointUrl(effectiveUrl)) {
-    const localRoute = matchedLocalRoute;
-    if (localRoute) {
-      const binding = yield* Effect.promise(async () => {
-        try {
-          return await checkLocalEndpointBinding({
-            baseUrl: effectiveUrl,
-            policy: bindingPolicyFromLocalRoute(localRoute),
-            ...(input.localSessionToken !== undefined
-              ? { presentedSessionToken: input.localSessionToken }
-              : {}),
-            ...(input.resolveLocalListeningProcess !== undefined
-              ? { resolveListeningProcess: input.resolveLocalListeningProcess }
-              : {}),
-          });
-        } catch {
-          return {
-            ok: false as const,
-            reason: `Local endpoint binding refused: listener resolution failed for "${effectiveUrl}"`,
-          };
-        }
-      });
-      if (!binding.ok) {
-        yield* Effect.logWarning("model-gateway.local-endpoint-refused", {
-          routeId: localRoute.id,
-          providerInstanceId: input.providerInstanceId,
-          driverKind: input.driverKind,
-          dataClass,
-          reason: binding.reason,
+    const localRoute = matchedLocalRoute ?? provisionalLocalOpenAiCompatibleRoute();
+    const binding = yield* Effect.promise(async () => {
+      try {
+        return await checkLocalEndpointBinding({
+          baseUrl: effectiveUrl,
+          policy: bindingPolicyFromLocalRoute(localRoute),
+          ...(input.localSessionToken !== undefined
+            ? { presentedSessionToken: input.localSessionToken }
+            : {}),
+          ...(input.resolveLocalListeningProcess !== undefined
+            ? { resolveListeningProcess: input.resolveLocalListeningProcess }
+            : {}),
         });
-        return yield* new ModelRouteAuthorizationError({
-          routeId: localRoute.id,
-          dataClass,
-          reason: binding.reason,
-        });
+      } catch {
+        return {
+          ok: false as const,
+          reason: `Local endpoint binding refused: listener resolution failed for "${effectiveUrl}"`,
+        };
       }
+    });
+    if (!binding.ok) {
+      yield* Effect.logWarning("model-gateway.local-endpoint-refused", {
+        routeId: localRoute.id,
+        providerInstanceId: input.providerInstanceId,
+        driverKind: input.driverKind,
+        dataClass,
+        reason: binding.reason,
+      });
+      return yield* new ModelRouteAuthorizationError({
+        routeId: localRoute.id,
+        dataClass,
+        reason: binding.reason,
+      });
     }
   }
 

@@ -174,6 +174,17 @@ fn fsg01_to_09_object_authority_operations_and_reparse_isolation() {
             ])
             .output()
             && cs_out.status.success()
+            && let Ok(query_out) = Command::new("fsutil.exe")
+                .args([
+                    "file",
+                    "queryCaseSensitiveInfo",
+                    &cs_dir.to_string_lossy(),
+                ])
+                .output()
+            && query_out.status.success()
+            && String::from_utf8_lossy(&query_out.stdout)
+                .to_ascii_lowercase()
+                .contains("is enabled")
         {
             assert!(matches!(
                 gate.write_atomic("csdir/a.txt", b"case-test", None),

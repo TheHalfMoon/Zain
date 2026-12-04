@@ -30,6 +30,15 @@ import * as ServerConfig from "./config.ts";
 import { withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
 import * as CoreApprovalHttp from "./security/approvalHttp.ts";
+import * as ModelRouteGate from "./modelGateway/ModelRouteGate.ts";
+import * as CodeReviewStore from "./persistence/CodeReviewStore.ts";
+import { CodeReviewBypassService } from "./review/CodeReviewBypassService.ts";
+import * as CodeReviewHttp from "./review/CodeReviewHttp.ts";
+import * as CodeReviewService from "./review/CodeReviewService.ts";
+import * as DelegatedReviewer from "./review/DelegatedReviewer.ts";
+import * as LoopbackReviewProxy from "./review/LoopbackReviewProxy.ts";
+import * as ReviewReadBroker from "./review/ReviewReadBroker.ts";
+import * as ReviewSnapshotBuilder from "./review/ReviewSnapshotBuilder.ts";
 import {
   guardHttpResponseWriteErrors,
   rejectRequestsUntilServing,
@@ -791,6 +800,21 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+const layerReviewSharedDeps = Layer.mergeAll(
+  ReviewReadBroker.layer,
+  ReviewSnapshotBuilder.layer,
+  LoopbackReviewProxy.layer,
+  ModelRouteGate.layer,
+  CodeReviewBypassService.strictLayer,
+  layerKnownWorkspaces,
+  ProjectStore.layer,
+).pipe(Layer.provideMerge(CodeReviewStore.layer));
+
+const layerCodeReviewRuntime = CodeReviewService.layer.pipe(
+  Layer.provide(DelegatedReviewer.layer.pipe(Layer.provide(DelegatedReviewer.layerExecutorSdk))),
+  Layer.provide(layerReviewSharedDeps),
+);
+
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -806,6 +830,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
     ServerHttp.layerOtlpTracesProxyRoute,
     CoreApprovalHttp.layer,
+    CodeReviewHttp.layer.pipe(Layer.provide(layerCodeReviewRuntime)),
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,
@@ -826,7 +851,9 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
 ).pipe(
   Layer.provide(
-    PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
+    PullRequestReviewGuideService.layer.pipe(
+      Layer.provide(Layer.merge(PullRequestReviewGuides.layer, ModelRouteGate.layer)),
+    ),
   ),
   // delegate_task to a linked environment, from /mcp and the follower above.
   Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),

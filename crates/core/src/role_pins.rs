@@ -163,6 +163,7 @@ fn has_ascii_digits(s: &str) -> bool {
 fn strip_revision_and_version_suffixes(mut s: String) -> String {
     if let Some((base, rev)) = s.rsplit_once('@')
         && !base.is_empty()
+        && !rev.is_empty()
         && (rev == "latest" || rev.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
     {
         s = base.to_string();
@@ -609,7 +610,29 @@ pub fn verify_role_independence_with_controls(
         payload.reviewer_account_ref.as_deref(),
     )?;
 
-    let outcome = evaluate_pair_independence(builder_pin.as_ref(), reviewer_pin.as_ref(), controls);
+    let mut outcome = evaluate_pair_independence(builder_pin.as_ref(), reviewer_pin.as_ref(), controls);
+    // [P0]-2 defense-in-depth: inline candidates passed alongside existing stored Core pins
+    // cannot weaken/shadow persisted role bindings (`POL03_ROLE_PIN_MISMATCH`).
+    if outcome.independent {
+        for (role_label, cand_opt) in [("builder", builder_pin.as_ref()), ("reviewer", reviewer_pin.as_ref())] {
+            if let (Some(stored), Some(cand)) = (store.get_role_pin(project_id, role_label)?, cand_opt) {
+                if !stored.route_id.eq_ignore_ascii_case(&cand.route_id)
+                    || !stored.provider_family.eq_ignore_ascii_case(&cand.provider_family)
+                    || stored.canonical_model != cand.canonical_model
+                {
+                    outcome = IndependenceOutcome {
+                        independent: false,
+                        reason_code: "POL03_ROLE_PIN_MISMATCH",
+                        detail: format!(
+                            "inline {role_label} candidate `{}` ({}) conflicts with stored Core {role_label} role pin `{}` ({})",
+                            cand.route_id, cand.canonical_model, stored.route_id, stored.canonical_model
+                        ),
+                    };
+                    break;
+                }
+            }
+        }
+    }
     Ok(RolePinVerifyIndependenceResponsePayload {
         project_id: project_id.to_string(),
         independent: outcome.independent,
