@@ -84,3 +84,76 @@ export class ModelGatewayProbeRouteError extends Schema.TaggedError<ModelGateway
     }
   }
 }
+
+export const ModelRoleKind = Schema.Literals(["builder", "reviewer", "planner", "synthesizer"]);
+export type ModelRoleKind = typeof ModelRoleKind.Type;
+
+export const RoleRoutePinSchema = Schema.Struct({
+  projectId: Schema.String,
+  role: ModelRoleKind,
+  routeId: Schema.String,
+  providerFamily: Schema.String,
+  modelId: Schema.String,
+  canonicalModel: Schema.String,
+  endpointUrl: Schema.optionalKey(Schema.String),
+  accountRef: Schema.optionalKey(Schema.String),
+  updatedSeq: Schema.Number,
+});
+export type RoleRoutePin = typeof RoleRoutePinSchema.Type;
+
+export const RolePinSetInputSchema = Schema.Struct({
+  projectId: Schema.String,
+  role: ModelRoleKind,
+  routeId: Schema.String,
+  providerFamily: Schema.String,
+  modelId: Schema.String,
+  endpointUrl: Schema.optionalKey(Schema.String),
+  accountRef: Schema.optionalKey(Schema.String),
+});
+export type RolePinSetInput = typeof RolePinSetInputSchema.Type;
+
+export const RolePinSetResultSchema = Schema.Struct({
+  pin: RoleRoutePinSchema,
+  ledgerSeq: Schema.Number,
+  ledgerHash: Schema.String,
+  fencingEpoch: Schema.Number,
+});
+export type RolePinSetResult = typeof RolePinSetResultSchema.Type;
+
+export const RolePinListRequestSchema = Schema.Struct({
+  projectId: Schema.String,
+});
+export type RolePinListRequest = typeof RolePinListRequestSchema.Type;
+
+export const RolePinListResultSchema = Schema.Struct({
+  projectId: Schema.String,
+  pins: Schema.Array(RoleRoutePinSchema),
+  fencingEpoch: Schema.Number,
+});
+export type RolePinListResult = typeof RolePinListResultSchema.Type;
+
+export const RolePinVerifyInputSchema = Schema.Struct({
+  projectId: Schema.String,
+  builderRouteId: Schema.optionalKey(Schema.String),
+  builderProviderFamily: Schema.optionalKey(Schema.String),
+  builderModelId: Schema.optionalKey(Schema.String),
+  builderEndpointUrl: Schema.optionalKey(Schema.String),
+  builderAccountRef: Schema.optionalKey(Schema.String),
+  reviewerRouteId: Schema.optionalKey(Schema.String),
+  reviewerProviderFamily: Schema.optionalKey(Schema.String),
+  reviewerModelId: Schema.optionalKey(Schema.String),
+  reviewerEndpointUrl: Schema.optionalKey(Schema.String),
+  reviewerAccountRef: Schema.optionalKey(Schema.String),
+});
+export type RolePinVerifyInput = typeof RolePinVerifyInputSchema.Type;
+
+export const RolePinVerifyResultSchema = Schema.Struct({
+  projectId: Schema.String,
+  independent: Schema.Boolean,
+  reasonCode: Schema.String,
+  detail: Schema.String,
+  builderPin: Schema.optionalKey(RoleRoutePinSchema),
+  reviewerPin: Schema.optionalKey(RoleRoutePinSchema),
+  fencingEpoch: Schema.Number,
+});
+export type RolePinVerifyResult = typeof RolePinVerifyResultSchema.Type;

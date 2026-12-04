@@ -18,6 +18,12 @@ import {
   LedgerAnchorResultSchema,
   LedgerVerifyReportSchema,
   LedgerVerifyRequestSchema,
+  RolePinListRequestSchema,
+  RolePinListResultSchema,
+  RolePinSetInputSchema,
+  RolePinSetResultSchema,
+  RolePinVerifyInputSchema,
+  RolePinVerifyResultSchema,
 } from "@thehalfmoon/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -67,6 +73,13 @@ const decodeLedgerVerifyJson = Schema.decodeUnknownEffect(
 const decodeLedgerAnchorJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(LedgerAnchorRequestSchema),
 );
+const decodeRolePinListRequest = Schema.decodeUnknownEffect(RolePinListRequestSchema);
+const decodeRolePinSetJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RolePinSetInputSchema),
+);
+const decodeRolePinVerifyJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RolePinVerifyInputSchema),
+);
 
 const encodeStatus = Schema.encodeSync(Schema.fromJsonString(CoreApprovalStatusSchema));
 const encodeChallengeBundle = Schema.encodeSync(
@@ -83,6 +96,11 @@ const encodeCoreModeStatus = Schema.encodeSync(Schema.fromJsonString(CoreModeSta
 const encodeInboxSnapshot = Schema.encodeSync(Schema.fromJsonString(CoreInboxSnapshotSchema));
 const encodeLedgerVerifyReport = Schema.encodeSync(Schema.fromJsonString(LedgerVerifyReportSchema));
 const encodeLedgerAnchorResult = Schema.encodeSync(Schema.fromJsonString(LedgerAnchorResultSchema));
+const encodeRolePinSetResult = Schema.encodeSync(Schema.fromJsonString(RolePinSetResultSchema));
+const encodeRolePinListResult = Schema.encodeSync(Schema.fromJsonString(RolePinListResultSchema));
+const encodeRolePinVerifyResult = Schema.encodeSync(
+  Schema.fromJsonString(RolePinVerifyResultSchema),
+);
 const encodeErrorResponse = Schema.encodeSync(Schema.fromJsonString(ApprovalErrorResponseSchema));
 
 const CORE_BRIDGE_HTTP_STATUS: Readonly<Record<CoreBridgeFailureReason, number>> = {
@@ -402,6 +420,60 @@ export const layerGrantsRevokeRoute = HttpRouter.add(
   ),
 );
 
+export const layerRolePinsListRoute = HttpRouter.add(
+  "GET",
+  "/api/core/role-pins",
+  makeApprovalRoute(
+    AuthOrchestrationReadScope,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const parsedUrl = requestUrl(request);
+      const searchParams = Option.isSome(parsedUrl)
+        ? parsedUrl.value.searchParams
+        : new URLSearchParams();
+      const rawProjectId = searchParams.get("projectId");
+      const queryPayload = yield* decodeRolePinListRequest({
+        projectId: rawProjectId !== null ? rawProjectId.trim() : "",
+      });
+      const bridge = yield* CoreBridgeService;
+      const response = yield* bridge.listRolePins(queryPayload);
+      return jsonResponse(encodeRolePinListResult(response));
+    }),
+  ),
+);
+
+export const layerRolePinsSetRoute = HttpRouter.add(
+  "POST",
+  "/api/core/role-pins",
+  makeApprovalRoute(
+    AuthOrchestrationOperateScope,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const bodyText = yield* request.text;
+      const input = yield* decodeRolePinSetJson(bodyText);
+      const bridge = yield* CoreBridgeService;
+      const result = yield* bridge.setRolePin(input);
+      return jsonResponse(encodeRolePinSetResult(result));
+    }),
+  ),
+);
+
+export const layerRolePinsVerifyRoute = HttpRouter.add(
+  "POST",
+  "/api/core/role-pins/verify",
+  makeApprovalRoute(
+    AuthOrchestrationReadScope,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const bodyText = yield* request.text;
+      const input = yield* decodeRolePinVerifyJson(bodyText);
+      const bridge = yield* CoreBridgeService;
+      const result = yield* bridge.verifyRoleIndependence(input);
+      return jsonResponse(encodeRolePinVerifyResult(result));
+    }),
+  ),
+);
+
 export const layer = Layer.mergeAll(
   layerApprovalStatusRoute,
   layerApprovalPrepareRoute,
@@ -413,4 +485,7 @@ export const layer = Layer.mergeAll(
   layerLedgerAnchorRoute,
   layerGrantsListRoute,
   layerGrantsRevokeRoute,
+  layerRolePinsListRoute,
+  layerRolePinsSetRoute,
+  layerRolePinsVerifyRoute,
 );

@@ -23,6 +23,8 @@ pub mod policy;
 pub mod process_host;
 pub mod project;
 pub mod reconcile_contracts;
+pub mod role_pins;
+pub mod s2_cli;
 pub mod state;
 
 pub use fs_gate::{
@@ -37,6 +39,11 @@ pub use process_host::{
 pub use reconcile_contracts::{
     ReconcileMutationControls, ReconciliationEvaluation, evaluate_reconciliation_contract,
     evaluate_reconciliation_contract_with_controls,
+};
+pub use role_pins::{
+    ALLOWED_MODEL_ROLES, RoleIndependenceMutationControls, canonicalize_endpoint,
+    canonicalize_model_slug, list_role_pins, set_role_pin, verify_role_independence,
+    verify_role_independence_with_controls,
 };
 
 pub use approval::{

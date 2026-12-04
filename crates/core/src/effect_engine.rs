@@ -201,16 +201,24 @@ fn contains_raw_secret(value: &str) -> bool {
     for needle in [
         "sk-ant-",
         "sk-proj-",
+        "sk-or-",
+        "sk-svcacct-",
         "ghp_",
         "gho_",
         "ghu_",
         "github_pat_",
         "xoxb-",
         "xoxp-",
+        "xoxe-",
+        "xoxa-",
+        "glpat-",
+        "npm_",
+        "pypi_",
         "bearer ",
         "api_key=",
         "apikey=",
         "secret_key=",
+        "access_token=",
         "password=",
         "-----begin ",
     ] {
@@ -238,8 +246,35 @@ fn contains_raw_secret(value: &str) -> bool {
             return true;
         }
     }
-    if lower.starts_with("sk-") && value.len() >= 20 {
-        return true;
+    let lower_bytes = lower.as_bytes();
+    for (idx, _) in lower.match_indices("sk-") {
+        if idx == 0 || !lower_bytes[idx - 1].is_ascii_alphanumeric() {
+            let tok_len = lower_bytes[idx + 3..]
+                .iter()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                .count();
+            if tok_len >= 12 {
+                return true;
+            }
+        }
+    }
+    let val_bytes = value.as_bytes();
+    for (idx, _) in value.match_indices("eyJ") {
+        if idx == 0 || !val_bytes[idx - 1].is_ascii_alphanumeric() {
+            let hdr_len = val_bytes[idx..]
+                .iter()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                .count();
+            if hdr_len >= 10 && value[idx + hdr_len..].starts_with(".eyJ") {
+                let pay_len = val_bytes[idx + hdr_len + 1..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    .count();
+                if pay_len >= 10 {
+                    return true;
+                }
+            }
+        }
     }
     if let Some(scheme_pos) = lower.find("://") {
         let rest = &lower[scheme_pos + 3..];
@@ -275,7 +310,7 @@ fn validate_secret_handle(handle: &str) -> Result<(), EffectError> {
     Ok(())
 }
 
-fn validate_no_raw_secrets(fields: &[(&str, &str)], handles: &[String]) -> Result<(), EffectError> {
+pub(crate) fn validate_no_raw_secrets(fields: &[(&str, &str)], handles: &[String]) -> Result<(), EffectError> {
     for (name, val) in fields {
         if contains_raw_secret(val) {
             return Err(EffectError::SecretBoundaryViolation(format!(
@@ -781,6 +816,20 @@ fn propose_effect_impl(
     }
 
     if existing.is_none()
+        && crate::approval::is_subagent_principal(caller_principal_id)
+        && (scopes
+            .iter()
+            .any(|s| s == "grant_scope:session" || s == "grant_scope:persistent")
+            || effect_class.starts_with("provider.grant.")
+            || effect_class == "mcp.client.grant")
+    {
+        return Err(EffectError::InvalidGrant(
+            "subagent principals may only receive `once` scope grants (`POL-03` / Wave2C4-P3)"
+                .to_string(),
+        ));
+    }
+
+    if existing.is_none()
         && scopes.iter().any(|s| s == "outside_mcp_write")
         && payload.authorization_grant_id.is_none()
         && explicit_decision == Some(ExplicitDecision::Allow)
@@ -828,7 +877,8 @@ fn propose_effect_impl(
             || caller_principal_id.starts_with("claude:")
             || caller_principal_id.starts_with("codex:")
             || caller_principal_id.starts_with("acp:")
-            || caller_principal_id.starts_with("mcp-client:");
+            || caller_principal_id.starts_with("mcp-client:")
+            || crate::approval::is_subagent_principal(caller_principal_id);
         let baseline_policy = load_project_policy(store, project_id)?;
         let baseline_requested_mode = if baseline_policy.has_explicit_store_entry {
             requested_mode
@@ -1164,7 +1214,7 @@ fn validate_authorization_grant(
     let is_persistent_grant = parent_scopes.iter().any(|s| s == "grant_scope:persistent");
 
     let persistent_provider_session_matches = |grant_principal: &str, caller_principal: &str| {
-        if caller_principal.contains(":subagent:") {
+        if crate::approval::is_subagent_principal(caller_principal) {
             return false;
         }
         if grant_principal == "*" {

@@ -456,6 +456,7 @@ pub enum Capability {
     LedgerAnchor,
     InboxQuery,
     GrantManage,
+    RolePinManage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1825,6 +1826,100 @@ pub struct GrantRevokeResponsePayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleRoutePinWire {
+    pub project_id: String,
+    pub role: String,
+    pub route_id: String,
+    pub provider_family: String,
+    pub model_id: String,
+    pub canonical_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_ref: Option<String>,
+    pub updated_seq: u64,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RolePinSetRequestPayload {
+    pub project_id: String,
+    pub role: String,
+    pub route_id: String,
+    pub provider_family: String,
+    pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RolePinSetResponsePayload {
+    pub pin: RoleRoutePinWire,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+    pub fencing_epoch: u64,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RolePinListRequestPayload {
+    pub project_id: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RolePinListResponsePayload {
+    pub project_id: String,
+    #[serde(default)]
+    pub pins: Vec<RoleRoutePinWire>,
+    pub fencing_epoch: u64,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RolePinVerifyIndependenceRequestPayload {
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_route_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_provider_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_endpoint_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_account_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_route_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_provider_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_endpoint_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_account_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RolePinVerifyIndependenceResponsePayload {
+    pub project_id: String,
+    pub independent: bool,
+    pub reason_code: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_pin: Option<RoleRoutePinWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_pin: Option<RoleRoutePinWire>,
+    pub fencing_epoch: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum RequestEnvelope {
     Health(RequestFields<HealthRequestPayload>),
@@ -1863,6 +1958,12 @@ pub enum RequestEnvelope {
     GrantList(RequestFields<GrantListRequestPayload>),
     #[serde(rename = "grant.revoke")]
     GrantRevoke(RequestFields<GrantRevokeRequestPayload>),
+    #[serde(rename = "role.pin.set")]
+    RolePinSet(RequestFields<RolePinSetRequestPayload>),
+    #[serde(rename = "role.pin.list")]
+    RolePinList(RequestFields<RolePinListRequestPayload>),
+    #[serde(rename = "role.pin.verify_independence")]
+    RolePinVerifyIndependence(RequestFields<RolePinVerifyIndependenceRequestPayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1905,6 +2006,12 @@ pub enum ResponseEnvelope {
     GrantList(ResponseFields<GrantListResponsePayload>),
     #[serde(rename = "grant.revoke")]
     GrantRevoke(ResponseFields<GrantRevokeResponsePayload>),
+    #[serde(rename = "role.pin.set")]
+    RolePinSet(ResponseFields<RolePinSetResponsePayload>),
+    #[serde(rename = "role.pin.list")]
+    RolePinList(ResponseFields<RolePinListResponsePayload>),
+    #[serde(rename = "role.pin.verify_independence")]
+    RolePinVerifyIndependence(ResponseFields<RolePinVerifyIndependenceResponsePayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

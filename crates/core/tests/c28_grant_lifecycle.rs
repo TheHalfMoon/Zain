@@ -28,8 +28,9 @@ use zain_contracts::{
 };
 use zain_core::approval_crypto::encode_hex;
 use zain_core::{
-    EffectError, LedgerStore, RP_ID_A2_DESKTOP, approval_op, dispatch_effect, list_grants,
-    propose_effect, revoke_grants, set_project_policy,
+    ApprovalMutationControls, EffectError, LedgerStore, RP_ID_A2_DESKTOP, approval_op,
+    approval_op_with_controls, dispatch_effect, list_grants, propose_effect, revoke_grants,
+    set_project_policy,
 };
 
 static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(1);
@@ -933,5 +934,279 @@ fn c28_wire_protocol_v1_rejects_and_v2_serves_grant_list_and_revoke() {
     drop(child.stdin.take());
     let _ = child.kill();
     let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn c28_subagent_principal_rejects_session_and_persistent_scopes_but_allows_once() {
+    let root = unique_dir("subagent-scope");
+    let mut store = LedgerStore::open(&root).expect("open store");
+    let project_id = "proj-c28-subagent";
+    let epoch = FencingEpoch::new(1);
+    make_manual_shell_policy(&mut store, project_id);
+    let mut a2_dev = enroll_a2_device(&mut store, &root, epoch, "cred-c28-subagent-a2");
+
+    for (idx, principal) in ["claude:subagent:worker-1", "subagent:worker-2"]
+        .into_iter()
+        .enumerate()
+    {
+        let prop = propose_shell(
+            &mut store,
+            project_id,
+            &format!("op-subagent-{idx}"),
+            "git status",
+            principal,
+            None,
+            None,
+            epoch,
+            &root,
+        )
+        .expect("propose subagent shell");
+
+        for disallowed_scope in ["session", "persistent"] {
+            let err = approval_op(
+                &mut store,
+                ProtocolVersion::V2,
+                epoch,
+                &ApprovalRequestPayload {
+                    op: "prepare".to_string(),
+                    op_kind: Some("approve".to_string()),
+                    proposal_id: prop.proposal_id.clone(),
+                    scope: Some(disallowed_scope.to_string()),
+                    ..Default::default()
+                },
+                "desktop_host",
+                Some(&root),
+            )
+            .expect_err("Wave2C4-P3: subagent principal must reject non-once scope");
+            assert!(matches!(err, EffectError::InvalidGrant(_)));
+        }
+
+        let prep_once = approval_op(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &ApprovalRequestPayload {
+                op: "prepare".to_string(),
+                op_kind: Some("approve".to_string()),
+                proposal_id: prop.proposal_id.clone(),
+                scope: Some("once".to_string()),
+                ..Default::default()
+            },
+            "desktop_host",
+            Some(&root),
+        )
+        .expect("prepare once scope for subagent");
+
+        // Defense in depth: op_resolve must also refuse non-once effective scope even if drop_scope_from_challenge is set.
+        let assert_once = a2_dev.build_assertion(
+            prep_once.challenge_base64url.as_deref().unwrap(),
+            None,
+            None,
+            true,
+        );
+        let tampered_err = approval_op_with_controls(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &ApprovalRequestPayload {
+                op: "resolve".to_string(),
+                challenge_id: prep_once.challenge_id,
+                scope: Some("session".to_string()),
+                assertion: Some(assert_once.clone()),
+                ..Default::default()
+            },
+            "desktop_host",
+            Some(&root),
+            &ApprovalMutationControls {
+                drop_scope_from_challenge: true,
+                ..ApprovalMutationControls::STRICT
+            },
+        )
+        .expect_err("op_resolve must reject non-once scope for subagent principals");
+        assert!(matches!(tampered_err, EffectError::InvalidGrant(_)));
+
+        // Re-prepare cleanly (previous failed after check before mark-used? Still generate fresh assertion on valid challenge).
+        let prep_valid = approval_op(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &ApprovalRequestPayload {
+                op: "prepare".to_string(),
+                op_kind: Some("approve".to_string()),
+                proposal_id: prop.proposal_id.clone(),
+                scope: Some("once".to_string()),
+                ..Default::default()
+            },
+            "desktop_host",
+            Some(&root),
+        )
+        .expect("prepare valid once scope");
+        let valid_assertion = a2_dev.build_assertion(
+            prep_valid.challenge_base64url.as_deref().unwrap(),
+            None,
+            None,
+            true,
+        );
+        let resolved = approval_op(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &ApprovalRequestPayload {
+                op: "resolve".to_string(),
+                challenge_id: prep_valid.challenge_id,
+                scope: Some("once".to_string()),
+                assertion: Some(valid_assertion),
+                ..Default::default()
+            },
+            "desktop_host",
+            Some(&root),
+        )
+        .expect("resolve once scope for subagent");
+        assert_eq!(resolved.scope.as_deref(), Some("once"));
+    }
+
+    // IRP-1 [P1] #1a/#1b: direct effect.propose MUST refuse subagent session/standing grants even under skip/auto modes.
+    for subagent_principal in ["subagent:worker-2", "acp:session:t1:subagent:worker-3"] {
+        let session_scope_err = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &EffectProposeRequestPayload {
+                project_id: project_id.to_string(),
+                logical_operation_id: format!("op-dir-sess-{subagent_principal}"),
+                effect_class: "fs.write".to_string(),
+                exact_target: "src/lib.rs".to_string(),
+                input_digest: sha256_hex_str("src/lib.rs"),
+                principal_id: Some(subagent_principal.to_string()),
+                mission_id: Some("mission-c28".to_string()),
+                client_operation_key: None,
+                attempt_id: Some("1".to_string()),
+                mediation: Some("MEDIATED".to_string()),
+                permission_mode: Some("skip".to_string()),
+                scopes: Some(vec!["grant_scope:session".to_string()]),
+                secret_handles: Some(Vec::new()),
+                explicit_decision: Some("ALLOW".to_string()),
+                authorization_grant_id: None,
+                ttl_ms: None,
+            },
+            "desktop_host",
+            Some(&root),
+        )
+        .expect_err("subagent effect.propose with grant_scope:session must fail");
+        assert!(matches!(session_scope_err, EffectError::InvalidGrant(_)));
+
+        let standing_grant_err = propose_effect(
+            &mut store,
+            ProtocolVersion::V2,
+            epoch,
+            &EffectProposeRequestPayload {
+                project_id: project_id.to_string(),
+                logical_operation_id: format!("op-dir-stand-{subagent_principal}"),
+                effect_class: "provider.grant.shell.exec".to_string(),
+                exact_target: "git status".to_string(),
+                input_digest: sha256_hex_str("git status"),
+                principal_id: Some(subagent_principal.to_string()),
+                mission_id: Some("mission-c28".to_string()),
+                client_operation_key: None,
+                attempt_id: Some("1".to_string()),
+                mediation: Some("MEDIATED".to_string()),
+                permission_mode: Some("skip".to_string()),
+                scopes: None,
+                secret_handles: Some(Vec::new()),
+                explicit_decision: None,
+                authorization_grant_id: None,
+                ttl_ms: None,
+            },
+            "desktop_host",
+            Some(&root),
+        )
+        .expect_err("subagent effect.propose with provider.grant.* must fail");
+        assert!(matches!(standing_grant_err, EffectError::InvalidGrant(_)));
+    }
+
+    // IRP-1 [P1] #1c: wildcard "*" persistent provider grant must NOT match "subagent:*" or ":subagent:".
+    let prop_wildcard = propose_shell(
+        &mut store,
+        project_id,
+        "op-wildcard-pers",
+        "cargo check",
+        "*",
+        None,
+        None,
+        epoch,
+        &root,
+    )
+    .expect("propose wildcard parent");
+    let prep_wildcard = approval_op(
+        &mut store,
+        ProtocolVersion::V2,
+        epoch,
+        &ApprovalRequestPayload {
+            op: "prepare".to_string(),
+            op_kind: Some("approve".to_string()),
+            proposal_id: prop_wildcard.proposal_id,
+            scope: Some("persistent".to_string()),
+            ..Default::default()
+        },
+        "desktop_host",
+        Some(&root),
+    )
+    .expect("prepare wildcard persistent");
+    let assert_wildcard = a2_dev.build_assertion(
+        prep_wildcard.challenge_base64url.as_deref().unwrap(),
+        None,
+        None,
+        true,
+    );
+    let wildcard_grant_id = approval_op(
+        &mut store,
+        ProtocolVersion::V2,
+        epoch,
+        &ApprovalRequestPayload {
+            op: "resolve".to_string(),
+            challenge_id: prep_wildcard.challenge_id,
+            scope: Some("persistent".to_string()),
+            assertion: Some(assert_wildcard),
+            ..Default::default()
+        },
+        "desktop_host",
+        Some(&root),
+    )
+    .expect("resolve wildcard persistent")
+    .scoped_grant_id
+    .expect("wildcard scoped grant id");
+
+    let non_subagent_allowed = propose_shell(
+        &mut store,
+        project_id,
+        "op-wildcard-non-sub",
+        "cargo check",
+        "claude:session:allowed",
+        None,
+        Some(&wildcard_grant_id),
+        epoch,
+        &root,
+    )
+    .expect("non-subagent session may use wildcard persistent grant");
+    assert_eq!(non_subagent_allowed.decision, "ALLOW");
+
+    for subagent_caller in ["subagent:worker-2", "claude:subagent:worker-1"] {
+        let sub_err = propose_shell(
+            &mut store,
+            project_id,
+            &format!("op-wildcard-refused-{subagent_caller}"),
+            "cargo check",
+            subagent_caller,
+            None,
+            Some(&wildcard_grant_id),
+            epoch,
+            &root,
+        )
+        .expect_err("subagent caller must NEVER inherit wildcard persistent provider grant");
+        assert!(matches!(sub_err, EffectError::InvalidGrant(_)));
+    }
+
+    drop(store);
     let _ = std::fs::remove_dir_all(&root);
 }

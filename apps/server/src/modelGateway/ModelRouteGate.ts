@@ -3,10 +3,23 @@
  * Classifies project data (floor private-code) and refuses unauthorized routes before network.
  */
 
+import type { ModelRoleKind } from "@thehalfmoon/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+
+import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
+import {
+  canonicalizeModelSlugTs,
+  enforceReviewerBuilderIndependence,
+  Pol03ViolationError,
+  RoleRoutePinningBypassService,
+  type RoleRouteCandidate,
+} from "./RoleRoutePinning.ts";
+
+const isPol03ViolationError = Schema.is(Pol03ViolationError);
 
 import {
   sharedModelRouteBudgetTracker,
@@ -257,6 +270,13 @@ export type AuthorizeBeforeNetworkInput = {
   readonly localSessionToken?: string | null;
   /** Injected localhost listener resolver (tests); production uses Windows netstat. */
   readonly resolveLocalListeningProcess?: LocalListeningProcessResolver;
+  /** Optional POL-03 role-pinning metadata (enforced fail-closed when `role === "reviewer"`). */
+  readonly role?: ModelRoleKind;
+  readonly projectId?: string;
+  readonly modelId?: string;
+  readonly accountRef?: string;
+  readonly builderCandidate?: RoleRouteCandidate;
+  readonly reviewerCandidate?: RoleRouteCandidate;
 };
 
 export interface ModelRouteGateShape {
@@ -332,14 +352,17 @@ export const authorizeBeforeNetworkWithRegistry = Effect.fn(
   // Z-11: localhost OpenAI-compatible listeners must match allowlisted process image
   // (or a per-session token). Spoofed listeners with the wrong image are refused.
   const effectiveUrl = endpoint.effectiveBaseUrl;
+  const listedRoutes = registry.list();
+  const matchedLocalRoute = effectiveUrl
+    ? (findLocalRouteForBaseUrl(effectiveUrl, listedRoutes) ??
+      (isLocalhostEndpointUrl(effectiveUrl)
+        ? (findLocalRouteForBaseUrl(effectiveUrl, [provisionalLocalOpenAiCompatibleRoute()]) ??
+          undefined)
+        : undefined))
+    : undefined;
+  const effectiveRouteId = matchedLocalRoute?.id ?? route.id;
   if (effectiveUrl && isLocalhostEndpointUrl(effectiveUrl)) {
-    const listed = registry.list();
-    const localRoute =
-      findLocalRouteForBaseUrl(effectiveUrl, listed) ??
-      (() => {
-        const provisional = provisionalLocalOpenAiCompatibleRoute();
-        return findLocalRouteForBaseUrl(effectiveUrl, [provisional]);
-      })();
+    const localRoute = matchedLocalRoute;
     if (localRoute) {
       const binding = yield* Effect.promise(async () => {
         try {
@@ -392,6 +415,155 @@ export const authorizeBeforeNetworkWithRegistry = Effect.fn(
       dataClass,
       reason: budget.reason,
     });
+  }
+
+  // V-01 (`POL-03`): per-role pinning & bidirectional reviewer-vs-builder independence.
+  if (input.role !== undefined) {
+    const maybePol03Bypass = yield* Effect.serviceOption(RoleRoutePinningBypassService);
+    if (!Option.isSome(maybePol03Bypass) || maybePol03Bypass.value.skipPol03CheckForTest !== true) {
+      const projectId = input.projectId?.trim() ?? "";
+      const modelId = input.modelId?.trim() ?? "";
+      if (input.role === "reviewer" && (projectId.length === 0 || modelId.length === 0)) {
+        return yield* new ModelRouteAuthorizationError({
+          routeId: effectiveRouteId,
+          dataClass,
+          reason:
+            "POL03_MISSING_ROLE_CONTEXT: reviewer route authorization requires projectId and modelId",
+        });
+      }
+      if (projectId.length > 0 && modelId.length > 0) {
+        const endpointUrl =
+          matchedLocalRoute !== undefined
+            ? matchedLocalRoute.baseUrl
+            : input.providerConfig?.baseUrl;
+        const candidate: RoleRouteCandidate = {
+          routeId: effectiveRouteId,
+          providerFamily: input.driverKind,
+          modelId,
+          ...(endpointUrl !== undefined && endpointUrl !== null ? { endpointUrl } : {}),
+          ...(input.accountRef !== undefined ? { accountRef: input.accountRef } : {}),
+        };
+        const canonicalCandidateModel = canonicalizeModelSlugTs(modelId);
+        const maybeBridge = yield* Effect.serviceOption(CoreBridgeService);
+        const bridgeAvailable = Option.isSome(maybeBridge)
+          ? yield* maybeBridge.value.isAvailable
+          : false;
+        if (Option.isSome(maybeBridge) && bridgeAvailable) {
+          const pinList = yield* maybeBridge.value.listRolePins({ projectId }).pipe(
+            Effect.mapError(
+              (err) =>
+                new ModelRouteAuthorizationError({
+                  routeId: effectiveRouteId,
+                  dataClass,
+                  reason: `POL03_CORE_ERROR: ${err.message}`,
+                }),
+            ),
+          );
+          const selfPin = pinList.pins.find((p) => p.role === input.role);
+          if (selfPin !== undefined) {
+            if (
+              selfPin.routeId.trim().toLowerCase() !== effectiveRouteId.trim().toLowerCase() ||
+              selfPin.canonicalModel !== canonicalCandidateModel
+            ) {
+              return yield* new ModelRouteAuthorizationError({
+                routeId: effectiveRouteId,
+                dataClass,
+                reason: `POL03_ROLE_PIN_MISMATCH: role "${input.role}" is pinned to route "${selfPin.routeId}" (${selfPin.canonicalModel}), refused launch on "${effectiveRouteId}" (${canonicalCandidateModel})`,
+              });
+            }
+          }
+          if (input.role === "reviewer") {
+            yield* enforceReviewerBuilderIndependence({
+              projectId,
+              ...(input.builderCandidate !== undefined ? { builder: input.builderCandidate } : {}),
+              reviewer: candidate,
+            }).pipe(
+              Effect.provideService(CoreBridgeService, maybeBridge.value),
+              Effect.mapError(
+                (err) =>
+                  new ModelRouteAuthorizationError({
+                    routeId: effectiveRouteId,
+                    dataClass,
+                    reason: isPol03ViolationError(err)
+                      ? `${err.reasonCode}: ${err.message}`
+                      : `POL03_CORE_ERROR: ${err.message}`,
+                  }),
+              ),
+            );
+          } else if (
+            input.role === "builder" &&
+            (pinList.pins.some((p) => p.role === "reviewer") ||
+              input.reviewerCandidate !== undefined)
+          ) {
+            yield* enforceReviewerBuilderIndependence({
+              projectId,
+              builder: candidate,
+              ...(input.reviewerCandidate !== undefined
+                ? { reviewer: input.reviewerCandidate }
+                : {}),
+            }).pipe(
+              Effect.provideService(CoreBridgeService, maybeBridge.value),
+              Effect.mapError(
+                (err) =>
+                  new ModelRouteAuthorizationError({
+                    routeId: effectiveRouteId,
+                    dataClass,
+                    reason: isPol03ViolationError(err)
+                      ? `${err.reasonCode}: ${err.message}`
+                      : `POL03_CORE_ERROR: ${err.message}`,
+                  }),
+              ),
+            );
+          }
+        } else if (input.role === "reviewer") {
+          if (input.builderCandidate === undefined) {
+            return yield* new ModelRouteAuthorizationError({
+              routeId: effectiveRouteId,
+              dataClass,
+              reason:
+                "POL03_MISSING_ROLE_PIN: CoreBridge unavailable and no builderCandidate provided for reviewer verification",
+            });
+          }
+          if (
+            effectiveRouteId.trim().toLowerCase() ===
+            input.builderCandidate.routeId.trim().toLowerCase()
+          ) {
+            return yield* new ModelRouteAuthorizationError({
+              routeId: effectiveRouteId,
+              dataClass,
+              reason: `POL03_SAME_ROUTE_ID: reviewer route "${effectiveRouteId}" matches builder route "${input.builderCandidate.routeId}"`,
+            });
+          }
+          const builderCanonical = canonicalizeModelSlugTs(input.builderCandidate.modelId);
+          if (canonicalCandidateModel === builderCanonical) {
+            return yield* new ModelRouteAuthorizationError({
+              routeId: effectiveRouteId,
+              dataClass,
+              reason: `POL03_SAME_MODEL_ACROSS_ACCOUNTS: reviewer canonical model "${canonicalCandidateModel}" matches builder canonical model "${builderCanonical}"`,
+            });
+          }
+        } else if (input.role === "builder" && input.reviewerCandidate !== undefined) {
+          if (
+            effectiveRouteId.trim().toLowerCase() ===
+            input.reviewerCandidate.routeId.trim().toLowerCase()
+          ) {
+            return yield* new ModelRouteAuthorizationError({
+              routeId: effectiveRouteId,
+              dataClass,
+              reason: `POL03_SAME_ROUTE_ID: builder route "${effectiveRouteId}" matches reviewer route "${input.reviewerCandidate.routeId}"`,
+            });
+          }
+          const reviewerCanonical = canonicalizeModelSlugTs(input.reviewerCandidate.modelId);
+          if (canonicalCandidateModel === reviewerCanonical) {
+            return yield* new ModelRouteAuthorizationError({
+              routeId: effectiveRouteId,
+              dataClass,
+              reason: `POL03_SAME_MODEL_ACROSS_ACCOUNTS: builder canonical model "${canonicalCandidateModel}" matches reviewer canonical model "${reviewerCanonical}"`,
+            });
+          }
+        }
+      }
+    }
   }
 });
 

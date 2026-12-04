@@ -1023,6 +1023,7 @@ fn op_prepare(
             };
             let scope_parsed =
                 ApprovalScope::parse(payload.scope.as_deref().unwrap_or("once"))?;
+            ensure_subagent_once_only_scope(&grant.principal_id, scope_parsed)?;
             let level = ApprovalLevel::parse(
                 config
                     .as_ref()
@@ -2329,6 +2330,7 @@ fn op_resolve(
         .filter(|_| controls.drop_scope_from_challenge)
         .unwrap_or(challenge_scope_raw);
     let effective_scope = ApprovalScope::parse(effective_scope_str)?;
+    ensure_subagent_once_only_scope(&grant.principal_id, effective_scope)?;
     if effective_scope == ApprovalScope::Persistent && verified_level == ApprovalLevel::A3 {
         return Err(EffectError::InvalidGrant(
             "persistent grants require an A1 or A2 hardware WebAuthn assertion (`18 §3`)"
@@ -2376,6 +2378,23 @@ fn op_resolve(
     resp.ledger_seq = Some(ledger_seq);
     resp.ledger_hash = Some(ledger_hash);
     Ok(resp)
+}
+
+pub(crate) fn is_subagent_principal(principal_id: &str) -> bool {
+    principal_id.contains(":subagent:") || principal_id.starts_with("subagent:")
+}
+
+fn ensure_subagent_once_only_scope(
+    principal_id: &str,
+    scope: ApprovalScope,
+) -> Result<(), EffectError> {
+    if is_subagent_principal(principal_id) && scope != ApprovalScope::Once {
+        return Err(EffectError::InvalidGrant(
+            "subagent principals may only receive `once` scope grants (`POL-03` / Wave2C4-P3)"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn decode_hex(hex: &str) -> Result<Vec<u8>, EffectError> {

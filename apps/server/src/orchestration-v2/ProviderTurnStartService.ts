@@ -3,6 +3,7 @@ import { projectComposerContextForProvider } from "@thehalfmoon/shared/composerC
 import {
   CommandId,
   latestProviderTurnForAttempt,
+  type ModelRoleKind,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
@@ -26,6 +27,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
+import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ModelRouteGate from "../modelGateway/ModelRouteGate.ts";
@@ -62,6 +64,24 @@ import {
   pendingRestartCancelledBackgroundWork,
   restartCancelledBackgroundWorkNote,
 } from "./RestartBackgroundNote.ts";
+
+function resolveTurnModelRole(selection: OrchestrationV2Run["modelSelection"]): ModelRoleKind {
+  const options = selection.options;
+  if (Array.isArray(options)) {
+    for (const option of options) {
+      if (option.id !== "zainModelRole" && option.id !== "modelRole") continue;
+      if (
+        option.value === "builder" ||
+        option.value === "reviewer" ||
+        option.value === "planner" ||
+        option.value === "synthesizer"
+      ) {
+        return option.value;
+      }
+    }
+  }
+  return "builder";
+}
 
 export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStartError>()(
   "ProviderTurnStartError",
@@ -163,6 +183,7 @@ export const layer: Layer.Layer<
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const modelRouteGate = yield* ModelRouteGate.ModelRouteGate;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+    const capturedCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
 
     const resolveRecreateBase = Effect.fn("ProviderTurnStartService.resolveRecreateBase")(
       function* (cwd: string) {
@@ -786,12 +807,23 @@ export const layer: Layer.Layer<
         });
         if (!repaired.committed) return;
       }
-      // Z-11: refuse unauthorized routes before any provider network / session open.
+      // Z-11 / V-01: refuse unauthorized or POL-03-conflicting routes before any provider network / session open.
+      const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+      const effectiveCoreBridge = Option.orElse(callCoreBridge, () => capturedCoreBridge);
+      const authorizeEffect = modelRouteGate.authorizeBeforeNetwork({
+        driverKind: providerThread.driver,
+        providerInstanceId: run.providerInstanceId,
+        role: resolveTurnModelRole(run.modelSelection),
+        projectId: projection.thread.projectId,
+        modelId: run.modelSelection.model,
+        accountRef: `instance:${run.providerInstanceId}`,
+      });
       const routeAuth = yield* Effect.result(
-        modelRouteGate.authorizeBeforeNetwork({
-          driverKind: providerThread.driver,
-          providerInstanceId: run.providerInstanceId,
-        }),
+        Option.isSome(effectiveCoreBridge)
+          ? authorizeEffect.pipe(
+              Effect.provideService(CoreBridgeService, effectiveCoreBridge.value),
+            )
+          : authorizeEffect,
       );
       if (routeAuth._tag === "Failure") {
         yield* settleStartFailure({

@@ -12,9 +12,5 @@ sha2 = "=0.10.9"
 zain-contracts = { path = "../contracts" }
 
 [[bin]]
-name = "zain"
-path = "src/bin/zain.rs"
-
-[[bin]]
 name = "zain-core"
 path = "src/main.rs"

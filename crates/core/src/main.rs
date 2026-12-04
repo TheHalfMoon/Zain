@@ -128,6 +128,15 @@ fn outbound_envelope_meta(
             ::zain_contracts::ResponseEnvelope::GrantRevoke(f) => {
                 Some((f.protocol_version, f.principal, f.launch_id))
             }
+            ::zain_contracts::ResponseEnvelope::RolePinSet(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
+            ::zain_contracts::ResponseEnvelope::RolePinList(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
+            ::zain_contracts::ResponseEnvelope::RolePinVerifyIndependence(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
         },
         ::zain_contracts::ProtocolEnvelope::Event(event) => match event {
             ::zain_contracts::EventEnvelope::ObserveHealth(f) => {
@@ -215,6 +224,7 @@ fn core_state(
         ::zain_contracts::Capability::LedgerAnchor,
         ::zain_contracts::Capability::InboxQuery,
         ::zain_contracts::Capability::GrantManage,
+        ::zain_contracts::Capability::RolePinManage,
     ])
     .expect("V2 capability set must remain within the frozen protocol budget");
     let profile = ::zain_core::CoreProfile::with_v2_capabilities(
@@ -298,6 +308,15 @@ fn request_header(
             (f.protocol_version, f.principal, f.launch_id, f.request_id)
         }
         ::zain_contracts::RequestEnvelope::GrantRevoke(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
+        ::zain_contracts::RequestEnvelope::RolePinSet(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
+        ::zain_contracts::RequestEnvelope::RolePinList(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
+        ::zain_contracts::RequestEnvelope::RolePinVerifyIndependence(f) => {
             (f.protocol_version, f.principal, f.launch_id, f.request_id)
         }
     }
@@ -688,6 +707,54 @@ fn handle_external_request(
                 None,
             ))
         }
+        ::zain_core::PendingPayload::RolePinSet(payload) => {
+            let resp = ::zain_core::set_role_pin(store, fencing_epoch, payload, principal_wire)
+                .map_err(map_effect_err)?;
+            Ok((
+                ::zain_contracts::ResponseEnvelope::RolePinSet(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
+            ))
+        }
+        ::zain_core::PendingPayload::RolePinList(payload) => {
+            let resp = ::zain_core::list_role_pins(store, fencing_epoch, payload)
+                .map_err(map_effect_err)?;
+            Ok((
+                ::zain_contracts::ResponseEnvelope::RolePinList(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
+            ))
+        }
+        ::zain_core::PendingPayload::RolePinVerifyIndependence(payload) => {
+            let resp = ::zain_core::verify_role_independence(store, fencing_epoch, payload)
+                .map_err(map_effect_err)?;
+            Ok((
+                ::zain_contracts::ResponseEnvelope::RolePinVerifyIndependence(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
+            ))
+        }
         ::zain_core::PendingPayload::None => Err((
             ::zain_contracts::ProtocolErrorCode::UnsupportedOperation,
             "pending request has no external payload".to_string(),
@@ -942,8 +1009,12 @@ fn run_with_data_root(root: PathBuf) -> Result<(), CoreProcessError> {
 }
 
 fn main() -> ::std::process::ExitCode {
-    let mut args = ::std::env::args().skip(1);
-    match args.next().as_deref() {
+    let raw_args: Vec<String> = ::std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let mut args = raw_args.iter().map(String::as_str);
+    match args.next() {
         Some("--effect-spike") => {
             let Some(root) = args.next() else {
                 let _ = ::std::writeln!(
@@ -955,7 +1026,7 @@ fn main() -> ::std::process::ExitCode {
             ::zain_core::effect_spike_rpc::run_effect_spike_rpc(PathBuf::from(root))
         }
         Some("--fs-gate") => {
-            let fs_gate_args: Vec<String> = args.collect();
+            let fs_gate_args: Vec<String> = args.map(str::to_string).collect();
             if fs_gate_args.is_empty() {
                 let _ = ::std::writeln!(
                     ::std::io::stderr(),
@@ -968,7 +1039,7 @@ fn main() -> ::std::process::ExitCode {
         Some("--process-host") => {
             let mut parent_pid: Option<u32> = None;
             while let Some(flag) = args.next() {
-                match flag.as_str() {
+                match flag {
                     "--parent-pid" => {
                         let Some(raw) = args.next() else {
                             let _ = ::std::writeln!(
@@ -1012,10 +1083,12 @@ fn main() -> ::std::process::ExitCode {
                 }
             }
         }
+        Some("s2" | "--s2") => ::zain_core::s2_cli::run_s2_cli_args(&raw_args[1..]),
+        Some(other) if !other.starts_with("--") => ::zain_core::s2_cli::run_s2_cli_args(&raw_args),
         Some(other) => {
             let _ = ::std::writeln!(
                 ::std::io::stderr(),
-                "unknown argument `{other}`; use framed stdin protocol, --data-root <path>, --effect-spike <root>, --fs-gate <root>, or --process-host"
+                "unknown argument `{other}`; use framed stdin protocol, --data-root <path>, --effect-spike <root>, --fs-gate <root>, --process-host, or s2 <open|doctor|status>"
             );
             ::std::process::ExitCode::from(2)
         }

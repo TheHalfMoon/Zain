@@ -1,11 +1,3 @@
 [workspace]
 resolver = "2"
-members = [
-  # legacy/tauri-desktop retired from the active workspace for R0a (Electron shell); restored only if needed before F-18 delete.
-  "crates/contracts",
-  "crates/core",
-  "native/resource-monitor",
-]
-
-[patch.crates-io]
-glib = { path = "third_party/glib-0.18.5-wepld1" }
+members = ["crates/contracts", "crates/core", "native/resource-monitor"]

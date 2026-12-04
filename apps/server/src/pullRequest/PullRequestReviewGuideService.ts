@@ -27,6 +27,8 @@ import { resolveProjectSettings } from "@thehalfmoon/shared/projectSettings";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
 import * as ServerConfig from "../config.ts";
+import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
+import * as ModelRouteGate from "../modelGateway/ModelRouteGate.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -73,6 +75,8 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const config = yield* ServerConfig.ServerConfig;
   const serviceScope = yield* Effect.scope;
+  const capturedCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+  const capturedRouteGate = yield* Effect.serviceOption(ModelRouteGate.ModelRouteGate);
   const runs = yield* Ref.make<ReadonlyMap<string, PullRequestReviewGuideRun>>(new Map());
   let runCounter = 0;
   // Serialize claims and guide writes so a newer claim cannot steal ownership between checking and storing.
@@ -388,6 +392,67 @@ const make = Effect.gen(function* () {
       providers,
       input.projectId,
     );
+    const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+    const effectiveCoreBridge = Option.orElse(callCoreBridge, () => capturedCoreBridge);
+    const bridgeAvailable = Option.isSome(effectiveCoreBridge)
+      ? yield* effectiveCoreBridge.value.isAvailable
+      : false;
+    if (Option.isSome(effectiveCoreBridge) && bridgeAvailable) {
+      const callRouteGate = yield* Effect.serviceOption(ModelRouteGate.ModelRouteGate);
+      const effectiveRouteGate = Option.orElse(callRouteGate, () => capturedRouteGate);
+      const selectedProvider = providers.find(
+        (candidate) => candidate.instanceId === modelSelection.instanceId,
+      );
+      const driverKind = selectedProvider?.driver ?? String(modelSelection.instanceId);
+      const pinList = yield* effectiveCoreBridge.value
+        .listRolePins({ projectId: input.projectId })
+        .pipe(
+          Effect.mapError(
+            (err) =>
+              new PullRequestOperationError({
+                operation: "generateReviewGuide",
+                detail: err.message,
+                cause: err,
+              }),
+          ),
+        );
+      if (
+        pinList.pins.some((p) => p.role === "builder" || p.role === "reviewer") ||
+        Option.isSome(effectiveRouteGate)
+      ) {
+        const authorizeEffect = Option.isSome(effectiveRouteGate)
+          ? effectiveRouteGate.value.authorizeBeforeNetwork({
+              driverKind,
+              providerInstanceId: modelSelection.instanceId,
+              role: "reviewer",
+              projectId: input.projectId,
+              modelId: modelSelection.model,
+              accountRef: `instance:${modelSelection.instanceId}`,
+            })
+          : ModelRouteGate.authorizeBeforeNetworkWithRegistry(
+              ModelRouteGate.sharedModelRouteRegistry,
+              {
+                driverKind,
+                providerInstanceId: modelSelection.instanceId,
+                role: "reviewer",
+                projectId: input.projectId,
+                modelId: modelSelection.model,
+                accountRef: `instance:${modelSelection.instanceId}`,
+              },
+            );
+        yield* authorizeEffect.pipe(
+          Effect.provideService(CoreBridgeService, effectiveCoreBridge.value),
+          Effect.mapError(
+            (err) =>
+              new PullRequestOperationError({
+                operation: "generateReviewGuide",
+                detail: err.message,
+                cause: err,
+              }),
+          ),
+        );
+      }
+    }
     const { generated, change } = yield* checkoutHead(
       workspaceRoot,
       locator,

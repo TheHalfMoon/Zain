@@ -22,6 +22,7 @@ import {
   ProjectId,
   type OrchestrationV2ThreadProjection,
   OrchestrationV2DomainEvent,
+  type RoleRoutePin,
 } from "@thehalfmoon/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -36,6 +37,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
+import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -56,6 +58,7 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as ModelRouteGate from "../modelGateway/ModelRouteGate.ts";
 import { ModelRouteRegistry, type HostedAgentRoute } from "../modelGateway/ModelRouteRegistry.ts";
+import { canonicalizeModelSlugTs } from "../modelGateway/RoleRoutePinning.ts";
 
 const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
 
@@ -308,6 +311,12 @@ function makeLocalCommandHarness(input: {
   };
   /** Override Z-11 model route gate (default allows provisional hosted routes). */
   readonly modelRouteGateLayer?: Layer.Layer<ModelRouteGate.ModelRouteGate>;
+  /** Override run modelSelection (e.g. to pass `zainModelRole: "reviewer"`). */
+  readonly modelSelection?: OrchestrationV2ThreadProjection["runs"][number]["modelSelection"];
+  /** Optional CoreBridgeService layer for POL-03 role-pin checks. */
+  readonly coreBridgeLayer?: Layer.Layer<CoreBridgeService>;
+  /** Allow mock open + startRootRun to succeed for native turn tests. */
+  readonly allowNativeTurn?: boolean;
 }) {
   const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
   const threadId = ThreadId.make("thread-native-account-command");
@@ -326,7 +335,7 @@ function makeLocalCommandHarness(input: {
     threadId,
     ordinal: 2,
     providerInstanceId: newInstanceId,
-    modelSelection: { instanceId: newInstanceId, model: "gpt-5.4" },
+    modelSelection: input.modelSelection ?? { instanceId: newInstanceId, model: "gpt-5.4" },
     providerThreadId,
     userMessageId: messageId,
     rootNodeId,
@@ -829,7 +838,9 @@ function makeLocalCommandHarness(input: {
                     ),
                   ),
                 )
-              : input.failReadsAfterRunning === true || input.previousTurn !== undefined
+              : input.allowNativeTurn === true ||
+                  input.failReadsAfterRunning === true ||
+                  input.previousTurn !== undefined
                 ? Effect.succeed({
                     driver: providerThread.driver,
                     providerSession,
@@ -843,7 +854,9 @@ function makeLocalCommandHarness(input: {
   >((runInput) =>
     input.sideChat !== undefined
       ? runInput.session.startTurn(runInput as never).pipe(Effect.orDie)
-      : input.failReadsAfterRunning === true || input.previousTurn !== undefined
+      : input.allowNativeTurn === true ||
+          input.failReadsAfterRunning === true ||
+          input.previousTurn !== undefined
         ? Effect.suspend(() =>
             providerBusy ? Effect.die("The previous provider turn is still running.") : Effect.void,
           )
@@ -1002,6 +1015,7 @@ function makeLocalCommandHarness(input: {
           resolve: resolveRuntimePolicy,
         }),
         input.modelRouteGateLayer ?? ModelRouteGate.layer,
+        ...(input.coreBridgeLayer === undefined ? [] : [input.coreBridgeLayer]),
       ),
     ),
   );
@@ -1888,3 +1902,135 @@ for (const previousMessages of [[], ["/compact", " /COMPACT "]]) {
       }),
   );
 }
+
+function makeRolePinTestCoreBridgeLayer(pins: ReadonlyArray<RoleRoutePin>) {
+  return Layer.mock(CoreBridgeService)({
+    dataRoot: "role-pin-test-core-data",
+    isAvailable: Effect.succeed(true),
+    listRolePins: (req) =>
+      Effect.succeed({
+        projectId: req.projectId,
+        pins: pins.filter((pin) => pin.projectId === req.projectId),
+        fencingEpoch: 1,
+      }),
+    verifyRoleIndependence: (req) => {
+      const builder = pins.find((p) => p.projectId === req.projectId && p.role === "builder");
+      const builderRouteId = req.builderRouteId ?? builder?.routeId;
+      const builderModelId = req.builderModelId ?? builder?.modelId;
+      const reviewerRouteId = req.reviewerRouteId;
+      const reviewerModelId = req.reviewerModelId;
+      if (
+        builderRouteId === undefined ||
+        builderModelId === undefined ||
+        reviewerRouteId === undefined ||
+        reviewerModelId === undefined
+      ) {
+        return Effect.succeed({
+          projectId: req.projectId,
+          independent: false,
+          reasonCode: "POL03_MISSING_ROLE_PIN",
+          detail: "missing role pin",
+          fencingEpoch: 1,
+        });
+      }
+      if (builderRouteId.trim().toLowerCase() === reviewerRouteId.trim().toLowerCase()) {
+        return Effect.succeed({
+          projectId: req.projectId,
+          independent: false,
+          reasonCode: "POL03_SAME_ROUTE_ID",
+          detail: `reviewer route ${reviewerRouteId} matches builder route ${builderRouteId}`,
+          fencingEpoch: 1,
+        });
+      }
+      if (canonicalizeModelSlugTs(builderModelId) === canonicalizeModelSlugTs(reviewerModelId)) {
+        return Effect.succeed({
+          projectId: req.projectId,
+          independent: false,
+          reasonCode: "POL03_SAME_MODEL_ACROSS_ACCOUNTS",
+          detail: `reviewer canonical model ${canonicalizeModelSlugTs(reviewerModelId)} matches builder`,
+          fencingEpoch: 1,
+        });
+      }
+      return Effect.succeed({
+        projectId: req.projectId,
+        independent: true,
+        reasonCode: "POL03_INDEPENDENT",
+        detail: "independent",
+        fencingEpoch: 1,
+      });
+    },
+  });
+}
+
+effectIt.effect(
+  "V-01 / POL-03 refuses a reviewer turn before provider session open when reviewer model matches pinned builder",
+  () =>
+    Effect.gen(function* () {
+      const builderPin: RoleRoutePin = {
+        projectId: "project-native-account-command",
+        role: "builder",
+        routeId: "hosted:claude",
+        providerFamily: "claude",
+        modelId: "claude-sonnet-4-6-20260301",
+        canonicalModel: "claude-sonnet-4-6",
+        updatedSeq: 1,
+      };
+      const harness = makeLocalCommandHarness({
+        text: "Review the PR diff",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex-personal"),
+          model: "us.anthropic.claude-sonnet-4-6-v1:0",
+          options: [{ id: "zainModelRole", value: "reviewer" }],
+        },
+        coreBridgeLayer: makeRolePinTestCoreBridgeLayer([builderPin]),
+      });
+
+      yield* harness.start;
+
+      expect(harness.open).not.toHaveBeenCalled();
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+      const projection = harness.projection();
+      expect(projection.runs.at(-1)).toMatchObject({ status: "failed", startedAt: null });
+      expect(projection.turnItems).toMatchObject([
+        {
+          type: "error",
+          status: "failed",
+          failure: {
+            class: "permission_error",
+            message: expect.stringContaining("POL03_SAME_MODEL_ACROSS_ACCOUNTS"),
+          },
+        },
+      ]);
+    }),
+);
+
+effectIt.effect(
+  "V-01 / POL-03 allows an independent reviewer turn past ModelRouteGate in ProviderTurnStartService",
+  () =>
+    Effect.gen(function* () {
+      const builderPin: RoleRoutePin = {
+        projectId: "project-native-account-command",
+        role: "builder",
+        routeId: "hosted:claude",
+        providerFamily: "claude",
+        modelId: "claude-sonnet-4-6-20260301",
+        canonicalModel: "claude-sonnet-4-6",
+        updatedSeq: 1,
+      };
+      const harness = makeLocalCommandHarness({
+        text: "Review the PR diff independently",
+        allowNativeTurn: true,
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex-personal"),
+          model: "openai/gpt-5.4-20260101",
+          options: [{ id: "zainModelRole", value: "reviewer" }],
+        },
+        coreBridgeLayer: makeRolePinTestCoreBridgeLayer([builderPin]),
+      });
+
+      yield* harness.start;
+
+      expect(harness.open).toHaveBeenCalledOnce();
+      expect(harness.startRootRun).toHaveBeenCalledOnce();
+    }),
+);

@@ -1,8 +1,6 @@
-#![forbid(unsafe_code)]
-
-//! `zain` — the S2-AUTH-015 command front-end for `open | doctor | status`.
+//! `zain` — the S2-AUTH-015 command front-end for `open | doctor | status`, consolidated under `zain-core`.
 //!
-//! This binary is the only effectful part of the Doctor/CLI tranche. It collects
+//! This module is the only effectful part of the Doctor/CLI tranche. It collects
 //! already-authorized S2 observations — the project locator, read-only Git
 //! topology (S2-AUTH-014), the local identity/reservation catalog, and the local
 //! evidence store — assembles them into one redacted [`cli::CommandOutcome`],
@@ -10,11 +8,10 @@
 //!
 //! It never starts a project task, installer, build, test, package manager, or
 //! remediation; it never mutates a repository or `safe.directory`; it makes no
-//! network request. The pure decision layers live in [`zain_core::doctor`] and
-//! [`zain_core::cli`]; this file only feeds and prints them.
+//! network request. The pure decision layers live in [`crate::doctor`] and
+//! [`crate::cli`]; this file only feeds and prints them.
 
 use std::env;
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -24,18 +21,18 @@ use zain_contracts::{
     Observation, ProjectId, ProjectLocator, RepositoryTopology, RepositoryTrustState,
     canonical_project_json,
 };
-use zain_core::cli::{
+use crate::cli::{
     self, Command, CommandOutcome, EvidenceSummary, ExitClass, Invocation, OutputMode,
     RepositorySummary,
 };
-use zain_core::doctor::{
+use crate::doctor::{
     self, DescriptorObservation, DoctorInputs, EvidenceStoreObservation, IdentityObservation,
     RepositoryObservation, SecuritySensitiveConfigAvailability, SecuritySensitiveObservation,
 };
-use zain_core::evidence_store::{self, EvidenceStore, StoreError};
-use zain_core::git_topology::{self, GitTopologyError, QualifiedGitExecutable};
-use zain_core::identity::{self, ProjectMatchFacts, ReservationRecovery};
-use zain_core::project::{self, DataRootInputs};
+use crate::evidence_store::{self, EvidenceStore, StoreError};
+use crate::git_topology::{self, GitTopologyError, QualifiedGitExecutable};
+use crate::identity::{self, ProjectMatchFacts, ReservationRecovery};
+use crate::project::{self, DataRootInputs};
 
 /// Freshness horizon for a published generation. A generation older than this is
 /// reported `stale`; it is a deterministic Doctor input, not a wall-clock SLA.
@@ -46,14 +43,9 @@ const EVIDENCE_MAX_AGE_MILLIS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// beside it without colliding.
 const STORE_LEAF: &str = "s2-store";
 
-fn main() -> ExitCode {
-    let args: Vec<OsString> = env::args_os().skip(1).collect();
-    let string_args: Vec<String> = args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-
-    let invocation = match cli::parse(&string_args) {
+/// Run the S2 CLI (`open | doctor | status`) from consolidated `zain-core` arguments.
+pub fn run_s2_cli_args(string_args: &[String]) -> ExitCode {
+    let invocation = match cli::parse(string_args) {
         Ok(invocation) => invocation,
         Err(error) => {
             let command = failed_command(string_args.first().map(String::as_str));
@@ -179,6 +171,7 @@ fn machine_path_to_pathbuf(path: &MachinePath) -> Option<PathBuf> {
         MachinePath::UnixBytes(_) => None,
         #[cfg(windows)]
         MachinePath::WindowsWtf16(value) => {
+            use std::ffi::OsString;
             use std::os::windows::ffi::OsStringExt as _;
             Some(PathBuf::from(OsString::from_wide(value)))
         }

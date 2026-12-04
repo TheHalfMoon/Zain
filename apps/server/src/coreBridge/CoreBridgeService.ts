@@ -15,6 +15,12 @@ import type {
   LedgerAnchorRequest,
   LedgerAnchorResult,
   LedgerVerifyRequest,
+  RolePinListRequest,
+  RolePinListResult,
+  RolePinSetInput,
+  RolePinSetResult,
+  RolePinVerifyInput,
+  RolePinVerifyResult,
 } from "@thehalfmoon/contracts";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -125,6 +131,13 @@ export interface CoreBridgeServiceShape {
   readonly revokeGrant: (
     input: CoreGrantRevokeRequest,
   ) => Effect.Effect<Omit<CoreGrantRevokeResult, "restartedSessionIds">, CoreBridgeError>;
+  readonly setRolePin: (input: RolePinSetInput) => Effect.Effect<RolePinSetResult, CoreBridgeError>;
+  readonly listRolePins: (
+    input: RolePinListRequest,
+  ) => Effect.Effect<RolePinListResult, CoreBridgeError>;
+  readonly verifyRoleIndependence: (
+    input: RolePinVerifyInput,
+  ) => Effect.Effect<RolePinVerifyResult, CoreBridgeError>;
   readonly getCoreMode: Effect.Effect<CoreModeStatus, CoreBridgeError>;
   readonly setCoreMode: (
     input: CoreModeSetRequest,
@@ -364,6 +377,10 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
           runWithSession("submitApproval", (live) => live.submitApproval(input)),
         listGrants: (input) => runWithSession("listGrants", (live) => live.listGrants(input)),
         revokeGrant: (input) => runWithSession("revokeGrant", (live) => live.revokeGrant(input)),
+        setRolePin: (input) => runWithSession("setRolePin", (live) => live.setRolePin(input)),
+        listRolePins: (input) => runWithSession("listRolePins", (live) => live.listRolePins(input)),
+        verifyRoleIndependence: (input) =>
+          runWithSession("verifyRoleIndependence", (live) => live.verifyRoleIndependence(input)),
         getCoreMode: runWithSession("getCoreMode", (live) => live.getCoreMode()),
         setCoreMode: (input) => runWithSession("setCoreMode", (live) => live.setCoreMode(input)),
         reconcileProcessLossBarrier: semaphore.withPermits(1)(
@@ -434,6 +451,9 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
       submitApproval: unavailableCall,
       listGrants: unavailableCall,
       revokeGrant: unavailableCall,
+      setRolePin: unavailableCall,
+      listRolePins: unavailableCall,
+      verifyRoleIndependence: unavailableCall,
       getCoreMode: unavailable,
       setCoreMode: unavailableCall,
       reconcileProcessLossBarrier: unavailable,

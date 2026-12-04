@@ -11,7 +11,8 @@ use zain_contracts::{
     IdReplayError, IdReplayGuard, LedgerAnchorRequestPayload, LedgerExportRequestPayload,
     LedgerVerifyRequestPayload, ObserveHealthResponsePayload, OpenDispatchesRequestPayload,
     PolicySetRequestPayload, Principal, ProtocolVersion, RequestEnvelope, ResponseEnvelope,
-    ResponseFields, VersionResponsePayload,
+    ResponseFields, RolePinListRequestPayload, RolePinSetRequestPayload,
+    RolePinVerifyIndependenceRequestPayload, VersionResponsePayload,
 };
 
 pub const MAX_IN_FLIGHT_REQUESTS: usize = 32;
@@ -97,6 +98,9 @@ enum OperationKind {
     CoreModeOp,
     GrantList,
     GrantRevoke,
+    RolePinSet,
+    RolePinList,
+    RolePinVerifyIndependence,
 }
 
 impl OperationKind {
@@ -116,6 +120,9 @@ impl OperationKind {
                 | Self::CoreModeOp
                 | Self::GrantList
                 | Self::GrantRevoke
+                | Self::RolePinSet
+                | Self::RolePinList
+                | Self::RolePinVerifyIndependence
         )
     }
 
@@ -142,6 +149,9 @@ impl OperationKind {
                 | Self::CoreModeOp
                 | Self::GrantList
                 | Self::GrantRevoke
+                | Self::RolePinSet
+                | Self::RolePinList
+                | Self::RolePinVerifyIndependence
         )
     }
 }
@@ -165,6 +175,9 @@ pub enum PendingPayload {
     CoreModeOp(CoreModeRequestPayload),
     GrantList(GrantListRequestPayload),
     GrantRevoke(GrantRevokeRequestPayload),
+    RolePinSet(RolePinSetRequestPayload),
+    RolePinList(RolePinListRequestPayload),
+    RolePinVerifyIndependence(RolePinVerifyIndependenceRequestPayload),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -901,6 +914,30 @@ fn extract_request_parts(
             fields.request_id,
             OperationKind::GrantRevoke,
             PendingPayload::GrantRevoke(fields.payload),
+        ),
+        RequestEnvelope::RolePinSet(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::RolePinSet,
+            PendingPayload::RolePinSet(fields.payload),
+        ),
+        RequestEnvelope::RolePinList(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::RolePinList,
+            PendingPayload::RolePinList(fields.payload),
+        ),
+        RequestEnvelope::RolePinVerifyIndependence(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::RolePinVerifyIndependence,
+            PendingPayload::RolePinVerifyIndependence(fields.payload),
         ),
     }
 }

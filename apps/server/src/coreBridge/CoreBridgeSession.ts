@@ -31,6 +31,14 @@ import type {
   LedgerAnchorStatus,
   LedgerVerifyReport,
   LedgerVerifyRequest,
+  ModelRoleKind,
+  RolePinListRequest,
+  RolePinListResult,
+  RolePinSetInput,
+  RolePinSetResult,
+  RolePinVerifyInput,
+  RolePinVerifyResult,
+  RoleRoutePin,
   WebAuthnAssertionInput,
 } from "@thehalfmoon/contracts";
 
@@ -1122,6 +1130,102 @@ export class CoreBridgeSession {
     };
   }
 
+  async setRolePin(input: RolePinSetInput): Promise<RolePinSetResult> {
+    const frame = await this.#request("role.pin.set", {
+      project_id: input.projectId,
+      role: input.role,
+      route_id: input.routeId,
+      provider_family: input.providerFamily,
+      model_id: input.modelId,
+      ...(input.endpointUrl !== undefined ? { endpoint_url: input.endpointUrl } : {}),
+      ...(input.accountRef !== undefined ? { account_ref: input.accountRef } : {}),
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "role.pin.set response missing payload");
+    }
+    const p = frame.payload;
+    return {
+      pin: decodeRoleRoutePin(p.pin, "role.pin.set"),
+      ledgerSeq: readNumber(p, "ledger_seq", "role.pin.set"),
+      ledgerHash: readString(p, "ledger_hash", "role.pin.set"),
+      fencingEpoch: readNumber(p, "fencing_epoch", "role.pin.set"),
+    };
+  }
+
+  async listRolePins(input: RolePinListRequest): Promise<RolePinListResult> {
+    const frame = await this.#request("role.pin.list", {
+      project_id: input.projectId,
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "role.pin.list response missing payload");
+    }
+    const p = frame.payload;
+    const rawPins = Array.isArray(p.pins) ? p.pins : [];
+    return {
+      projectId: readString(p, "project_id", "role.pin.list"),
+      pins: rawPins.map((entry) => decodeRoleRoutePin(entry, "role.pin.list")),
+      fencingEpoch: readNumber(p, "fencing_epoch", "role.pin.list"),
+    };
+  }
+
+  async verifyRoleIndependence(input: RolePinVerifyInput): Promise<RolePinVerifyResult> {
+    const frame = await this.#request("role.pin.verify_independence", {
+      project_id: input.projectId,
+      ...(input.builderRouteId !== undefined ? { builder_route_id: input.builderRouteId } : {}),
+      ...(input.builderProviderFamily !== undefined
+        ? { builder_provider_family: input.builderProviderFamily }
+        : {}),
+      ...(input.builderModelId !== undefined ? { builder_model_id: input.builderModelId } : {}),
+      ...(input.builderEndpointUrl !== undefined
+        ? { builder_endpoint_url: input.builderEndpointUrl }
+        : {}),
+      ...(input.builderAccountRef !== undefined
+        ? { builder_account_ref: input.builderAccountRef }
+        : {}),
+      ...(input.reviewerRouteId !== undefined ? { reviewer_route_id: input.reviewerRouteId } : {}),
+      ...(input.reviewerProviderFamily !== undefined
+        ? { reviewer_provider_family: input.reviewerProviderFamily }
+        : {}),
+      ...(input.reviewerModelId !== undefined ? { reviewer_model_id: input.reviewerModelId } : {}),
+      ...(input.reviewerEndpointUrl !== undefined
+        ? { reviewer_endpoint_url: input.reviewerEndpointUrl }
+        : {}),
+      ...(input.reviewerAccountRef !== undefined
+        ? { reviewer_account_ref: input.reviewerAccountRef }
+        : {}),
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError(
+        "malformed_response",
+        "role.pin.verify_independence response missing payload",
+      );
+    }
+    const p = frame.payload;
+    return {
+      projectId: readString(p, "project_id", "role.pin.verify_independence"),
+      independent: Boolean(p.independent),
+      reasonCode: readString(p, "reason_code", "role.pin.verify_independence"),
+      detail: readString(p, "detail", "role.pin.verify_independence"),
+      ...(p.builder_pin !== undefined && p.builder_pin !== null
+        ? {
+            builderPin: decodeRoleRoutePin(
+              p.builder_pin,
+              "role.pin.verify_independence.builder_pin",
+            ),
+          }
+        : {}),
+      ...(p.reviewer_pin !== undefined && p.reviewer_pin !== null
+        ? {
+            reviewerPin: decodeRoleRoutePin(
+              p.reviewer_pin,
+              "role.pin.verify_independence.reviewer_pin",
+            ),
+          }
+        : {}),
+      fencingEpoch: readNumber(p, "fencing_epoch", "role.pin.verify_independence"),
+    };
+  }
+
   async getCoreMode(): Promise<CoreModeStatus> {
     const frame = await this.#request("core.mode", { op: "get" });
     if (!isRecord(frame.payload)) {
@@ -1717,6 +1821,27 @@ const decodeCoreInboxSnapshot = (p: Record<string, unknown>): CoreInboxSnapshot 
     unknownOutcomes,
     expiredItems,
     recentOutcomes,
+  };
+};
+
+const decodeRoleRoutePin = (value: unknown, ctx: string): RoleRoutePin => {
+  if (!isRecord(value)) {
+    throw new CoreBridgeError("malformed_response", `${ctx} role pin entry invalid`);
+  }
+  const role = readString(value, "role", ctx);
+  if (role !== "builder" && role !== "reviewer" && role !== "planner" && role !== "synthesizer") {
+    throw new CoreBridgeError("malformed_response", `${ctx} unexpected role \`${role}\``);
+  }
+  return {
+    projectId: readString(value, "project_id", ctx),
+    role: role as ModelRoleKind,
+    routeId: readString(value, "route_id", ctx),
+    providerFamily: readString(value, "provider_family", ctx),
+    modelId: readString(value, "model_id", ctx),
+    canonicalModel: readString(value, "canonical_model", ctx),
+    ...(typeof value.endpoint_url === "string" ? { endpointUrl: value.endpoint_url } : {}),
+    ...(typeof value.account_ref === "string" ? { accountRef: value.account_ref } : {}),
+    updatedSeq: readNumber(value, "updated_seq", ctx),
   };
 };
 

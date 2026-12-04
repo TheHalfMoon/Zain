@@ -170,6 +170,19 @@ pub struct StoredPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRolePin {
+    pub project_id: String,
+    pub role: String,
+    pub route_id: String,
+    pub provider_family: String,
+    pub model_id: String,
+    pub canonical_model: String,
+    pub endpoint_url: Option<String>,
+    pub account_ref: Option<String>,
+    pub updated_seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredExecutionContext {
     pub project_id: String,
     pub mission_id: String,
@@ -467,6 +480,19 @@ CREATE TABLE IF NOT EXISTS core_local_anchors (
   repo_path TEXT NOT NULL,
   allowed_signers_path TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS ledger_role_pins (
+  project_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  route_id TEXT NOT NULL,
+  provider_family TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  canonical_model TEXT NOT NULL,
+  endpoint_url TEXT,
+  account_ref TEXT,
+  updated_seq INTEGER NOT NULL,
+  PRIMARY KEY (project_id, role)
+);
 ";
 
 const V2_AUX_PROJECTION_TABLES_SQL: &str = "
@@ -561,6 +587,19 @@ CREATE TABLE IF NOT EXISTS core_local_anchors (
   note_ref TEXT,
   repo_path TEXT NOT NULL,
   allowed_signers_path TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ledger_role_pins (
+  project_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  route_id TEXT NOT NULL,
+  provider_family TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  canonical_model TEXT NOT NULL,
+  endpoint_url TEXT,
+  account_ref TEXT,
+  updated_seq INTEGER NOT NULL,
+  PRIMARY KEY (project_id, role)
 );
 ";
 
@@ -1220,6 +1259,71 @@ impl LedgerStore {
             )
             .optional()
             .map_err(LedgerStoreError::from)
+    }
+
+    pub fn get_role_pin(
+        &self,
+        project_id: &str,
+        role: &str,
+    ) -> Result<Option<StoredRolePin>, LedgerStoreError> {
+        self.conn
+            .query_row(
+                "
+                SELECT project_id, role, route_id, provider_family, model_id,
+                       canonical_model, endpoint_url, account_ref, updated_seq
+                FROM ledger_role_pins
+                WHERE project_id = ?1 AND role = ?2
+                ",
+                [project_id, role],
+                |row| {
+                    Ok(StoredRolePin {
+                        project_id: row.get(0)?,
+                        role: row.get(1)?,
+                        route_id: row.get(2)?,
+                        provider_family: row.get(3)?,
+                        model_id: row.get(4)?,
+                        canonical_model: row.get(5)?,
+                        endpoint_url: row.get(6)?,
+                        account_ref: row.get(7)?,
+                        updated_seq: row.get::<_, i64>(8)? as u64,
+                    })
+                },
+            )
+            .optional()
+            .map_err(LedgerStoreError::from)
+    }
+
+    pub fn get_role_pins(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StoredRolePin>, LedgerStoreError> {
+        let mut stmt = self.conn.prepare(
+            "
+            SELECT project_id, role, route_id, provider_family, model_id,
+                   canonical_model, endpoint_url, account_ref, updated_seq
+            FROM ledger_role_pins
+            WHERE project_id = ?1
+            ORDER BY role ASC
+            ",
+        )?;
+        let rows = stmt.query_map([project_id], |row| {
+            Ok(StoredRolePin {
+                project_id: row.get(0)?,
+                role: row.get(1)?,
+                route_id: row.get(2)?,
+                provider_family: row.get(3)?,
+                model_id: row.get(4)?,
+                canonical_model: row.get(5)?,
+                endpoint_url: row.get(6)?,
+                account_ref: row.get(7)?,
+                updated_seq: row.get::<_, i64>(8)? as u64,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     pub fn get_event_payload_json(&self, seq: u64) -> Result<Option<String>, LedgerStoreError> {
@@ -2150,6 +2254,7 @@ fn rebuild_projections_tx(tx: &Transaction<'_>) -> Result<(), LedgerStoreError> 
         DELETE FROM ledger_grants;
         DELETE FROM ledger_dispatches;
         DELETE FROM ledger_policies;
+        DELETE FROM ledger_role_pins;
         DELETE FROM ledger_execution_contexts;
         DELETE FROM ledger_mediated_writes;
         DELETE FROM ledger_approval_credentials;
@@ -2308,8 +2413,7 @@ fn is_unsandboxed_or_internal_effect(effect_class: &str, principal_id: &str) -> 
         || principal_id.starts_with("pty:")
         || principal_id.starts_with("terminal:")
         || principal_id.starts_with("cli_agent:")
-        || principal_id.starts_with("claude:subagent:")
-        || principal_id.starts_with("subagent:")
+        || crate::approval::is_subagent_principal(principal_id)
 }
 
 fn infer_context_kind(principal_id: &str, effect_class: &str) -> &'static str {
@@ -2369,6 +2473,53 @@ fn apply_projection_event_tx(
                   updated_seq = excluded.updated_seq
                 ",
                 rusqlite::params![project_id, mode, rules_json, critical_scopes_json, seq as i64],
+            )?;
+        }
+        "role.pin.updated" => {
+            let (
+                Some(role),
+                Some(route_id),
+                Some(provider_family),
+                Some(model_id),
+                Some(canonical_model),
+            ) = (
+                value.get("role").and_then(|v| v.as_str()),
+                value.get("route_id").and_then(|v| v.as_str()),
+                value.get("provider_family").and_then(|v| v.as_str()),
+                value.get("model_id").and_then(|v| v.as_str()),
+                value.get("canonical_model").and_then(|v| v.as_str()),
+            ) else {
+                return Ok(());
+            };
+            let endpoint_url = value.get("endpoint_url").and_then(|v| v.as_str());
+            let account_ref = value.get("account_ref").and_then(|v| v.as_str());
+            tx.execute(
+                "
+                INSERT INTO ledger_role_pins(
+                  project_id, role, route_id, provider_family, model_id,
+                  canonical_model, endpoint_url, account_ref, updated_seq
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                ON CONFLICT(project_id, role) DO UPDATE SET
+                  route_id = excluded.route_id,
+                  provider_family = excluded.provider_family,
+                  model_id = excluded.model_id,
+                  canonical_model = excluded.canonical_model,
+                  endpoint_url = excluded.endpoint_url,
+                  account_ref = excluded.account_ref,
+                  updated_seq = excluded.updated_seq
+                ",
+                rusqlite::params![
+                    project_id,
+                    role,
+                    route_id,
+                    provider_family,
+                    model_id,
+                    canonical_model,
+                    endpoint_url,
+                    account_ref,
+                    seq as i64,
+                ],
             )?;
         }
         "effect.propose" => {

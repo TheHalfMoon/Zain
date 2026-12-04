@@ -284,7 +284,7 @@ mod orchestration {
     }
 
     fn run_zain(args: &[&str], cwd: &Path, store_home: &Path) -> Run {
-        let output = Command::new(env!("CARGO_BIN_EXE_zain"))
+        let output = Command::new(env!("CARGO_BIN_EXE_zain-core"))
             .args(args)
             .current_dir(cwd)
             .env("XDG_STATE_HOME", store_home)
@@ -292,7 +292,7 @@ mod orchestration {
             .env("LOCALAPPDATA", store_home)
             .env_remove("XDG_CONFIG_HOME")
             .output()
-            .expect("spawn zain");
+            .expect("spawn zain-core");
         Run {
             code: output.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -686,12 +686,18 @@ mod orchestration {
 
     #[test]
     fn bin_source_starts_no_project_task_and_opens_no_socket() {
-        // S2-D014 / S2-S014: bin/zain.rs itself never spawns a process (Git
+        // S2-D014 / S2-S014: s2_cli.rs itself never spawns a process (Git
         // topology observation lives behind the qualified S2-AUTH-014 adapter in
         // git_topology.rs, not here) and never touches the network.
+        assert!(
+            !PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("src/bin/zain.rs")
+                .exists(),
+            "F-18: legacy duplicate bin/zain.rs must stay retired"
+        );
         let source =
-            fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/bin/zain.rs"))
-                .expect("bin/zain.rs readable");
+            fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/s2_cli.rs"))
+                .expect("src/s2_cli.rs readable");
         // Strip the module doc comment first: it legitimately *names* the
         // effects it forbids ("never mutates ... `safe.directory`").
         let code: String = source
@@ -710,9 +716,28 @@ mod orchestration {
         ] {
             assert!(
                 !code.contains(forbidden),
-                "bin/zain.rs must not reference `{forbidden}`"
+                "s2_cli.rs must not reference `{forbidden}`"
             );
         }
+    }
+
+    #[test]
+    fn consolidated_s2_subcommand_routes_under_zain_core() {
+        let store = scratch("s2-subcmd-store");
+        let project = scratch("s2-subcmd-proj");
+        fs::write(project.join("Cargo.toml"), b"[package]\nname=\"x\"\n").unwrap();
+
+        let doctored = run_zain(&["s2", "doctor", "--json"], &project, &store);
+        assert!(
+            doctored.code == 0 || doctored.code == 5,
+            "zain-core s2 doctor exit {}: {}",
+            doctored.code,
+            doctored.stderr
+        );
+        assert!(doctored.stdout.starts_with('{') && doctored.stdout.ends_with("}\n"));
+
+        let missing = run_zain(&["s2"], &project, &store);
+        assert_eq!(missing.code, 2, "missing s2 subcommand must exit UsageInput");
     }
 
     #[test]

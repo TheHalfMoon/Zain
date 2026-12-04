@@ -12,6 +12,7 @@ pub use store::{
     StoredApprovalCredential, StoredDispatch, StoredExecutionContext, StoredGrant,
     StoredInboxExpiredItem, StoredInboxOutcomeRecord, StoredInboxPendingApproval,
     StoredInboxUnknownOutcome, StoredLocalAnchor, StoredMediatedWrite, StoredPolicy,
+    StoredRolePin,
 };
 
 use sha2::{Digest, Sha256};
