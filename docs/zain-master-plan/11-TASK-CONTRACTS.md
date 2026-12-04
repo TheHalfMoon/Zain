@@ -669,7 +669,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 1 pw · M · MEDIUM · T1 · FREE |
 | Blockers | — |
 | Parallel group | R1-editor |
-| Status | NOT_STARTED |
+| Status | DONE — work/Z20_MONACO_LSP_SPIKE_2026-12-04.md + 05-ARCHITECTURE-AND-DECISIONS.md ADR-Z03 + work/REVIEW_WAVE2C7_Z20_F17_K05_L01_2026-12-04.md: Option B (monaco-editor@0.57.0 + MonacoLspBridge) measured 335.4 ms <= 1s (5 MB EDIT-01), lazy chunk 1,262.20 kB / 321.93 kB gz; Option A registry/deps + Option C Code-OSS desk estimate recorded; IRP-1 verified. |
 | Reference | 05-ARCHITECTURE-AND-DECISIONS.md ADR-Z03 |
 
 ### Z-28 — Local-only code index: ripgrep search and tree-sitter symbol index (embeddings deferred)

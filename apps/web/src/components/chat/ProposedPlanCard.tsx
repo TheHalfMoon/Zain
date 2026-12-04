@@ -1,4 +1,7 @@
-import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@thehalfmoon/shared/proposedPlanText";
+import {
+  proposedPlanTitle,
+  stripDisplayedPlanMarkdown,
+} from "@thehalfmoon/shared/proposedPlanText";
 import { memo, useState, useId } from "react";
 import { findRevealRef } from "./markdownFindContext";
 import {
@@ -162,7 +165,14 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <Badge variant="secondary">Plan</Badge>
-          {}
+          <Badge
+            variant="outline"
+            size="sm"
+            data-testid="proposed-plan-unenforced-badge"
+            title="Plan mode in R1 is instruction-only and not yet read-only enforced by Trusted Core"
+          >
+            Not yet enforced · Instruction-only
+          </Badge>
           <h3 data-thread-find-text="true" className="truncate text-sm font-medium text-foreground">
             {title}
           </h3>

@@ -1,0 +1,517 @@
+import type { CodeReviewFinding, EnvironmentId } from "@thehalfmoon/contracts";
+import * as monaco from "monaco-editor";
+import { useEffect, useRef } from "react";
+
+import type { MonacoLspBridge } from "./lspBridgeTypes";
+import {
+  LARGE_FILE_OPTIMIZATION_BYTES,
+  MAX_MONACO_EDITABLE_BYTES,
+  resolveMonacoLanguage,
+} from "./monacoLanguageMap";
+import { ensureMonacoEnvironment } from "./monacoWorkers";
+import { relocateFindingInBuffer } from "../review/findingAnchorClient";
+import { toSafeMonacoHoverMarkdown } from "../review/sanitizeFindingContent";
+import {
+  changeFileSaveSession,
+  flushFileSaveSession,
+  useFileSaveSession,
+} from "../files/fileSaveSessions";
+import { setProjectFileQueryData } from "../files/projectFilesQueryState";
+
+const ZAIN_REVIEW_MARKER_OWNER = "zain-code-review";
+const TEXT_ENCODER = new TextEncoder();
+const EMPTY_FINDINGS: ReadonlyArray<CodeReviewFinding> = [];
+
+export interface MonacoFileEditorHandle {
+  applyTextEditForBenchmark(newText: string): void;
+  flushSave(): void;
+  isReadOnly(): boolean;
+  getValue(): string;
+  getMarkerPositions(): ReadonlyArray<{
+    readonly findingCode: string;
+    readonly startLine: number;
+    readonly endLine: number;
+  }>;
+}
+
+export interface MonacoFileEditorProps {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string;
+  readonly relativePath: string;
+  readonly contents: string;
+  readonly byteLength?: number | undefined;
+  readonly resolvedTheme: "light" | "dark";
+  readonly wordWrap: boolean;
+  readonly readOnly?: boolean | undefined;
+  readonly revealLine: number | null;
+  readonly revealRequestId: number;
+  readonly findings?: ReadonlyArray<CodeReviewFinding> | undefined;
+  readonly lspBridge?: MonacoLspBridge | undefined;
+  readonly onPendingChange: (relativePath: string, pending: boolean) => void;
+  readonly onRequestLineComment?:
+    | ((range: { startLine: number; endLine: number }) => void)
+    | undefined;
+  readonly onEditorReadyForTest?: ((handle: MonacoFileEditorHandle | null) => void) | undefined;
+}
+
+function resolveMarkerSeverity(severity: CodeReviewFinding["severity"]): monaco.MarkerSeverity {
+  switch (severity) {
+    case "critical":
+    case "high":
+      return monaco.MarkerSeverity.Error;
+    case "medium":
+      return monaco.MarkerSeverity.Warning;
+    case "low":
+      return monaco.MarkerSeverity.Info;
+  }
+}
+
+function resolveGlyphClassName(severity: CodeReviewFinding["severity"]): string {
+  switch (severity) {
+    case "critical":
+      return "zain-review-glyph-critical";
+    case "high":
+      return "zain-review-glyph-high";
+    case "medium":
+      return "zain-review-glyph-medium";
+    case "low":
+      return "zain-review-glyph-low";
+  }
+}
+
+function buildModelUri(
+  environmentId: EnvironmentId,
+  cwd: string,
+  relativePath: string,
+): monaco.Uri {
+  const normalizedRel = relativePath.replaceAll("\\", "/").replace(/^\/+/u, "");
+  return monaco.Uri.from({
+    scheme: "zain-workspace",
+    path: `/${encodeURIComponent(environmentId)}/${encodeURIComponent(cwd)}/${normalizedRel}`,
+  });
+}
+
+interface PositionedFinding {
+  readonly finding: CodeReviewFinding;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly status: "exact" | "relocated" | "stale";
+}
+
+function computePositionedFindings(
+  findings: ReadonlyArray<CodeReviewFinding>,
+  modelValue: string,
+  isDirty: boolean,
+): ReadonlyArray<PositionedFinding> {
+  return findings.map((finding) => {
+    const relocated = relocateFindingInBuffer(finding.anchor, modelValue, isDirty);
+    return {
+      finding,
+      startLine: relocated.startLine,
+      endLine: relocated.endLine,
+      status: relocated.status,
+    };
+  });
+}
+
+function applyFindingsToModel(
+  model: monaco.editor.ITextModel,
+  decorations: monaco.editor.IEditorDecorationsCollection,
+  findings: ReadonlyArray<CodeReviewFinding>,
+  isDirty: boolean,
+): ReadonlyArray<PositionedFinding> {
+  const maxLines = model.getLineCount();
+  const positioned = computePositionedFindings(findings, model.getValue(), isDirty);
+  const markers: monaco.editor.IMarkerData[] = positioned.map(
+    ({ finding, startLine, endLine, status }) => {
+      const clampedStart = Math.max(1, Math.min(startLine, maxLines));
+      const clampedEnd = Math.max(clampedStart, Math.min(endLine, maxLines));
+      const endColumn = Math.max(1, model.getLineMaxColumn(clampedEnd));
+      const tagPrefix = status === "stale" ? "[stale anchor] " : "";
+      return {
+        severity: resolveMarkerSeverity(finding.severity),
+        startLineNumber: clampedStart,
+        startColumn: 1,
+        endLineNumber: clampedEnd,
+        endColumn,
+        source: "Zain Code Review",
+        code: finding.findingId,
+        message: `${tagPrefix}[${finding.severity.toUpperCase()} · ${finding.category}] ${finding.content}`,
+      };
+    },
+  );
+  monaco.editor.setModelMarkers(model, ZAIN_REVIEW_MARKER_OWNER, markers);
+
+  const decorationSpecs: monaco.editor.IModelDeltaDecoration[] = positioned.map(
+    ({ finding, startLine, endLine }) => {
+      const clampedStart = Math.max(1, Math.min(startLine, maxLines));
+      const clampedEnd = Math.max(clampedStart, Math.min(endLine, maxLines));
+      return {
+        range: new monaco.Range(clampedStart, 1, clampedEnd, 1),
+        options: {
+          isWholeLine: true,
+          className:
+            finding.severity === "critical"
+              ? "zain-review-finding-line zain-review-finding-line-critical"
+              : "zain-review-finding-line",
+          glyphMarginClassName: resolveGlyphClassName(finding.severity),
+          glyphMarginHoverMessage: toSafeMonacoHoverMarkdown(finding),
+        },
+      };
+    },
+  );
+  decorations.set(decorationSpecs);
+  return positioned;
+}
+
+export default function MonacoFileEditor({
+  environmentId,
+  cwd,
+  relativePath,
+  contents,
+  byteLength,
+  resolvedTheme,
+  wordWrap,
+  readOnly = false,
+  revealLine,
+  revealRequestId,
+  findings = EMPTY_FINDINGS,
+  lspBridge,
+  onPendingChange,
+  onRequestLineComment,
+  onEditorReadyForTest,
+}: MonacoFileEditorProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const modelRef = useRef<monaco.editor.ITextModel | null>(null);
+  const decorationsRef = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+  const positionedFindingsRef = useRef<ReadonlyArray<PositionedFinding>>([]);
+  const applyingExternalRef = useRef(false);
+  const dirtyRef = useRef(false);
+  const lastEmittedContentsRef = useRef<string | null>(null);
+  const lastRevealedKeyRef = useRef<string | null>(null);
+
+  const effectiveByteLength = byteLength ?? TEXT_ENCODER.encode(contents).byteLength;
+  const oversizedReadOnly = effectiveByteLength > MAX_MONACO_EDITABLE_BYTES;
+  const effectiveReadOnly = readOnly || oversizedReadOnly;
+  const largeFileOptimizations =
+    effectiveByteLength >= LARGE_FILE_OPTIMIZATION_BYTES ||
+    contents.length >= LARGE_FILE_OPTIMIZATION_BYTES;
+  const languageId = resolveMonacoLanguage(relativePath);
+
+  const latestStateRef = useRef({
+    contents,
+    effectiveReadOnly,
+    wordWrap,
+    resolvedTheme,
+    largeFileOptimizations,
+    findings,
+    lspBridge,
+    onRequestLineComment,
+    onEditorReadyForTest,
+    saveTarget: { environmentId, cwd, relativePath },
+  });
+
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- keeps imperative callback/option refs fresh without re-mounting Monaco
+  useEffect(() => {
+    latestStateRef.current = {
+      contents,
+      effectiveReadOnly,
+      wordWrap,
+      resolvedTheme,
+      largeFileOptimizations,
+      findings,
+      lspBridge,
+      onRequestLineComment,
+      onEditorReadyForTest,
+      saveTarget: { environmentId, cwd, relativePath },
+    };
+  }, [
+    contents,
+    cwd,
+    effectiveReadOnly,
+    environmentId,
+    findings,
+    largeFileOptimizations,
+    lspBridge,
+    onEditorReadyForTest,
+    onRequestLineComment,
+    relativePath,
+    resolvedTheme,
+    wordWrap,
+  ]);
+
+  useFileSaveSession({ environmentId, cwd, relativePath }, onPendingChange);
+
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- owns imperative Monaco editor/model lifecycle
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    ensureMonacoEnvironment();
+    const initial = latestStateRef.current;
+
+    const modelUri = buildModelUri(environmentId, cwd, relativePath);
+    const staleModel = monaco.editor.getModel(modelUri);
+    if (staleModel) {
+      monaco.editor.setModelMarkers(staleModel, ZAIN_REVIEW_MARKER_OWNER, []);
+      staleModel.dispose();
+    }
+
+    const model = monaco.editor.createModel(initial.contents, languageId, modelUri);
+    modelRef.current = model;
+    dirtyRef.current = false;
+    lastEmittedContentsRef.current = null;
+    lastRevealedKeyRef.current = null;
+
+    const editor = monaco.editor.create(container, {
+      model,
+      readOnly: initial.effectiveReadOnly,
+      wordWrap: initial.wordWrap ? "on" : "off",
+      theme: initial.resolvedTheme === "dark" ? "vs-dark" : "vs",
+      automaticLayout: true,
+      largeFileOptimizations: initial.largeFileOptimizations,
+      minimap: { enabled: !initial.largeFileOptimizations },
+      wordBasedSuggestions: initial.largeFileOptimizations ? "off" : "currentDocument",
+      glyphMargin: true,
+      scrollBeyondLastLine: false,
+      renderWhitespace: "selection",
+      tabSize: 2,
+      fontSize: 13,
+      lineNumbersMinChars: 4,
+    });
+    editorRef.current = editor;
+
+    const decorations = editor.createDecorationsCollection();
+    decorationsRef.current = decorations;
+
+    const syncMarkers = () => {
+      positionedFindingsRef.current = applyFindingsToModel(
+        model,
+        decorations,
+        latestStateRef.current.findings,
+        dirtyRef.current,
+      );
+    };
+    syncMarkers();
+
+    const contentSub = editor.onDidChangeModelContent(() => {
+      if (applyingExternalRef.current) return;
+      const nextValue = model.getValue();
+      lastEmittedContentsRef.current = nextValue;
+      dirtyRef.current = true;
+      const target = latestStateRef.current.saveTarget;
+      setProjectFileQueryData(target.environmentId, target.cwd, target.relativePath, nextValue);
+      changeFileSaveSession(target, nextValue);
+      latestStateRef.current.lspBridge?.didChange(
+        modelUri.toString(),
+        model.getVersionId(),
+        nextValue,
+      );
+      syncMarkers();
+    });
+
+    const saveAction = editor.addAction({
+      id: "zain.saveCurrentFile",
+      label: "Save File",
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+      run: () => {
+        if (latestStateRef.current.effectiveReadOnly) return;
+        flushFileSaveSession(latestStateRef.current.saveTarget);
+        latestStateRef.current.lspBridge?.didSave(modelUri.toString());
+      },
+    });
+
+    const commentAction = editor.addAction({
+      id: "zain.addChatReviewComment",
+      label: "Add Selection to Chat Review",
+      contextMenuGroupId: "navigation",
+      contextMenuOrder: 1.5,
+      run: (instance) => {
+        const cb = latestStateRef.current.onRequestLineComment;
+        if (!cb) return;
+        const sel = instance.getSelection();
+        if (!sel) return;
+        cb({
+          startLine: Math.min(sel.startLineNumber, sel.endLineNumber),
+          endLine: Math.max(sel.startLineNumber, sel.endLineNumber),
+        });
+      },
+    });
+
+    const hoverDisposable = monaco.languages.registerHoverProvider(languageId, {
+      provideHover(targetModel, position) {
+        if (targetModel !== model) return null;
+        const matching = positionedFindingsRef.current.filter(
+          (entry) => position.lineNumber >= entry.startLine && position.lineNumber <= entry.endLine,
+        );
+        if (matching.length === 0) return null;
+        const first = matching[0]!;
+        const last = matching[matching.length - 1]!;
+        return {
+          range: new monaco.Range(
+            Math.min(first.startLine, last.startLine),
+            1,
+            Math.max(first.endLine, last.endLine),
+            targetModel.getLineMaxColumn(
+              Math.max(1, Math.min(last.endLine, targetModel.getLineCount())),
+            ),
+          ),
+          contents: matching.map((entry) => toSafeMonacoHoverMarkdown(entry.finding)),
+        };
+      },
+    });
+
+    initial.onEditorReadyForTest?.({
+      applyTextEditForBenchmark(newText: string) {
+        if (editor.getRawOptions().readOnly) return;
+        const fullRange = model.getFullModelRange();
+        editor.executeEdits("zain-benchmark", [
+          {
+            range: fullRange,
+            text: newText,
+          },
+        ]);
+      },
+      flushSave() {
+        flushFileSaveSession(latestStateRef.current.saveTarget);
+      },
+      isReadOnly() {
+        return Boolean(editor.getRawOptions().readOnly);
+      },
+      getValue() {
+        return model.getValue();
+      },
+      getMarkerPositions() {
+        return positionedFindingsRef.current.map((entry) => ({
+          findingCode: entry.finding.findingId,
+          startLine: entry.startLine,
+          endLine: entry.endLine,
+        }));
+      },
+    });
+
+    return () => {
+      latestStateRef.current.onEditorReadyForTest?.(null);
+      hoverDisposable.dispose();
+      commentAction.dispose();
+      saveAction.dispose();
+      contentSub.dispose();
+      decorations.clear();
+      decorationsRef.current = null;
+      lastEmittedContentsRef.current = null;
+      lastRevealedKeyRef.current = null;
+      monaco.editor.setModelMarkers(model, ZAIN_REVIEW_MARKER_OWNER, []);
+      editor.dispose();
+      editorRef.current = null;
+      model.dispose();
+      modelRef.current = null;
+    };
+  }, [environmentId, cwd, relativePath, languageId]);
+
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- manages LSP open/close lifecycle when an optional bridge attaches
+  useEffect(() => {
+    const model = modelRef.current;
+    if (!model || !lspBridge) return;
+    const uriStr = buildModelUri(environmentId, cwd, relativePath).toString();
+    lspBridge.didOpen(uriStr, languageId, model.getVersionId(), model.getValue());
+    return () => {
+      lspBridge.didClose(uriStr);
+    };
+  }, [environmentId, cwd, relativePath, languageId, lspBridge]);
+
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- keeps imperative Monaco options synchronized with React props
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.updateOptions({
+      readOnly: effectiveReadOnly,
+      wordWrap: wordWrap ? "on" : "off",
+      largeFileOptimizations,
+      minimap: { enabled: !largeFileOptimizations },
+      wordBasedSuggestions: largeFileOptimizations ? "off" : "currentDocument",
+    });
+    monaco.editor.setTheme(resolvedTheme === "dark" ? "vs-dark" : "vs");
+  }, [effectiveReadOnly, largeFileOptimizations, resolvedTheme, wordWrap]);
+
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- syncs external file updates into Monaco model without clobbering active typing
+  useEffect(() => {
+    const model = modelRef.current;
+    const editor = editorRef.current;
+    if (!model || !editor) return;
+    if (contents === lastEmittedContentsRef.current) {
+      dirtyRef.current = false;
+      return;
+    }
+    if (model.getValue() === contents) {
+      dirtyRef.current = false;
+      return;
+    }
+    if (dirtyRef.current || editor.hasTextFocus()) {
+      return;
+    }
+    applyingExternalRef.current = true;
+    dirtyRef.current = false;
+    lastEmittedContentsRef.current = contents;
+    model.setValue(contents);
+    applyingExternalRef.current = false;
+    latestStateRef.current.lspBridge?.didChange(
+      model.uri.toString(),
+      model.getVersionId(),
+      contents,
+    );
+    if (decorationsRef.current) {
+      positionedFindingsRef.current = applyFindingsToModel(
+        model,
+        decorationsRef.current,
+        latestStateRef.current.findings,
+        dirtyRef.current,
+      );
+    }
+  }, [contents]);
+
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- reflects updated Code Review findings onto Monaco markers and gutter decorations
+  useEffect(() => {
+    const model = modelRef.current;
+    const decorations = decorationsRef.current;
+    if (!model || !decorations) return;
+    positionedFindingsRef.current = applyFindingsToModel(
+      model,
+      decorations,
+      findings,
+      dirtyRef.current,
+    );
+  }, [findings]);
+
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- centers Monaco viewport on requested revealLine
+  useEffect(() => {
+    const editor = editorRef.current;
+    const model = modelRef.current;
+    if (!editor || !model || revealLine === null || revealLine < 1) return;
+    const key = `${environmentId}:${cwd}:${relativePath}:${revealRequestId}:${revealLine}`;
+    if (lastRevealedKeyRef.current === key) return;
+    lastRevealedKeyRef.current = key;
+    const clampedLine = Math.max(1, Math.min(revealLine, model.getLineCount()));
+    editor.setPosition({ lineNumber: clampedLine, column: 1 });
+    editor.revealLineInCenter(clampedLine, monaco.editor.ScrollType.Smooth);
+  }, [environmentId, cwd, relativePath, revealLine, revealRequestId]);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="monaco-file-editor">
+      {oversizedReadOnly ? (
+        <div
+          data-testid="monaco-readonly-50mb-banner"
+          role="status"
+          className="shrink-0 border-b border-warning/20 bg-warning-surface px-3 py-1.5 text-2xs text-warning-foreground"
+        >
+          File exceeds 50 MB; opened in read-only mode to protect responsiveness.
+        </div>
+      ) : null}
+      <div
+        ref={containerRef}
+        className="min-h-0 flex-1 w-full"
+        aria-label={`Code editor for ${relativePath}`}
+      />
+    </div>
+  );
+}

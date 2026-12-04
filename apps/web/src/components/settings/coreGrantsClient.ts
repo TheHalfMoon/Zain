@@ -48,7 +48,7 @@ async function fetchPersistentCoreGrants(): Promise<PersistentCoreGrantsSnapshot
       Effect.gen(function* () {
         const client = yield* HttpClient.HttpClient;
         const response = yield* client.get(
-          resolvePrimaryEnvironmentHttpUrl("/api/core/grants?scope=persistent"),
+          resolvePrimaryEnvironmentHttpUrl("/api/core/grants", { scope: "persistent" }),
         );
         if (response.status < 200 || response.status >= 300) {
           return {

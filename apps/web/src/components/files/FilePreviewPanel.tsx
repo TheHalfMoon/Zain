@@ -75,8 +75,10 @@ import { useEnvironmentHttpBaseUrl, usePrimaryEnvironmentId } from "~/state/envi
 import { previewEnvironment } from "~/state/preview";
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
+import { useQuietThreadShell } from "~/state/entities";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
+import { useProjectReviewFindings } from "../review/codeReviewClient";
 
 import { AttachmentFilePreview } from "./AttachmentFilePreview";
 import { AudioPreview } from "./AudioPreview";
@@ -155,7 +157,10 @@ interface FilePreviewPanelProps {
 const MermaidFilePreview = lazy(() =>
   import("./MermaidFilePreview").then((module) => ({ default: module.MermaidFilePreview })),
 );
+const MonacoFileEditor = lazy(() => import("../editor/MonacoFileEditor"));
 
+const CodeEditorSurfaceSchema = Schema.Literals(["monaco", "diff-annotate"]);
+const CODE_EDITOR_SURFACE_STORAGE_KEY = "zain.codeEditorSurface";
 const FILE_EXPLORER_STORAGE_KEY = "zain.fileExplorerOpen";
 const RENDER_MARKDOWN_STORAGE_KEY = "zain.renderMarkdown";
 const RENDER_BROWSER_FILE_STORAGE_KEY = "zain.renderBrowserFile";
@@ -1037,6 +1042,9 @@ export default function FilePreviewPanel({
   const isHtml = relativePath !== null && !isPdf && isBrowserPreviewFile(relativePath);
   const isHostFile =
     attachment !== undefined || (relativePath !== null && isHostPath(relativePath));
+  const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
+  const threadShell = useQuietThreadShell(threadRef);
+  const reviewFindings = useProjectReviewFindings(threadShell?.projectId ?? null, relativePath);
   const fileAccess = useFilesystemReadAccess(environmentId);
   const { canReadFiles } = fileAccess;
   const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
@@ -1088,6 +1096,11 @@ export default function FilePreviewPanel({
     RENDER_TABLE_STORAGE_KEY,
     true,
     Schema.Boolean,
+  );
+  const [codeEditorSurface, setCodeEditorSurface] = useLocalStorage(
+    CODE_EDITOR_SURFACE_STORAGE_KEY,
+    "monaco",
+    CodeEditorSurfaceSchema,
   );
   // Reveal ids restart at one per file; pair with the path so dismissal cannot swallow another file's reveal.
   const [handledReveal, setHandledReveal] = useState<{ path: string; requestId: number } | null>(
@@ -1302,6 +1315,21 @@ export default function FilePreviewPanel({
               />
             </FileSurfaceAction>
           ) : null}
+          {showsRawText && !file.data?.truncated ? (
+            <FileSurfaceAction
+              label={
+                codeEditorSurface === "monaco"
+                  ? "Switch to inline annotate view"
+                  : "Switch to Monaco code editor"
+              }
+              pressed={codeEditorSurface === "diff-annotate"}
+              onPress={() =>
+                setCodeEditorSurface(codeEditorSurface === "monaco" ? "diff-annotate" : "monaco")
+              }
+            >
+              <MorphIcon className="size-3.5" icon={Code2} />
+            </FileSurfaceAction>
+          ) : null}
           {showsRawText ? (
             <FileSurfaceAction
               label={wordWrap ? "Disable word wrap" : "Enable word wrap"}
@@ -1499,13 +1527,68 @@ export default function FilePreviewPanel({
                 delimiter={tableDelimiter}
               />
             ) : file.data.truncated || isHostFile || !canWriteFiles ? (
-              <SourceFilePreview
-                name={relativePath}
-                text={file.data.contents}
-                cacheKey={projectFileCacheKey(cwd, relativePath, file.data.contents)}
-                onPostRender={onFilePostRender}
-                wordWrap={wordWrap}
-              />
+              !file.data.truncated && codeEditorSurface === "monaco" ? (
+                <Suspense fallback={<FileSurfaceLoading />}>
+                  <MonacoFileEditor
+                    key={relativePath}
+                    environmentId={environmentId}
+                    cwd={cwd}
+                    relativePath={relativePath}
+                    contents={file.data.contents}
+                    byteLength={file.data.byteLength}
+                    resolvedTheme={resolvedTheme}
+                    wordWrap={wordWrap}
+                    readOnly
+                    revealLine={revealLine}
+                    revealRequestId={revealRequestId}
+                    findings={reviewFindings}
+                    onPendingChange={onPendingChange}
+                  />
+                </Suspense>
+              ) : (
+                <SourceFilePreview
+                  name={relativePath}
+                  text={file.data.contents}
+                  cacheKey={projectFileCacheKey(cwd, relativePath, file.data.contents)}
+                  onPostRender={onFilePostRender}
+                  wordWrap={wordWrap}
+                />
+              )
+            ) : codeEditorSurface === "monaco" ? (
+              <Suspense fallback={<FileSurfaceLoading />}>
+                <MonacoFileEditor
+                  key={relativePath}
+                  environmentId={environmentId}
+                  cwd={cwd}
+                  relativePath={relativePath}
+                  contents={file.data.contents}
+                  byteLength={file.data.byteLength}
+                  resolvedTheme={resolvedTheme}
+                  wordWrap={wordWrap}
+                  revealLine={revealLine}
+                  revealRequestId={revealRequestId}
+                  findings={reviewFindings}
+                  onPendingChange={onPendingChange}
+                  onRequestLineComment={({ startLine, endLine }) => {
+                    const currentText =
+                      getOptimisticProjectFileQueryData(environmentId, cwd, relativePath)
+                        ?.contents ??
+                      file.data?.contents ??
+                      "";
+                    addReviewComment(
+                      composerDraftTarget,
+                      buildFileReviewComment({
+                        id: nextFileCommentId(),
+                        filePath: relativePath,
+                        startLine,
+                        endLine,
+                        text: "",
+                        contents: currentText,
+                      }),
+                    );
+                  }}
+                />
+              </Suspense>
             ) : (
               <DiffWorkerPoolProvider>
                 <EditableFileSurface

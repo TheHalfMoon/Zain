@@ -2597,3 +2597,38 @@ code {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
+
+.zain-review-finding-line {
+  background-color: rgb(245 158 11 / 0.11);
+}
+
+.zain-review-finding-line-critical {
+  background-color: rgb(239 68 68 / 0.14);
+}
+
+.zain-review-glyph-critical,
+.zain-review-glyph-high,
+.zain-review-glyph-medium,
+.zain-review-glyph-low {
+  display: inline-block;
+  margin-left: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+}
+
+.zain-review-glyph-critical {
+  background-color: #dc2626;
+}
+
+.zain-review-glyph-high {
+  background-color: #ea580c;
+}
+
+.zain-review-glyph-medium {
+  background-color: #d97706;
+}
+
+.zain-review-glyph-low {
+  background-color: #2563eb;
+}

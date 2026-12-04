@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
@@ -2224,6 +2225,43 @@ describe("Wave 2C-6: K-04 + K-08 Code Review Core, Delegated Sandbox & Security 
                 expect(doneOut.isError).toBeUndefined();
                 yield* readBroker.closeSession(tok);
 
+                // [P3]-2 (Wave 2C-6 advisory): Failed store.disposeFinding after Core dispatch reports NOT_APPLIED.
+                yield* sql`
+                  CREATE TRIGGER IF NOT EXISTS fail_code_review_disp_insert
+                  BEFORE INSERT ON code_review_dispositions
+                  BEGIN
+                    SELECT RAISE(ABORT, 'injected_disposition_write_error');
+                  END;
+                `;
+                const storeFailDispExit = yield* Effect.exit(
+                  reviewService.disposeFinding(mcpFindingId, {
+                    state: "DISMISSED",
+                    reason: "wont_fix",
+                    note: "Trigger simulated DB failure",
+                  }),
+                );
+                yield* sql`DROP TRIGGER IF EXISTS fail_code_review_disp_insert;`;
+                expect(Exit.isFailure(storeFailDispExit)).toBe(true);
+                if (Exit.isFailure(storeFailDispExit)) {
+                  const err = Cause.squash(
+                    storeFailDispExit.cause,
+                  ) as CodeReviewService.CodeReviewError;
+                  expect(err.code).toBe("STORE_WRITE_FAILED");
+                }
+                const dispFailLedger = yield* env.bridge.exportLedgerJsonl(projectId);
+                const expectedStoreErrorDigest = NodeCrypto.createHash("sha256")
+                  .update(`${mcpFindingId}:store_error`)
+                  .digest("hex");
+                const dispFailLine = dispFailLedger.jsonl
+                  .split(/\r?\n/u)
+                  .find(
+                    (line) =>
+                      line.includes(`review-disp:${mcpFindingId}:`) &&
+                      line.includes('"outcome":"NOT_APPLIED"') &&
+                      line.includes(expectedStoreErrorDigest),
+                  );
+                expect(dispFailLine).toBeDefined();
+
                 // [P2]-2: Flag-shaped baseRef, rule-blob secret hit + disclosure budget.
                 const flagRefExit = yield* Effect.exit(
                   snapBuilder.buildSnapshot({
@@ -2440,6 +2478,207 @@ describe("Wave 2C-6: K-04 + K-08 Code Review Core, Delegated Sandbox & Security 
           if (Exit.isFailure(spoofedProjExit)) {
             const err = Cause.squash(spoofedProjExit.cause) as CodeReviewService.CodeReviewError;
             expect(err.code).toBe("PROJECT_ID_MISMATCH");
+          }
+
+          // [P2]-1 (Wave 2C-6 advisory): Subdirectory and linked git worktree bind canonically to registered projectId.
+          const repoSubdir = NodePath.join(repoDir, "src");
+          const spoofedSubdirExit = yield* Effect.exit(
+            isolatedService
+              .startReview({
+                projectId: "proj-spoofed",
+                workspaceRoot: repoSubdir,
+                driverKind: "claudeagent",
+                routeId: "hosted:claude-review",
+                modelId: "claude-opus-4-6",
+              })
+              .pipe(Effect.provideService(HostProcess.Environment, {})),
+          );
+          expect(Exit.isFailure(spoofedSubdirExit)).toBe(true);
+          if (Exit.isFailure(spoofedSubdirExit)) {
+            const err = Cause.squash(spoofedSubdirExit.cause) as CodeReviewService.CodeReviewError;
+            expect(err.code).toBe("PROJECT_ID_MISMATCH");
+          }
+
+          const linkedWorktreeDir = NodePath.join(tmpRoot, "linked-wt-review");
+          yield* runGit(repoDir, [
+            "worktree",
+            "add",
+            "-b",
+            "wt-review-confinement",
+            linkedWorktreeDir,
+          ]);
+          const spoofedWorktreeExit = yield* Effect.exit(
+            isolatedService
+              .startReview({
+                projectId: "proj-spoofed",
+                workspaceRoot: linkedWorktreeDir,
+                driverKind: "claudeagent",
+                routeId: "hosted:claude-review",
+                modelId: "claude-opus-4-6",
+              })
+              .pipe(Effect.provideService(HostProcess.Environment, {})),
+          );
+          expect(Exit.isFailure(spoofedWorktreeExit)).toBe(true);
+          if (Exit.isFailure(spoofedWorktreeExit)) {
+            const err = Cause.squash(
+              spoofedWorktreeExit.cause,
+            ) as CodeReviewService.CodeReviewError;
+            expect(err.code).toBe("PROJECT_ID_MISMATCH");
+          }
+
+          const canonicalWorktreeExit = yield* Effect.exit(
+            isolatedService
+              .startReview({
+                projectId: "proj-bound-canonical",
+                workspaceRoot: linkedWorktreeDir,
+                driverKind: "claudeagent",
+                routeId: "hosted:claude-review",
+                modelId: "claude-opus-4-6",
+                cloudEgressApproved: true,
+              })
+              .pipe(Effect.provideService(HostProcess.Environment, {})),
+          );
+          expect(Exit.isFailure(canonicalWorktreeExit)).toBe(true);
+          if (Exit.isFailure(canonicalWorktreeExit)) {
+            const err = Cause.squash(
+              canonicalWorktreeExit.cause,
+            ) as CodeReviewService.CodeReviewError;
+            expect(err.code).toBe("CORE_APPROVAL_REQUIRED");
+          }
+
+          // Wave 2C-7 IRP-1 [P2]: When linked worktree is registered as its own project, main & worktree projects cannot spoof each other.
+          const realLinkedWorktreeDir = NodeFS.realpathSync(linkedWorktreeDir);
+          yield* isolatedProjectStore.apply({
+            type: "project.created",
+            sequence: 2,
+            eventId: EventId.make("evt-w2c7-wt-proj"),
+            aggregateKind: "project",
+            aggregateId: ProjectId.make("proj-wt-separate"),
+            occurredAt: isoTime,
+            commandId: CommandId.make("cmd-w2c7-wt-proj"),
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            payload: {
+              projectId: ProjectId.make("proj-wt-separate"),
+              title: "Separate Linked Worktree Project",
+              workspaceRoot: realLinkedWorktreeDir,
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: isoTime,
+              updatedAt: isoTime,
+            },
+          });
+          const mainSpoofWtExit = yield* Effect.exit(
+            isolatedService
+              .startReview({
+                projectId: "proj-bound-canonical",
+                workspaceRoot: linkedWorktreeDir,
+                driverKind: "claudeagent",
+                routeId: "hosted:claude-review",
+                modelId: "claude-opus-4-6",
+              })
+              .pipe(Effect.provideService(HostProcess.Environment, {})),
+          );
+          expect(Exit.isFailure(mainSpoofWtExit)).toBe(true);
+          if (Exit.isFailure(mainSpoofWtExit)) {
+            const err = Cause.squash(mainSpoofWtExit.cause) as CodeReviewService.CodeReviewError;
+            expect(err.code).toBe("PROJECT_ID_MISMATCH");
+          }
+          const wtSpoofMainExit = yield* Effect.exit(
+            isolatedService
+              .startReview({
+                projectId: "proj-wt-separate",
+                workspaceRoot: repoDir,
+                driverKind: "claudeagent",
+                routeId: "hosted:claude-review",
+                modelId: "claude-opus-4-6",
+              })
+              .pipe(Effect.provideService(HostProcess.Environment, {})),
+          );
+          expect(Exit.isFailure(wtSpoofMainExit)).toBe(true);
+          if (Exit.isFailure(wtSpoofMainExit)) {
+            const err = Cause.squash(wtSpoofMainExit.cause) as CodeReviewService.CodeReviewError;
+            expect(err.code).toBe("PROJECT_ID_MISMATCH");
+          }
+
+          // Wave 2C-7 IRP-1 [P2]: Subdirectory-registered monorepo package CANNOT expand ownership to parent/sibling directories via git rev-parse.
+          const monoRepoDir = NodePath.join(outsideRoot, "monorepo-root");
+          const monoPkgADir = NodePath.join(monoRepoDir, "packages", "pkg-a");
+          const monoPkgBDir = NodePath.join(monoRepoDir, "packages", "pkg-b");
+          NodeFS.mkdirSync(monoPkgADir, { recursive: true });
+          NodeFS.mkdirSync(monoPkgBDir, { recursive: true });
+          yield* runGit(monoRepoDir, ["init", "-q"]);
+          yield* runGit(monoRepoDir, ["config", "user.email", "mono@zain.test"]);
+          yield* runGit(monoRepoDir, ["config", "user.name", "Mono Test"]);
+          NodeFS.writeFileSync(
+            NodePath.join(monoPkgADir, "index.ts"),
+            "export const a = 1;\n",
+            "utf8",
+          );
+          NodeFS.writeFileSync(
+            NodePath.join(monoPkgBDir, "index.ts"),
+            "export const b = 2;\n",
+            "utf8",
+          );
+          yield* runGit(monoRepoDir, ["add", "."]);
+          yield* runGit(monoRepoDir, ["commit", "--quiet", "-m", "mono init"]);
+
+          const realMonoPkgADir = NodeFS.realpathSync(monoPkgADir);
+          yield* isolatedProjectStore.apply({
+            type: "project.created",
+            sequence: 3,
+            eventId: EventId.make("evt-w2c7-mono-pkg-a"),
+            aggregateKind: "project",
+            aggregateId: ProjectId.make("proj-mono-pkg-a"),
+            occurredAt: isoTime,
+            commandId: CommandId.make("cmd-w2c7-mono-pkg-a"),
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            payload: {
+              projectId: ProjectId.make("proj-mono-pkg-a"),
+              title: "Monorepo Pkg A",
+              workspaceRoot: realMonoPkgADir,
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: isoTime,
+              updatedAt: isoTime,
+            },
+          });
+          const pkgASpoofPkgBExit = yield* Effect.exit(
+            isolatedService
+              .startReview({
+                projectId: "proj-mono-pkg-a",
+                workspaceRoot: monoPkgBDir,
+                driverKind: "claudeagent",
+                routeId: "hosted:claude-review",
+                modelId: "claude-opus-4-6",
+              })
+              .pipe(Effect.provideService(HostProcess.Environment, {})),
+          );
+          expect(Exit.isFailure(pkgASpoofPkgBExit)).toBe(true);
+          if (Exit.isFailure(pkgASpoofPkgBExit)) {
+            const err = Cause.squash(pkgASpoofPkgBExit.cause) as CodeReviewService.CodeReviewError;
+            expect(err.code).toBe("WORKSPACE_PROJECT_MISMATCH");
+          }
+          const unregisteredPkgBExit = yield* Effect.exit(
+            isolatedService
+              .startReview({
+                projectId: "proj-unregistered-other",
+                workspaceRoot: monoPkgBDir,
+                driverKind: "claudeagent",
+                routeId: "hosted:claude-review",
+                modelId: "claude-opus-4-6",
+              })
+              .pipe(Effect.provideService(HostProcess.Environment, {})),
+          );
+          expect(Exit.isFailure(unregisteredPkgBExit)).toBe(true);
+          if (Exit.isFailure(unregisteredPkgBExit)) {
+            const err = Cause.squash(
+              unregisteredPkgBExit.cause,
+            ) as CodeReviewService.CodeReviewError;
+            expect(err.code).toBe("WORKSPACE_OUTSIDE_BOUNDARY");
           }
 
           // [P2]-2: stdoutTruncated from GitVcsDriver MUST cause ReviewSnapshotBuilder to fail closed.

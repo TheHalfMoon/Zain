@@ -13,6 +13,7 @@ import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -33,6 +34,7 @@ import {
 } from "../modelGateway/RoleRoutePinning.ts";
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { CodeReviewStore } from "../persistence/CodeReviewStore.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isWithinRoot, KnownWorkspaces } from "../workspace/KnownWorkspaces.ts";
 import { CodeReviewBypassService } from "./CodeReviewBypassService.ts";
 import { DelegatedReviewer } from "./DelegatedReviewer.ts";
@@ -154,6 +156,7 @@ export const make = Effect.gen(function* () {
   const capturedServerConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const capturedKnownWorkspaces = yield* Effect.serviceOption(KnownWorkspaces);
   const capturedProjectStore = yield* Effect.serviceOption(ProjectStoreV2);
+  const capturedGit = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
   const capturedHostEnv = yield* HostProcess.Environment;
 
   const resolveCoreMediationStatus = Effect.fn("CodeReviewService.resolveCoreMediationStatus")(
@@ -202,6 +205,10 @@ export const make = Effect.gen(function* () {
       yield* Effect.serviceOption(ProjectStoreV2),
       () => capturedProjectStore,
     );
+    const gitOpt = Option.orElse(
+      yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver),
+      () => capturedGit,
+    );
 
     if (Option.isNone(fileSystemOpt) || Option.isNone(pathOpt)) {
       if (mediationEnforced) {
@@ -228,27 +235,105 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+    const resolveRealDir = (candidatePath: string) =>
+      fileSystem
+        .realPath(pathApi.resolve(candidatePath))
+        .pipe(Effect.asSome, Effect.orElseSucceed(Option.none));
+
+    type WorkspaceOwnership = {
+      readonly owns: boolean;
+      readonly isDirectRoot: boolean;
+      readonly matchedRootLength: number;
+    };
+
+    const isStrongerOwner = (
+      candidate: { readonly isDirectRoot: boolean; readonly matchedRootLength: number },
+      incumbent: { readonly isDirectRoot: boolean; readonly matchedRootLength: number },
+    ): boolean => {
+      if (candidate.matchedRootLength !== incumbent.matchedRootLength) {
+        return candidate.matchedRootLength > incumbent.matchedRootLength;
+      }
+      return candidate.isDirectRoot && !incumbent.isDirectRoot;
+    };
+
+    const projectOwnsCanonicalWorkspace = Effect.fnUntraced(function* (
+      projectWorkspaceRoot: string,
+    ): Effect.fn.Return<WorkspaceOwnership> {
+      const realRootOpt = yield* resolveRealDir(projectWorkspaceRoot);
+      if (
+        Option.isSome(realRootOpt) &&
+        isWithinRoot(pathApi, canonicalWorkspace, realRootOpt.value)
+      ) {
+        return { owns: true, isDirectRoot: true, matchedRootLength: realRootOpt.value.length };
+      }
+      if (Option.isSome(gitOpt) && Option.isSome(realRootOpt)) {
+        const topLevelRes = yield* gitOpt.value
+          .execute({
+            operation: "CodeReviewService.resolveTopLevel",
+            cwd: projectWorkspaceRoot,
+            args: ["rev-parse", "--show-toplevel"],
+            allowNonZeroExit: true,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        const topLevelRaw =
+          topLevelRes !== null && topLevelRes.exitCode === 0 ? topLevelRes.stdout.trim() : "";
+        const realTopLevelOpt =
+          topLevelRaw.length > 0 ? yield* resolveRealDir(topLevelRaw) : Option.none();
+        const isGitRootProject =
+          Option.isSome(realTopLevelOpt) &&
+          isWithinRoot(pathApi, realTopLevelOpt.value, realRootOpt.value) &&
+          isWithinRoot(pathApi, realRootOpt.value, realTopLevelOpt.value);
+
+        if (isGitRootProject) {
+          const listedWorktrees = yield* gitOpt.value
+            .listWorktreePaths(projectWorkspaceRoot)
+            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+          let longestWorktreeMatch = -1;
+          for (const wtPath of listedWorktrees) {
+            const realWtOpt = yield* resolveRealDir(wtPath);
+            if (
+              Option.isSome(realWtOpt) &&
+              isWithinRoot(pathApi, canonicalWorkspace, realWtOpt.value) &&
+              realWtOpt.value.length > longestWorktreeMatch
+            ) {
+              longestWorktreeMatch = realWtOpt.value.length;
+            }
+          }
+          if (longestWorktreeMatch >= 0) {
+            return { owns: true, isDirectRoot: false, matchedRootLength: longestWorktreeMatch };
+          }
+        }
+      }
+      return { owns: false, isDirectRoot: false, matchedRootLength: -1 };
+    });
+
     let matchedRegisteredProject = false;
     if (Option.isSome(projectStoreOpt)) {
-      const byRootOpt = yield* projectStoreOpt.value
-        .findActiveByWorkspaceRoot(canonicalWorkspace)
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new CodeReviewError({
-                code: "PROJECT_STORE_ERROR",
-                detail: cause.message,
-                httpStatus: 500,
-                cause,
-              }),
-          ),
-        );
-      if (Option.isSome(byRootOpt) && byRootOpt.value.projectId !== projectId) {
-        return yield* new CodeReviewError({
-          code: "PROJECT_ID_MISMATCH",
-          detail: `Workspace root belongs to registered project '${byRootOpt.value.projectId}', refused mismatched projectId '${projectId}'.`,
-          httpStatus: 403,
-        });
+      const activeShells = yield* projectStoreOpt.value.listShells().pipe(
+        Effect.mapError(
+          (cause) =>
+            new CodeReviewError({
+              code: "PROJECT_STORE_ERROR",
+              detail: cause.message,
+              httpStatus: 500,
+              cause,
+            }),
+        ),
+      );
+      let bestOwner: {
+        readonly id: string;
+        readonly isDirectRoot: boolean;
+        readonly matchedRootLength: number;
+      } | null = null;
+      for (const shell of activeShells) {
+        const ownership = yield* projectOwnsCanonicalWorkspace(shell.workspaceRoot);
+        if (ownership.owns && (bestOwner === null || isStrongerOwner(ownership, bestOwner))) {
+          bestOwner = {
+            id: shell.id,
+            isDirectRoot: ownership.isDirectRoot,
+            matchedRootLength: ownership.matchedRootLength,
+          };
+        }
       }
 
       const byIdOpt = yield* projectStoreOpt.value.get(ProjectId.make(projectId)).pipe(
@@ -263,27 +348,32 @@ export const make = Effect.gen(function* () {
         ),
       );
       if (Option.isSome(byIdOpt)) {
-        const realProjectRoot = yield* fileSystem
-          .realPath(pathApi.resolve(byIdOpt.value.workspaceRoot))
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new CodeReviewError({
-                  code: "WORKSPACE_PROJECT_MISMATCH",
-                  detail: `Failed to resolve workspace root for project '${projectId}'.`,
-                  httpStatus: 403,
-                  cause,
-                }),
-            ),
-          );
-        if (!isWithinRoot(pathApi, canonicalWorkspace, realProjectRoot)) {
+        const claimedOwnership = yield* projectOwnsCanonicalWorkspace(byIdOpt.value.workspaceRoot);
+        if (!claimedOwnership.owns) {
           return yield* new CodeReviewError({
             code: "WORKSPACE_PROJECT_MISMATCH",
-            detail: `workspaceRoot is outside the root bound to project '${projectId}'.`,
+            detail: `workspaceRoot is outside the root and linked worktrees bound to project '${projectId}'.`,
+            httpStatus: 403,
+          });
+        }
+        if (
+          bestOwner !== null &&
+          bestOwner.id !== projectId &&
+          isStrongerOwner(bestOwner, claimedOwnership)
+        ) {
+          return yield* new CodeReviewError({
+            code: "PROJECT_ID_MISMATCH",
+            detail: `Workspace root belongs to registered project '${bestOwner.id}', refused mismatched projectId '${projectId}'.`,
             httpStatus: 403,
           });
         }
         matchedRegisteredProject = true;
+      } else if (bestOwner !== null && bestOwner.id !== projectId) {
+        return yield* new CodeReviewError({
+          code: "PROJECT_ID_MISMATCH",
+          detail: `Workspace root belongs to registered project '${bestOwner.id}', refused mismatched projectId '${projectId}'.`,
+          httpStatus: 403,
+        });
       }
     }
 
@@ -917,26 +1007,48 @@ export const make = Effect.gen(function* () {
       dispositionDispatchId = dispatched.dispatchId;
     }
 
-    const res = yield* store
-      .disposeFinding({
-        findingId,
-        requestedState: input.state,
-        reason: input.reason,
-        note: input.note,
-        // Enforce user provenance on service/HTTP API (agent proposals use ReviewReadBroker).
-        actor: { kind: "user" },
-      })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new CodeReviewError({
-              code: "STORE_WRITE_FAILED",
-              detail: cause.message,
-              httpStatus: 500,
-              cause,
-            }),
+    const storeExit = yield* Effect.exit(
+      store
+        .disposeFinding({
+          findingId,
+          requestedState: input.state,
+          reason: input.reason,
+          note: input.note,
+          // Enforce user provenance on service/HTTP API (agent proposals use ReviewReadBroker).
+          actor: { kind: "user" },
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new CodeReviewError({
+                code: "STORE_WRITE_FAILED",
+                detail: cause.message,
+                httpStatus: 500,
+                cause,
+              }),
+          ),
         ),
-      );
+    );
+    if (Exit.isFailure(storeExit)) {
+      if (
+        dispositionDispatchId !== null &&
+        dispositionProjectId !== null &&
+        Option.isSome(coreBridge) &&
+        coreAvailable
+      ) {
+        yield* coreBridge.value
+          .reportEffect({
+            dispatchId: dispositionDispatchId,
+            projectId: dispositionProjectId,
+            outcome: "NOT_APPLIED",
+            postconditionDigest: sha256Hex(`${findingId}:store_error`),
+            contentObservation: "CONTENT_EQUIVALENT",
+          })
+          .pipe(Effect.ignore);
+      }
+      return yield* Exit.failCause(storeExit.cause);
+    }
+    const res = storeExit.value;
     if (
       dispositionDispatchId !== null &&
       dispositionProjectId !== null &&

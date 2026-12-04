@@ -115,6 +115,7 @@ const browserTestProject = {
       "entities",
       "dompurify",
       "jszip",
+      "monaco-editor",
       "pdfjs-dist",
       "sql.js",
       "tiff",

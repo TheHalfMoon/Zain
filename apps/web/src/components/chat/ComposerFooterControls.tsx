@@ -54,8 +54,8 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   const RuntimeModeIcon = runtimeModeOption.icon;
   const interactionModeTooltip =
     props.interactionMode === "plan"
-      ? "Plan mode. Click to return to normal build mode"
-      : "Default mode. Click to enter plan mode";
+      ? "Plan mode (not yet enforced: instruction-only in R1). Click to return to Build mode"
+      : "Build mode. Click to enter Plan mode (not yet enforced: instruction-only)";
 
   const interactionModeToggle = props.showInteractionModeToggle ? (
     <Tooltip>
@@ -90,6 +90,11 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
           className={size === "xs" ? "sr-only" : "sr-only sm:not-sr-only"}
         >
           {props.interactionMode === "plan" ? "Plan" : "Build"}
+          {props.interactionMode === "plan" ? (
+            <span data-testid="plan-mode-unenforced-badge" className="ml-1 text-2xs opacity-75">
+              · Unenforced
+            </span>
+          ) : null}
         </span>
       </TooltipTrigger>
       <TooltipPopup side="top">{interactionModeTooltip}</TooltipPopup>

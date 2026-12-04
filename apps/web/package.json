@@ -69,6 +69,7 @@
     "lucide-react": "^0.564.0",
     "mdast-util-from-markdown": "^2.0.3",
     "micromark-util-combine-extensions": "^2.0.1",
+    "monaco-editor": "0.57.0",
     "morphicons": "^1.7.1",
     "pdfjs-dist": "6.4.299",
     "pele": "^1.8.0",

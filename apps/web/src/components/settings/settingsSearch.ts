@@ -756,9 +756,9 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "legacy-plan-mode",
-    title: "Plan mode (legacy)",
+    title: "Zain Plan Mode",
     to: "/settings/labs",
-    searchTerms: ["build plan composer old"],
+    searchTerms: ["build plan composer zain unenforced instruction-only"],
   },
   {
     id: "legacy-context-window-indicator",

@@ -16,6 +16,7 @@ import {
   FolderTreeIcon,
   PilcrowIcon,
   Rows3Icon,
+  ShieldCheckIcon,
   TextWrapIcon,
 } from "lucide-react";
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown } from "lucide";
@@ -65,6 +66,8 @@ import { useClientSettings, updateClientSettings } from "../hooks/useSettings";
 import { formatRelativeTimeLabel, formatShortTimestamp } from "../timestampFormat";
 import { DiffFilePathCopyButton } from "./DiffFilePathCopyButton";
 import { DiffPanelLoadingState, DiffPanelShell, type DiffPanelMode } from "./DiffPanelShell";
+import { CodeReviewPanel } from "./review/CodeReviewPanel";
+import { useProjectCodeReview } from "./review/codeReviewClient";
 import { DiffStatLabel } from "./chat/DiffStatLabel";
 import { AnnotatableCodeView } from "./diffs/AnnotatableCodeView";
 import { DiffFileTree } from "./diffs/DiffFileTree";
@@ -241,6 +244,7 @@ export default function DiffPanel({
   // The open commit menu keeps the list it opened with, so rows do not move under the pointer.
   const [openCommitMenu, setOpenCommitMenu] = useState<ReviewBranchCommitsResult | null>(null);
   const [codeViewRevision, setCodeViewRevision] = useState(0);
+  const [codeReviewOpen, setCodeReviewOpen] = useState(false);
   /** Accept = leave-bytes viewed state for the active turn (no disk write). */
   const [acceptedCheckpointState, setAcceptedCheckpointState] = useState<{
     readonly scope: string;
@@ -265,6 +269,14 @@ export default function DiffPanel({
         }
       : null,
   );
+  const codeReviewSnapshot = useProjectCodeReview(activeProject?.id ?? null);
+  const openReviewFindingCount = codeReviewSnapshot.findings.filter(
+    (finding) =>
+      finding.state === "OPEN" ||
+      finding.state === "PROPOSED_ACCEPTED" ||
+      finding.state === "PROPOSED_DISMISSED" ||
+      finding.state === "FIX_PROPOSED",
+  ).length;
   const activeCwd = activeThread?.worktreePath ?? activeProject?.workspaceRoot;
   const activeRepositoryRoot = activeThread?.worktreePath
     ? undefined
@@ -748,10 +760,11 @@ export default function DiffPanel({
     }
   }, [collapseScopeKey, selectedFilePath, selectedFileRevealRequestId, revealDiffFile]);
 
-  const openDiffFile = (filePath: string) => {
+  const openDiffFile = (filePath: string, line?: number) => {
     openDiffFilePrimaryAction({
       threadRef: routeThreadRef,
       filePath,
+      line,
       activeCwd,
       repositoryRoot: activeRepositoryRoot,
       openInEditor: (targetPath) => {
@@ -1386,13 +1399,42 @@ export default function DiffPanel({
             </TooltipPopup>
           </Tooltip>
         )}
+        {activeProject?.id && activeCwd ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Toggle
+                  aria-label={codeReviewOpen ? "Hide Zain Code Review" : "Show Zain Code Review"}
+                  variant="ghost"
+                  size="sm"
+                  pressed={codeReviewOpen}
+                  onPressedChange={(pressed) => setCodeReviewOpen(Boolean(pressed))}
+                />
+              }
+            >
+              <ShieldCheckIcon className="size-3.5" />
+              {openReviewFindingCount > 0 ? (
+                <span className="font-mono text-3xs">{openReviewFindingCount}</span>
+              ) : null}
+            </TooltipTrigger>
+            <TooltipPopup side="top">
+              {codeReviewOpen ? "Hide Zain Code Review" : "Show Zain Code Review"}
+            </TooltipPopup>
+          </Tooltip>
+        ) : null}
       </div>
     </>
   );
 
   return (
     <DiffPanelShell mode={mode} header={headerRow}>
-      {!activeThread ? (
+      {codeReviewOpen && activeProject?.id && activeCwd ? (
+        <CodeReviewPanel
+          projectId={activeProject.id}
+          workspaceRoot={activeCwd}
+          onOpenFile={(filePath, line) => openDiffFile(filePath, line)}
+        />
+      ) : !activeThread ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           Select a thread to inspect turn diffs.
         </div>

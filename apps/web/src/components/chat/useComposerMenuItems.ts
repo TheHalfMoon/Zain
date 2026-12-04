@@ -231,7 +231,7 @@ export function useComposerMenuItems({
                 type: "slash-command",
                 command: "plan",
                 label: "/plan",
-                description: "Switch this thread into plan mode",
+                description: "Switch to Plan mode (not yet enforced; instruction-only in R1)",
               },
               {
                 id: "slash:default",
