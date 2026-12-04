@@ -147,6 +147,8 @@ export default defineConfig({
       "docs/zain-master-plan/10-ROADMAP-AND-CRITICAL-PATH.md",
       "docs/zain-master-plan/11-TASK-CONTRACTS.md",
       "specs/008-wepld-v3-unified-replan/GENERATED_PLAN_REPORT.md",
+      "specs/008-wepld-v3-unified-replan/15_TRACEABILITY_MATRIX.md",
+      "specs/008-wepld-v3-unified-replan/ZAIN_V3_MASTER_PLAN.md",
       "dist",
       "dist-electron",
       "node_modules",
