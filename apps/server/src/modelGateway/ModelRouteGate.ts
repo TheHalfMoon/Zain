@@ -229,6 +229,7 @@ export async function probeRouteForDisplay(
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
     ...(options.checkJsonSchema !== undefined ? { checkJsonSchema: options.checkJsonSchema } : {}),
+    checkFim: options.checkFim ?? true,
     ...(options.model !== undefined ? { model: options.model } : {}),
   });
   if (!measured) {

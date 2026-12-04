@@ -1,8 +1,10 @@
 import type { CodeReviewFinding, EnvironmentId } from "@thehalfmoon/contracts";
 import * as monaco from "monaco-editor";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { requestEditorFimCompletion } from "./editorCompletionClient";
 import type { MonacoLspBridge } from "./lspBridgeTypes";
+import { MonacoInlineEditBar } from "./MonacoInlineEditBar";
 import {
   LARGE_FILE_OPTIMIZATION_BYTES,
   MAX_MONACO_EDITABLE_BYTES,
@@ -25,6 +27,7 @@ const EMPTY_FINDINGS: ReadonlyArray<CodeReviewFinding> = [];
 export interface MonacoFileEditorHandle {
   applyTextEditForBenchmark(newText: string): void;
   flushSave(): void;
+  openInlineEdit(): void;
   isReadOnly(): boolean;
   getValue(): string;
   getMarkerPositions(): ReadonlyArray<{
@@ -47,12 +50,28 @@ export interface MonacoFileEditorProps {
   readonly revealRequestId: number;
   readonly findings?: ReadonlyArray<CodeReviewFinding> | undefined;
   readonly lspBridge?: MonacoLspBridge | undefined;
+  readonly localFimEnabled?: boolean | undefined;
+  readonly allowFimAboveThreshold?: boolean | undefined;
+  readonly openInlineEditSignal?: number | undefined;
   readonly onPendingChange: (relativePath: string, pending: boolean) => void;
   readonly onRequestLineComment?:
     | ((range: { startLine: number; endLine: number }) => void)
     | undefined;
   readonly onEditorReadyForTest?: ((handle: MonacoFileEditorHandle | null) => void) | undefined;
 }
+
+interface InlineEditTarget {
+  readonly range: monaco.Range;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly selectionText: string;
+  readonly prefix: string;
+  readonly suffix: string;
+}
+
+const FIM_DEBOUNCE_MS = 250;
+const FIM_CONTEXT_PREFIX_CHARS = 4_000;
+const FIM_CONTEXT_SUFFIX_CHARS = 1_500;
 
 function resolveMarkerSeverity(severity: CodeReviewFinding["severity"]): monaco.MarkerSeverity {
   switch (severity) {
@@ -177,6 +196,9 @@ export default function MonacoFileEditor({
   revealRequestId,
   findings = EMPTY_FINDINGS,
   lspBridge,
+  localFimEnabled = false,
+  allowFimAboveThreshold = false,
+  openInlineEditSignal = 0,
   onPendingChange,
   onRequestLineComment,
   onEditorReadyForTest,
@@ -190,6 +212,9 @@ export default function MonacoFileEditor({
   const dirtyRef = useRef(false);
   const lastEmittedContentsRef = useRef<string | null>(null);
   const lastRevealedKeyRef = useRef<string | null>(null);
+  const activeFimAbortRef = useRef<AbortController | null>(null);
+  const lastInlineEditSignalRef = useRef<number>(openInlineEditSignal);
+  const [inlineEditTarget, setInlineEditTarget] = useState<InlineEditTarget | null>(null);
 
   const effectiveByteLength = byteLength ?? TEXT_ENCODER.encode(contents).byteLength;
   const oversizedReadOnly = effectiveByteLength > MAX_MONACO_EDITABLE_BYTES;
@@ -207,6 +232,8 @@ export default function MonacoFileEditor({
     largeFileOptimizations,
     findings,
     lspBridge,
+    localFimEnabled,
+    allowFimAboveThreshold,
     onRequestLineComment,
     onEditorReadyForTest,
     saveTarget: { environmentId, cwd, relativePath },
@@ -222,17 +249,21 @@ export default function MonacoFileEditor({
       largeFileOptimizations,
       findings,
       lspBridge,
+      localFimEnabled,
+      allowFimAboveThreshold,
       onRequestLineComment,
       onEditorReadyForTest,
       saveTarget: { environmentId, cwd, relativePath },
     };
   }, [
+    allowFimAboveThreshold,
     contents,
     cwd,
     effectiveReadOnly,
     environmentId,
     findings,
     largeFileOptimizations,
+    localFimEnabled,
     lspBridge,
     onEditorReadyForTest,
     onRequestLineComment,
@@ -339,6 +370,54 @@ export default function MonacoFileEditor({
       },
     });
 
+    const openInlineEditFromEditor = (instance: monaco.editor.ICodeEditor) => {
+      if (latestStateRef.current.effectiveReadOnly) return;
+      const activeModel = instance.getModel();
+      if (!activeModel) return;
+      const sel = instance.getSelection();
+      const range =
+        sel && !sel.isEmpty()
+          ? new monaco.Range(sel.startLineNumber, sel.startColumn, sel.endLineNumber, sel.endColumn)
+          : (() => {
+              const pos = instance.getPosition() ?? new monaco.Position(1, 1);
+              return new monaco.Range(
+                pos.lineNumber,
+                1,
+                pos.lineNumber,
+                activeModel.getLineMaxColumn(pos.lineNumber),
+              );
+            })();
+      const fullText = activeModel.getValue();
+      const startOffset = activeModel.getOffsetAt({
+        lineNumber: range.startLineNumber,
+        column: range.startColumn,
+      });
+      const endOffset = activeModel.getOffsetAt({
+        lineNumber: range.endLineNumber,
+        column: range.endColumn,
+      });
+      setInlineEditTarget({
+        range,
+        startLine: range.startLineNumber,
+        endLine: range.endLineNumber,
+        selectionText: activeModel.getValueInRange(range),
+        prefix: fullText.slice(Math.max(0, startOffset - FIM_CONTEXT_PREFIX_CHARS), startOffset),
+        suffix: fullText.slice(endOffset, endOffset + FIM_CONTEXT_SUFFIX_CHARS),
+      });
+    };
+
+    const inlineEditAction = editor.addAction({
+      id: "zain.inlineEdit",
+      label: "Zain: Inline Edit Selection",
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK],
+      precondition: "!editorReadonly",
+      contextMenuGroupId: "navigation",
+      contextMenuOrder: 1.6,
+      run: (instance) => {
+        openInlineEditFromEditor(instance);
+      },
+    });
+
     const hoverDisposable = monaco.languages.registerHoverProvider(languageId, {
       provideHover(targetModel, position) {
         if (targetModel !== model) return null;
@@ -376,6 +455,9 @@ export default function MonacoFileEditor({
       flushSave() {
         flushFileSaveSession(latestStateRef.current.saveTarget);
       },
+      openInlineEdit() {
+        openInlineEditFromEditor(editor);
+      },
       isReadOnly() {
         return Boolean(editor.getRawOptions().readOnly);
       },
@@ -393,7 +475,11 @@ export default function MonacoFileEditor({
 
     return () => {
       latestStateRef.current.onEditorReadyForTest?.(null);
+      setInlineEditTarget(null);
+      activeFimAbortRef.current?.abort();
+      activeFimAbortRef.current = null;
       hoverDisposable.dispose();
+      inlineEditAction.dispose();
       commentAction.dispose();
       saveAction.dispose();
       contentSub.dispose();
@@ -402,6 +488,7 @@ export default function MonacoFileEditor({
       lastEmittedContentsRef.current = null;
       lastRevealedKeyRef.current = null;
       monaco.editor.setModelMarkers(model, ZAIN_REVIEW_MARKER_OWNER, []);
+      editor.updateOptions({ inlineSuggest: { enabled: false } });
       editor.dispose();
       editorRef.current = null;
       model.dispose();
@@ -483,6 +570,143 @@ export default function MonacoFileEditor({
     );
   }, [findings]);
 
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- manages Z-12 local FIM inline completions provider and cancellation lifecycle
+  useEffect(() => {
+    const model = modelRef.current;
+    if (!model || effectiveReadOnly || !localFimEnabled) {
+      activeFimAbortRef.current?.abort();
+      activeFimAbortRef.current = null;
+      return;
+    }
+
+    const disposable = monaco.languages.registerInlineCompletionsProvider(languageId, {
+      debounceDelayMs: 0,
+      async provideInlineCompletions(targetModel, position, _context, token) {
+        if (
+          targetModel !== modelRef.current ||
+          latestStateRef.current.effectiveReadOnly ||
+          !latestStateRef.current.localFimEnabled
+        ) {
+          return { items: [] };
+        }
+        activeFimAbortRef.current?.abort();
+        const controller = new AbortController();
+        activeFimAbortRef.current = controller;
+        const cancelSub = token.onCancellationRequested(() => {
+          controller.abort();
+        });
+
+        try {
+          await new Promise<void>((resolve) => {
+            if (controller.signal.aborted) {
+              resolve();
+              return;
+            }
+            const timer = window.setTimeout(resolve, FIM_DEBOUNCE_MS);
+            controller.signal.addEventListener(
+              "abort",
+              () => {
+                window.clearTimeout(timer);
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          if (controller.signal.aborted || token.isCancellationRequested) {
+            return { items: [] };
+          }
+          const fullText = targetModel.getValue();
+          const offset = targetModel.getOffsetAt(position);
+          const prefix = fullText.slice(Math.max(0, offset - FIM_CONTEXT_PREFIX_CHARS), offset);
+          const suffix = fullText.slice(offset, offset + FIM_CONTEXT_SUFFIX_CHARS);
+          const result = await requestEditorFimCompletion(
+            {
+              cwd,
+              relativePath,
+              languageId,
+              prefix,
+              suffix,
+              allowAboveThreshold: latestStateRef.current.allowFimAboveThreshold,
+            },
+            controller.signal,
+          );
+          if (controller.signal.aborted || token.isCancellationRequested || !result.suggestion) {
+            return { items: [] };
+          }
+          return {
+            items: [
+              {
+                insertText: result.suggestion,
+                range: new monaco.Range(
+                  position.lineNumber,
+                  position.column,
+                  position.lineNumber,
+                  position.column,
+                ),
+              },
+            ],
+          };
+        } catch {
+          return { items: [] };
+        } finally {
+          cancelSub.dispose();
+          if (activeFimAbortRef.current === controller) {
+            activeFimAbortRef.current = null;
+          }
+        }
+      },
+      disposeInlineCompletions() {
+        // Specific request cancellation is handled by Monaco's CancellationToken,
+        // next-call abort in provideInlineCompletions, and editor unmount cleanup.
+      },
+    });
+
+    return () => {
+      activeFimAbortRef.current?.abort();
+      activeFimAbortRef.current = null;
+      disposable.dispose();
+    };
+  }, [cwd, effectiveReadOnly, languageId, localFimEnabled, relativePath]);
+
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- opens inline-edit prompt when toolbar signal increments
+  useEffect(() => {
+    if (openInlineEditSignal === lastInlineEditSignalRef.current) return;
+    lastInlineEditSignalRef.current = openInlineEditSignal;
+    const editor = editorRef.current;
+    const activeModel = editor?.getModel();
+    if (!editor || !activeModel || latestStateRef.current.effectiveReadOnly) return;
+    const sel = editor.getSelection();
+    const range =
+      sel && !sel.isEmpty()
+        ? new monaco.Range(sel.startLineNumber, sel.startColumn, sel.endLineNumber, sel.endColumn)
+        : (() => {
+            const pos = editor.getPosition() ?? new monaco.Position(1, 1);
+            return new monaco.Range(
+              pos.lineNumber,
+              1,
+              pos.lineNumber,
+              activeModel.getLineMaxColumn(pos.lineNumber),
+            );
+          })();
+    const fullText = activeModel.getValue();
+    const startOffset = activeModel.getOffsetAt({
+      lineNumber: range.startLineNumber,
+      column: range.startColumn,
+    });
+    const endOffset = activeModel.getOffsetAt({
+      lineNumber: range.endLineNumber,
+      column: range.endColumn,
+    });
+    setInlineEditTarget({
+      range,
+      startLine: range.startLineNumber,
+      endLine: range.endLineNumber,
+      selectionText: activeModel.getValueInRange(range),
+      prefix: fullText.slice(Math.max(0, startOffset - FIM_CONTEXT_PREFIX_CHARS), startOffset),
+      suffix: fullText.slice(endOffset, endOffset + FIM_CONTEXT_SUFFIX_CHARS),
+    });
+  }, [openInlineEditSignal]);
+
   // oxlint-disable-next-line zain/no-unreasoned-state-sync -- centers Monaco viewport on requested revealLine
   useEffect(() => {
     const editor = editorRef.current;
@@ -498,6 +722,41 @@ export default function MonacoFileEditor({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="monaco-file-editor">
+      {inlineEditTarget && !effectiveReadOnly ? (
+        <MonacoInlineEditBar
+          key={`${environmentId}:${cwd}:${relativePath}:${inlineEditTarget.startLine}:${inlineEditTarget.endLine}:${inlineEditTarget.selectionText}`}
+          cwd={cwd}
+          relativePath={relativePath}
+          languageId={languageId}
+          startLine={inlineEditTarget.startLine}
+          endLine={inlineEditTarget.endLine}
+          selectionText={inlineEditTarget.selectionText}
+          prefix={inlineEditTarget.prefix}
+          suffix={inlineEditTarget.suffix}
+          onAcceptReplacement={(replacement) => {
+            const editor = editorRef.current;
+            if (!editor || latestStateRef.current.effectiveReadOnly) {
+              setInlineEditTarget(null);
+              return;
+            }
+            editor.pushUndoStop();
+            editor.executeEdits("zain-inline-edit", [
+              {
+                range: inlineEditTarget.range,
+                text: replacement,
+                forceMoveMarkers: true,
+              },
+            ]);
+            editor.pushUndoStop();
+            setInlineEditTarget(null);
+            editor.focus();
+          }}
+          onClose={() => {
+            setInlineEditTarget(null);
+            editorRef.current?.focus();
+          }}
+        />
+      ) : null}
       {oversizedReadOnly ? (
         <div
           data-testid="monaco-readonly-50mb-banner"

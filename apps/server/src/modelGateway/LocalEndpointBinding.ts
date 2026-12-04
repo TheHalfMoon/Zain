@@ -308,7 +308,7 @@ const runCommandStdout = (command: string, args: ReadonlyArray<string>): Promise
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const result = yield* spawner
         .string(ChildProcess.make(command, args, { stdin: "ignore", stderr: "ignore" }))
-        .pipe(Effect.timeoutOption("5 seconds"));
+        .pipe(Effect.timeoutOption("12 seconds"));
       return Option.getOrNull(result);
     }).pipe(
       Effect.scoped,
@@ -360,7 +360,7 @@ export function findListeningPidInNetstat(raw: string, port: number): number | n
 }
 
 async function resolveWindowsProcessImagePath(pid: number): Promise<string | null> {
-  const script = `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop).ExecutablePath`;
+  const script = `$p = (Get-Process -Id ${pid} -ErrorAction SilentlyContinue).Path; if ($p) { $p } else { (Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue).ExecutablePath }`;
   const stdout = await runCommandStdout("powershell.exe", [
     "-NoProfile",
     "-NonInteractive",

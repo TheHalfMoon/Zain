@@ -191,6 +191,7 @@ patchedDependencies:
   dbus-next@0.10.2: patches/dbus-next@0.10.2.patch
   node-pty@1.2.0-beta.15: patches/node-pty@1.2.0-beta.15.patch
   app-builder-lib@26.16.1: patches/app-builder-lib@26.16.1.patch
+  monaco-editor@0.57.0: patches/monaco-editor@0.57.0.patch
 
 peerDependencyRules:
   allowAny:

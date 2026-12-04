@@ -4,11 +4,17 @@ import {
   squashAtomCommandFailure,
 } from "@thehalfmoon/client-runtime/state/runtime";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
+import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  fetchEditorCompletionStatus,
+  useEditorCompletionTelemetry,
+} from "../editor/editorCompletionClient";
 import { Button } from "../ui/button";
+import { Switch } from "../ui/switch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
 import {
@@ -38,6 +44,18 @@ export function ModelGatewaySettingsSection({ environmentId }: { environmentId: 
   const [busy, setBusy] = useState<"list" | "probe" | null>(null);
   const [probingRouteId, setProbingRouteId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const localFimEnabled = useClientSettings((s) => s.localFimCompletionEnabled);
+  const allowFimAboveThreshold = useClientSettings((s) => s.localFimAllowAboveLatencyThreshold);
+  const fimTelemetry = useEditorCompletionTelemetry();
+
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- loads measured local FIM latency and probe status for Settings
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchEditorCompletionStatus(controller.signal).catch(() => undefined);
+    return () => {
+      controller.abort();
+    };
+  }, []);
 
   const refresh = async () => {
     if (busy !== null) return;
@@ -138,6 +156,40 @@ export function ModelGatewaySettingsSection({ environmentId }: { environmentId: 
           }
         />
       ))}
+      <SettingsRow
+        title="Local FIM Tab Completion (Z-12)"
+        description={`Local-only completions via ${fimTelemetry.recommendedModel} · fim probe ${fimTelemetry.fimProbe} · ${
+          fimTelemetry.sampleCount > 0
+            ? `p50 ${fimTelemetry.p50Ms ?? 0}ms / p95 ${fimTelemetry.p95Ms ?? 0}ms (${fimTelemetry.sampleCount} samples)`
+            : `threshold p50 <= ${fimTelemetry.thresholdP50Ms}ms`
+        }${fimTelemetry.autoDisabledReason ? ` · ${fimTelemetry.autoDisabledReason}` : ""}`}
+        control={
+          <Switch
+            checked={localFimEnabled}
+            onCheckedChange={(checked) => {
+              void updateClientSettings({ localFimCompletionEnabled: Boolean(checked) });
+            }}
+            aria-label="Enable local FIM tab completion"
+          />
+        }
+      />
+      {fimTelemetry.autoDisabled ? (
+        <SettingsRow
+          title="Override GATE-PERF-07 latency pause"
+          description="Keep local FIM enabled even when measured p50 latency exceeds 600 ms on this hardware."
+          control={
+            <Switch
+              checked={allowFimAboveThreshold}
+              onCheckedChange={(checked) => {
+                void updateClientSettings({
+                  localFimAllowAboveLatencyThreshold: Boolean(checked),
+                });
+              }}
+              aria-label="Allow local FIM above 600ms p50 threshold"
+            />
+          }
+        />
+      ) : null}
     </SettingsSection>
   );
 }

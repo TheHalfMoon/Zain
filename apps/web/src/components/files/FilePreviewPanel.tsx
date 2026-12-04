@@ -44,7 +44,7 @@ import {
   squashAtomCommandFailure,
 } from "@thehalfmoon/client-runtime/state/runtime";
 import { mediaFileReference } from "@thehalfmoon/client-runtime/media-reference";
-import { FolderTree, Globe2, WrapTextIcon } from "lucide-react";
+import { FolderTree, Globe2, SparklesIcon, Wand2Icon, WrapTextIcon } from "lucide-react";
 import { Code2, Eye, Table2 } from "lucide";
 import * as Schema from "effect/Schema";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -55,8 +55,13 @@ import { OpenInPicker } from "~/components/chat/OpenInPicker";
 import { MediaVideoPlayer } from "~/components/media/MediaVideoPlayer";
 import { MediaActions, type MediaActionSource } from "~/components/media/MediaActions";
 import { MorphIcon } from "~/components/MorphIcon";
+import { Badge } from "~/components/ui/badge";
 import { useRemoteOpenState } from "~/remoteOpen";
-import { useClientSettings } from "~/hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "~/hooks/useSettings";
+import {
+  fetchEditorCompletionStatus,
+  useEditorCompletionTelemetry,
+} from "../editor/editorCompletionClient";
 import { useTheme } from "~/hooks/useTheme";
 import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "~/hooks/useLocalStorage";
 import { resolveDiffThemeName } from "~/lib/diffRendering";
@@ -1015,6 +1020,12 @@ export default function FilePreviewPanel({
   const draft = typeof composerDraftTarget === "string";
   const { resolvedTheme } = useTheme();
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
+  const localFimEnabled = useClientSettings((settings) => settings.localFimCompletionEnabled);
+  const allowFimAboveThreshold = useClientSettings(
+    (settings) => settings.localFimAllowAboveLatencyThreshold,
+  );
+  const editorTelemetry = useEditorCompletionTelemetry();
+  const [inlineEditSignal, setInlineEditSignal] = useState(0);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
@@ -1204,6 +1215,16 @@ export default function FilePreviewPanel({
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A new path or trail re-renders the crumbs, so the current one scrolls back into view.
   }, [breadcrumbPath, breadcrumbTrail]);
 
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- loads initial Z-12 local FIM status and GATE-PERF-07 latency when Monaco opens
+  useEffect(() => {
+    if (codeEditorSurface !== "monaco") return;
+    const controller = new AbortController();
+    void fetchEditorCompletionStatus(controller.signal).catch(() => undefined);
+    return () => {
+      controller.abort();
+    };
+  }, [codeEditorSurface]);
+
   const toggleExplorer = () => {
     setExplorerOpen((current) => {
       const next = !current;
@@ -1329,6 +1350,50 @@ export default function FilePreviewPanel({
             >
               <MorphIcon className="size-3.5" icon={Code2} />
             </FileSurfaceAction>
+          ) : null}
+          {showsRawText &&
+          !file.data?.truncated &&
+          codeEditorSurface === "monaco" &&
+          canWriteFiles &&
+          !isHostFile ? (
+            <>
+              <FileSurfaceAction
+                label="Inline edit selection (Ctrl+K)"
+                onPress={() => setInlineEditSignal((n) => n + 1)}
+              >
+                <Wand2Icon className="size-3.5" />
+              </FileSurfaceAction>
+              <FileSurfaceAction
+                label={
+                  editorTelemetry.autoDisabled && !allowFimAboveThreshold
+                    ? `Local FIM auto-paused (p50 ${editorTelemetry.p50Ms ?? 0}ms > ${editorTelemetry.thresholdP50Ms}ms)`
+                    : localFimEnabled
+                      ? "Disable local FIM tab completion"
+                      : "Enable local FIM tab completion"
+                }
+                pressed={
+                  localFimEnabled && (!editorTelemetry.autoDisabled || allowFimAboveThreshold)
+                }
+                onPress={() => {
+                  void updateClientSettings({
+                    localFimCompletionEnabled: !localFimEnabled,
+                  });
+                }}
+              >
+                <SparklesIcon className="size-3.5" />
+              </FileSurfaceAction>
+              {editorTelemetry.sampleCount > 0 ? (
+                <Badge
+                  data-testid="monaco-fim-latency-badge"
+                  variant={editorTelemetry.autoDisabled ? "warning" : "outline"}
+                  size="sm"
+                >
+                  {editorTelemetry.autoDisabled && !allowFimAboveThreshold
+                    ? `FIM paused (${editorTelemetry.p50Ms}ms)`
+                    : `FIM p50 ${editorTelemetry.p50Ms ?? 0}ms`}
+                </Badge>
+              ) : null}
+            </>
           ) : null}
           {showsRawText ? (
             <FileSurfaceAction
@@ -1568,6 +1633,9 @@ export default function FilePreviewPanel({
                   revealLine={revealLine}
                   revealRequestId={revealRequestId}
                   findings={reviewFindings}
+                  localFimEnabled={localFimEnabled}
+                  allowFimAboveThreshold={allowFimAboveThreshold}
+                  openInlineEditSignal={inlineEditSignal}
                   onPendingChange={onPendingChange}
                   onRequestLineComment={({ startLine, endLine }) => {
                     const currentText =

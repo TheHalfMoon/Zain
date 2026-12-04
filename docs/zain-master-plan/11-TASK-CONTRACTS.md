@@ -441,7 +441,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 1–2 pw · M · HIGH · T2 · FREE |
 | Blockers | — |
 | Parallel group | R0-product |
-| Status | IN_PROGRESS — work/Z11_MODEL_GATEWAY_2026-11-21.md: Route registry, fail-closed gate, probe runner, budgets, localhost binding, and SCALED 12/20 harness landed; open: 20-fixture target, live local probe, requiredCapabilities=[], F-02/F-22 deps. |
+| Status | IN_PROGRESS — work/Z11_MODEL_GATEWAY_2026-11-21.md: Route registry, fail-closed gate, probe runner, budgets, localhost binding, and SCALED 12/20 harness landed; open: 20-fixture target, live local probe, requiredCapabilities=[], F-02/F-22 deps.; Wave 2C-8 (work/Z12_LOCAL_FIM_AND_INLINE_EDIT_2026-12-04.md) added real /v1/completions fim capability probe and live Ollama verification. |
 | Reference | 06-MODELS-CONTEXT-AND-REVIEW.md §2–§3 |
 
 ### Z-15 — Journey acceptance suite for the initial-release journeys on the installed build
@@ -610,9 +610,9 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Evidence for completion | Latency measurements (20 prompts × 5 runs), network capture showing no egress |
 | Security implications | None beyond Z-11 routing. |
 | Estimate · complexity · risk · tier · cost | 1–1.5 pw · M · MEDIUM · T1 · FREE |
-| Blockers | — |
+| Blockers | F-17, Z-11 upstream DONE promotion |
 | Parallel group | R1-editor |
-| Status | NOT_STARTED |
+| Status | IN_PROGRESS — work/Z12_LOCAL_FIM_AND_INLINE_EDIT_2026-12-04.md; work/REVIEW_WAVE2C8_Z12_2026-12-04.md: Local FIM (/v1/completions) + Ctrl+K inline edit service, HTTP routes, Monaco integration, Settings controls, monaco-editor@0.57.0 patch, and 20x5 GATE-PERF-07 live Ollama benchmark (p50=188.3ms, p95=508.7ms, 0 egress) landed and IRP-1 qualified; held IN_PROGRESS pending F-17 and Z-11 DONE. |
 | Reference | 06-MODELS-CONTEXT-AND-REVIEW.md §2 |
 
 ### Z-16 — Journey acceptance extension for the R1 journeys (approvals, recovery, security events)

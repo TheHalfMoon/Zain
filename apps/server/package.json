@@ -29,7 +29,8 @@
     "record:kiro-replay": "node scripts/record-kiro-acp-replay-fixture.ts",
     "generate": "graphqlgen",
     "generate:expo-schema": "node scripts/fetch-expo-schema.ts",
-    "z11:capability-report": "node --experimental-strip-types scripts/z11-capability-report.ts"
+    "z11:capability-report": "node --experimental-strip-types scripts/z11-capability-report.ts",
+    "z12:fim-benchmark": "node --experimental-strip-types scripts/z12-fim-latency-benchmark.ts"
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",

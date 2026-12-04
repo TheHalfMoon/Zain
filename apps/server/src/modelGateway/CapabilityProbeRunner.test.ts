@@ -12,7 +12,15 @@ import {
   type LocalOpenAiCompatibleRoute,
 } from "./ModelRouteRegistry.ts";
 
-type MockMode = "tool_ok" | "tool_missing" | "schema_ok" | "schema_bad" | "hang" | "500";
+type MockMode =
+  | "tool_ok"
+  | "tool_missing"
+  | "schema_ok"
+  | "schema_bad"
+  | "fim_ok"
+  | "fim_empty"
+  | "hang"
+  | "500";
 
 function readJsonBody(request: NodeHttp.IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -35,7 +43,10 @@ async function startMockServer(mode: MockMode): Promise<{
 }> {
   const server = NodeHttp.createServer((request, response) => {
     void (async () => {
-      if (request.method !== "POST" || !request.url?.endsWith("/chat/completions")) {
+      if (
+        request.method !== "POST" ||
+        (!request.url?.endsWith("/chat/completions") && !request.url?.endsWith("/completions"))
+      ) {
         response.writeHead(404);
         response.end();
         return;
@@ -49,6 +60,14 @@ async function startMockServer(mode: MockMode): Promise<{
       if (mode === "500") {
         response.writeHead(500, { "content-type": "application/json" });
         response.end(JSON.stringify({ error: "boom" }));
+        return;
+      }
+
+      if (!request.url.endsWith("/chat/completions") && request.url.endsWith("/completions")) {
+        const payload =
+          mode === "fim_ok" ? { choices: [{ text: "a + b" }] } : { choices: [{ text: "   " }] };
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify(payload));
         return;
       }
 
@@ -249,5 +268,26 @@ describe("Z-11 CapabilityProbeRunner", () => {
       timeoutMs: 500,
     });
     expect(result.tool_calls).toBe("pass");
+    expect(result.fim).toBe("unprobed");
+  });
+
+  it("probes fim on /v1/completions and records pass vs fail fail-closed", async () => {
+    const fimOkMock = await startMockServer("fim_ok");
+    closers.push(fimOkMock.close);
+    const registry = new ModelRouteRegistry([localRoute(fimOkMock.baseUrl)]);
+    const okProbe = await probeAndRecordLocalRoute(registry, "local-mock", {
+      timeoutMs: 1_000,
+      checkFim: true,
+    });
+    expect(okProbe?.fim).toBe("pass");
+    expect(registry.get("local-mock")?.probe.fim).toBe("pass");
+
+    const fimEmptyMock = await startMockServer("fim_empty");
+    closers.push(fimEmptyMock.close);
+    const failRes = await probeLocalOpenAiCompatible(fimEmptyMock.baseUrl, {
+      timeoutMs: 1_000,
+      checkFim: true,
+    });
+    expect(failRes.fim).toBe("fail");
   });
 });

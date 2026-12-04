@@ -34,6 +34,8 @@ import * as ModelRouteGate from "./modelGateway/ModelRouteGate.ts";
 import * as CodeReviewStore from "./persistence/CodeReviewStore.ts";
 import { CodeReviewBypassService } from "./review/CodeReviewBypassService.ts";
 import * as CodeReviewHttp from "./review/CodeReviewHttp.ts";
+import * as EditorCompletionHttp from "./modelGateway/EditorCompletionHttp.ts";
+import * as LocalEditorCompletionService from "./modelGateway/LocalEditorCompletionService.ts";
 import * as CodeReviewService from "./review/CodeReviewService.ts";
 import * as DelegatedReviewer from "./review/DelegatedReviewer.ts";
 import * as LoopbackReviewProxy from "./review/LoopbackReviewProxy.ts";
@@ -831,6 +833,9 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerOtlpTracesProxyRoute,
     CoreApprovalHttp.layer,
     CodeReviewHttp.layer.pipe(Layer.provide(layerCodeReviewRuntime)),
+    EditorCompletionHttp.layer.pipe(
+      Layer.provide(LocalEditorCompletionService.layer.pipe(Layer.provide(layerKnownWorkspaces))),
+    ),
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,

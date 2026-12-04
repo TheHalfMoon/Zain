@@ -19,6 +19,8 @@ export type CapabilityProbeOptions = {
   readonly fetch?: ProbeFetch;
   /** When true, also POST a json_schema structured-output probe. */
   readonly checkJsonSchema?: boolean;
+  /** When true, also POST a fill-in-the-middle /completions probe. */
+  readonly checkFim?: boolean;
   /** Model id sent to /chat/completions; local servers usually ignore or require one. */
   readonly model?: string;
 };
@@ -32,8 +34,18 @@ function chatCompletionsUrl(baseUrl: string): string {
   return `${trimmed}/chat/completions`;
 }
 
+function completionsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.replace(/\/+$/, "");
+  return `${trimmed}/completions`;
+}
+
+function modelsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.replace(/\/+$/, "");
+  return `${trimmed}/models`;
+}
+
 async function postChatCompletions(
-  baseUrl: string,
+  endpointUrl: string,
   body: Record<string, unknown>,
   options: {
     readonly timeoutMs: number;
@@ -41,9 +53,10 @@ async function postChatCompletions(
   },
 ): Promise<{ readonly ok: true; readonly json: unknown } | { readonly ok: false }> {
   try {
-    const response = await options.fetch(chatCompletionsUrl(baseUrl), {
+    const response = await options.fetch(endpointUrl, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
+      redirect: "error",
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(options.timeoutMs),
     });
@@ -139,39 +152,157 @@ function jsonSchemaProbeBody(model: string): Record<string, unknown> {
   };
 }
 
+function hasValidFimCompletion(json: unknown): boolean {
+  if (json === null || typeof json !== "object") return false;
+  const choices = (json as { choices?: unknown }).choices;
+  if (!Array.isArray(choices) || choices.length === 0) return false;
+  const first = choices[0];
+  if (first === null || typeof first !== "object") return false;
+  const text = (first as { text?: unknown }).text;
+  return typeof text === "string" && text.trim().length > 0;
+}
+
+function fimProbeBody(model: string): Record<string, unknown> {
+  return {
+    model,
+    prompt: "export function add(a: number, b: number): number {\n  return ",
+    suffix: ";\n}\n",
+    max_tokens: 16,
+    temperature: 0,
+    stop: ["\n\n"],
+  };
+}
+
+export async function discoverLocalModelId(
+  baseUrl: string,
+  options: { readonly timeoutMs?: number; readonly fetch?: ProbeFetch } = {},
+): Promise<string | null> {
+  const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const timeoutMs = options.timeoutMs ?? 1_200;
+  try {
+    const response = await fetchImpl(modelsUrl(baseUrl), {
+      method: "GET",
+      headers: { accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) return null;
+    const json: unknown = await response.json();
+    if (json === null || typeof json !== "object") return null;
+    const data = (json as { data?: unknown }).data;
+    if (!Array.isArray(data)) return null;
+    const ids = data
+      .map((entry) =>
+        entry && typeof entry === "object" && typeof (entry as { id?: unknown }).id === "string"
+          ? (entry as { id: string }).id
+          : null,
+      )
+      .filter((id): id is string => id !== null && !id.toLowerCase().includes("embed"));
+    if (ids.length === 0) return null;
+    return ids.find((id) => id.toLowerCase().includes("coder")) ?? ids[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function probeLocalFimOnly(
+  baseUrl: string,
+  options: {
+    readonly timeoutMs?: number;
+    readonly fetch?: ProbeFetch;
+    readonly model?: string;
+  } = {},
+): Promise<{ readonly fim: ProbeOutcome; readonly latencyMs: number | null }> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const model =
+    options.model ??
+    (await discoverLocalModelId(baseUrl, {
+      timeoutMs: Math.min(timeoutMs, 1_200),
+      fetch: fetchImpl,
+    })) ??
+    "probe-model";
+  const started = performance.now();
+  const fimResult = await postChatCompletions(completionsUrl(baseUrl), fimProbeBody(model), {
+    timeoutMs,
+    fetch: fetchImpl,
+  });
+  const ok = fimResult.ok && hasValidFimCompletion(fimResult.json);
+  return {
+    fim: ok ? "pass" : "fail",
+    latencyMs: ok ? Math.round(performance.now() - started) : null,
+  };
+}
+
 /**
  * Probe a local OpenAI-compatible baseURL for tool_calls (required) and
- * optionally json_schema. Any transport or parse failure → fail (never unprobed
+ * optionally json_schema / fim. Any transport or parse failure → fail (never unprobed
  * after a run attempt).
  */
 export async function probeLocalOpenAiCompatible(
   baseUrl: string,
   options: CapabilityProbeOptions = {},
-): Promise<Pick<RouteProbeResult, "tool_calls" | "json_schema" | "latency_p50_ms">> {
+): Promise<Pick<RouteProbeResult, "tool_calls" | "json_schema" | "fim" | "latency_p50_ms">> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
-  const model = options.model ?? "probe-model";
+  const resolvedModel =
+    options.model ??
+    (options.checkFim
+      ? await discoverLocalModelId(baseUrl, {
+          timeoutMs: Math.min(timeoutMs, 1_000),
+          fetch: fetchImpl,
+        })
+      : null) ??
+    "probe-model";
   const started = performance.now();
 
-  const toolResult = await postChatCompletions(baseUrl, toolCallsProbeBody(model), {
-    timeoutMs,
-    fetch: fetchImpl,
-  });
+  const toolResult = await postChatCompletions(
+    chatCompletionsUrl(baseUrl),
+    toolCallsProbeBody(resolvedModel),
+    {
+      timeoutMs,
+      fetch: fetchImpl,
+    },
+  );
   const tool_calls: ProbeOutcome =
     toolResult.ok && hasForcedToolCall(toolResult.json) ? "pass" : "fail";
 
   let json_schema: ProbeOutcome = "unprobed";
   if (options.checkJsonSchema) {
-    const schemaResult = await postChatCompletions(baseUrl, jsonSchemaProbeBody(model), {
-      timeoutMs,
-      fetch: fetchImpl,
-    });
+    const schemaResult = await postChatCompletions(
+      chatCompletionsUrl(baseUrl),
+      jsonSchemaProbeBody(resolvedModel),
+      {
+        timeoutMs,
+        fetch: fetchImpl,
+      },
+    );
     json_schema = schemaResult.ok && hasValidJsonSchemaPayload(schemaResult.json) ? "pass" : "fail";
   }
 
-  const latency_p50_ms = tool_calls === "pass" ? Math.round(performance.now() - started) : null;
+  let fim: ProbeOutcome = "unprobed";
+  let fimLatencyMs: number | null = null;
+  if (options.checkFim) {
+    const fimStarted = performance.now();
+    const fimResult = await postChatCompletions(
+      completionsUrl(baseUrl),
+      fimProbeBody(resolvedModel),
+      {
+        timeoutMs,
+        fetch: fetchImpl,
+      },
+    );
+    const fimOk = fimResult.ok && hasValidFimCompletion(fimResult.json);
+    fim = fimOk ? "pass" : "fail";
+    if (fimOk) {
+      fimLatencyMs = Math.round(performance.now() - fimStarted);
+    }
+  }
 
-  return { tool_calls, json_schema, latency_p50_ms };
+  const latency_p50_ms =
+    tool_calls === "pass" ? Math.round(performance.now() - started) : fimLatencyMs;
+
+  return { tool_calls, json_schema, fim, latency_p50_ms };
 }
 
 /**
@@ -190,6 +321,7 @@ export async function probeAndRecordLocalRoute(
   return registry.recordProbe(routeId, {
     tool_calls: measured.tool_calls,
     json_schema: measured.json_schema,
+    ...(measured.fim !== "unprobed" ? { fim: measured.fim } : {}),
     latency_p50_ms: measured.latency_p50_ms,
   });
 }
@@ -198,7 +330,7 @@ export async function probeAndRecordLocalRoute(
 export async function probeLocalRoute(
   route: LocalOpenAiCompatibleRoute,
   options: CapabilityProbeOptions = {},
-): Promise<Pick<RouteProbeResult, "tool_calls" | "json_schema" | "latency_p50_ms">> {
+): Promise<Pick<RouteProbeResult, "tool_calls" | "json_schema" | "fim" | "latency_p50_ms">> {
   return probeLocalOpenAiCompatible(route.baseUrl, {
     ...options,
     model: options.model ?? route.id,
