@@ -3097,6 +3097,76 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return decided.success;
   });
 
+  const guardAndPrepareAutomaticIdleTransition = Effect.fn(
+    "orchestrationV2.dispatch.guardAndPrepareAutomaticIdleTransition",
+  )(function* (
+    command: Extract<
+      OrchestrationV2ServerCommand,
+      { readonly type: "thread.settle" | "thread.auto-settle" }
+    >,
+    actionVerb: "settling" | "archiving",
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) {
+    const projection = yield* loadProjectionForCommand(
+      command,
+      ["runs", "runtimeRequests", "messages"],
+      { turnItemTypes: [], messageRoles: ["user"] },
+    );
+    const automaticMessageIds = new Set(
+      projection.messages
+        .filter(
+          (message) =>
+            message.notification !== undefined || message.delegatedCompletion !== undefined,
+        )
+        .map((message) => message.id),
+    );
+    const automaticQueuedRuns = projection.runs.filter(
+      (run) => run.status === "queued" && automaticMessageIds.has(run.userMessageId),
+    );
+    const runningRunExists = projection.runs.some((run) =>
+      ["preparing", "starting", "running", "waiting"].includes(run.status),
+    );
+    const queuedMessageExists = projection.runs.some(
+      (run) => run.status === "queued" && !automaticQueuedRuns.includes(run),
+    );
+    const pendingRequests = projection.runtimeRequests.filter(
+      (request) => request.status === "pending",
+    );
+    const blockingRequestExists = pendingRequests.some(
+      (request) => request.kind !== "user_input" || request.responseCapability.type !== "message",
+    );
+    const blocker = blockingRequestExists
+      ? `is waiting on an approval or question. Answer it before ${actionVerb}.`
+      : runningRunExists
+        ? `is still running. Stop it before ${actionVerb}.`
+        : queuedMessageExists
+          ? `has a queued message. Send it or remove it from the queue before ${actionVerb}.`
+          : null;
+    if (blocker !== null) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.threadId} ${blocker}`,
+      });
+    }
+
+    for (const request of pendingRequests) {
+      yield* dispatchRuntimeRequestRespond(
+        {
+          type: "runtime-request.respond",
+          commandId: command.commandId,
+          threadId: command.threadId,
+          requestId: request.id,
+          decision: "cancel",
+        },
+        events,
+        effects,
+      );
+    }
+    return automaticQueuedRuns;
+  });
+
   const dispatchThreadMutation = Effect.fn("orchestrationV2.dispatch.threadMutation")(function* (
     command: Extract<
       OrchestrationV2ServerCommand,
@@ -3324,62 +3394,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     if (command.type === "thread.settle") {
-      const projection = yield* loadProjectionForCommand(
+      const automaticQueuedRuns = yield* guardAndPrepareAutomaticIdleTransition(
         command,
-        ["runs", "runtimeRequests", "messages"],
-        { turnItemTypes: [], messageRoles: ["user"] },
+        "settling",
+        events,
+        effects,
       );
-      const automaticMessageIds = new Set(
-        projection.messages
-          .filter(
-            (message) =>
-              message.notification !== undefined || message.delegatedCompletion !== undefined,
-          )
-          .map((message) => message.id),
-      );
-      const automaticQueuedRuns = projection.runs.filter(
-        (run) => run.status === "queued" && automaticMessageIds.has(run.userMessageId),
-      );
-      const runningRunExists = projection.runs.some((run) =>
-        ["preparing", "starting", "running", "waiting"].includes(run.status),
-      );
-      const queuedMessageExists = projection.runs.some(
-        (run) => run.status === "queued" && !automaticQueuedRuns.includes(run),
-      );
-      const pendingRequests = projection.runtimeRequests.filter(
-        (request) => request.status === "pending",
-      );
-      const blockingRequestExists = pendingRequests.some(
-        (request) => request.kind !== "user_input" || request.responseCapability.type !== "message",
-      );
-      const blocker = blockingRequestExists
-        ? "is waiting on an approval or question. Answer it before settling."
-        : runningRunExists
-          ? "is still running. Stop it before settling."
-          : queuedMessageExists
-            ? "has a queued message. Send it or remove it from the queue before settling."
-            : null;
-      if (blocker !== null) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} ${blocker}`,
-        });
-      }
-
-      for (const request of pendingRequests) {
-        yield* dispatchRuntimeRequestRespond(
-          {
-            type: "runtime-request.respond",
-            commandId: command.commandId,
-            threadId: command.threadId,
-            requestId: request.id,
-            decision: "cancel",
-          },
-          events,
-          effects,
-        );
-      }
       for (const run of automaticQueuedRuns) {
         yield* dispatchQueuedRunCancel(
           {
@@ -13124,6 +13144,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ),
           );
         if (
+          thread.archivedAt !== null ||
           thread.settledOverride !== null ||
           DateTime.toEpochMillis(thread.updatedAt) > DateTime.toEpochMillis(command.snapshotAt)
         ) {
@@ -13133,16 +13154,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: `Thread ${command.threadId} changed before automatic settlement.`,
           });
         }
-        yield* dispatchThreadMutation(
-          {
-            type: "thread.settle",
-            commandId: command.commandId,
-            threadId: command.threadId,
-            ...(command.settledAt === undefined ? {} : { settledAt: command.settledAt }),
-          },
-          events,
-          effects,
-        );
+        if (command.target === "archived") {
+          // Enforce active-work and blocking-request safety before cosmetically archiving on PR merge/close.
+          // dispatchThreadMutation("thread.archive") cancels any remaining automatic queued runs once.
+          yield* guardAndPrepareAutomaticIdleTransition(command, "archiving", events, effects);
+          yield* dispatchThreadMutation(
+            {
+              type: "thread.archive",
+              commandId: command.commandId,
+              threadId: command.threadId,
+            },
+            events,
+            effects,
+          );
+        } else {
+          yield* dispatchThreadMutation(
+            {
+              type: "thread.settle",
+              commandId: command.commandId,
+              threadId: command.threadId,
+              ...(command.settledAt === undefined ? {} : { settledAt: command.settledAt }),
+            },
+            events,
+            effects,
+          );
+        }
         break;
       }
       case "thread.delete": {

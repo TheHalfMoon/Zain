@@ -185,14 +185,28 @@ export function isSnoozed(
   return !wokeOnError;
 }
 
-export function resolveAutoSettlementAt(input: {
+export type AutoSettlementAction =
+  | { readonly kind: "archive"; readonly reason: "pull-request" }
+  | { readonly kind: "settle"; readonly settledAt: DateTime.Utc };
+
+export interface AutoSettlementInput {
   readonly thread: ProjectionStore.ProjectionSettlementCandidate;
   readonly pullRequest: SettlementPullRequest | null;
   readonly nowMs: number;
   readonly autoSettleAfterDays: number | null;
   readonly autoSettleOnMerge: boolean;
   readonly autoSettleKeepPullRequests?: boolean;
-}): DateTime.Utc | null {
+  /** @internal Single-guard mutant toggle for F-08 mutation-control verification only. */
+  readonly __unsafeLegacySettleOnPullRequestForMutationTest?: boolean;
+}
+
+interface AutoSettlementEvaluation {
+  readonly activityAtMs: number;
+  readonly pullRequestTriggered: boolean;
+  readonly inactivitySettledAt: DateTime.Utc | null;
+}
+
+function evaluateAutoSettlement(input: AutoSettlementInput): AutoSettlementEvaluation | null {
   const { thread } = input;
   let pullRequest = input.pullRequest;
   const links = settlementPullRequestLinks(thread.pullRequests ?? []);
@@ -223,24 +237,56 @@ export function resolveAutoSettlementAt(input: {
       toMillis(thread.latestRunStartedAt),
       toMillis(thread.latestRunCompletedAt),
     ]) ?? DateTime.toEpochMillis(thread.createdAt);
-  if (pullRequest !== null && pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge)) {
-    return DateTime.makeUnsafe(activityAtMs);
-  }
+  const pullRequestTriggered =
+    pullRequest !== null && pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge);
   const hasPullRequest =
     hasOpenLink ||
     pullRequest !== null ||
     thread.linkedPullRequest != null ||
     thread.branchPullRequest != null;
-  if (input.autoSettleKeepPullRequests === true && hasPullRequest) return null;
-  if (input.autoSettleAfterDays === null) return null;
-  const snoozedUntilMs = toMillis(thread.snoozedUntil);
-  const timerWakeAtMs =
-    snoozedUntilMs !== null && snoozedUntilMs <= input.nowMs ? snoozedUntilMs : null;
-  const inactivityAtMs =
-    latestMillis([activityAtMs, toMillis(thread.lastSnoozeWakeAt), timerWakeAtMs]) ?? activityAtMs;
-  return inactivityAtMs < input.nowMs - input.autoSettleAfterDays * DAY_MS
-    ? DateTime.makeUnsafe(inactivityAtMs)
-    : null;
+  let inactivitySettledAt: DateTime.Utc | null = null;
+  if (
+    !(input.autoSettleKeepPullRequests === true && hasPullRequest) &&
+    input.autoSettleAfterDays !== null
+  ) {
+    const snoozedUntilMs = toMillis(thread.snoozedUntil);
+    const timerWakeAtMs =
+      snoozedUntilMs !== null && snoozedUntilMs <= input.nowMs ? snoozedUntilMs : null;
+    const inactivityAtMs =
+      latestMillis([activityAtMs, toMillis(thread.lastSnoozeWakeAt), timerWakeAtMs]) ??
+      activityAtMs;
+    if (inactivityAtMs < input.nowMs - input.autoSettleAfterDays * DAY_MS) {
+      inactivitySettledAt = DateTime.makeUnsafe(inactivityAtMs);
+    }
+  }
+  return {
+    activityAtMs,
+    pullRequestTriggered,
+    inactivitySettledAt,
+  };
+}
+
+/** Inactivity-only automatic settlement timestamp; PR merge/close never marks a thread settled (F-08, PR-13). */
+export function resolveAutoSettlementAt(input: AutoSettlementInput): DateTime.Utc | null {
+  return evaluateAutoSettlement(input)?.inactivitySettledAt ?? null;
+}
+
+/** Resolve automatic sidebar action: PR merge/close cosmetically archives (`target: "archived"`), inactivity settles. */
+export function resolveAutoSettlementAction(
+  input: AutoSettlementInput,
+): AutoSettlementAction | null {
+  const evaluation = evaluateAutoSettlement(input);
+  if (evaluation === null) return null;
+  if (evaluation.pullRequestTriggered) {
+    if (input.__unsafeLegacySettleOnPullRequestForMutationTest === true) {
+      return { kind: "settle", settledAt: DateTime.makeUnsafe(evaluation.activityAtMs) };
+    }
+    return { kind: "archive", reason: "pull-request" };
+  }
+  if (evaluation.inactivitySettledAt !== null) {
+    return { kind: "settle", settledAt: evaluation.inactivitySettledAt };
+  }
+  return null;
 }
 
 export class ThreadSettlementServiceV2 extends Context.Service<
@@ -334,7 +380,7 @@ export const make = Effect.gen(function* () {
           thread.projectId,
         ).settings;
         const decisionNow = yield* DateTime.now;
-        const settledAt = resolveAutoSettlementAt({
+        const action = resolveAutoSettlementAction({
           thread,
           pullRequest,
           nowMs: DateTime.toEpochMillis(decisionNow),
@@ -342,15 +388,26 @@ export const make = Effect.gen(function* () {
           autoSettleOnMerge: currentSettings.sidebarAutoSettleOnMerge,
           autoSettleKeepPullRequests: currentSettings.sidebarAutoSettleKeepPullRequests,
         });
-        if (settledAt === null) return thread;
+        if (action === null) return thread;
         const uuid = yield* random.uuidV4();
-        yield* orchestrator.dispatch({
-          type: "thread.auto-settle",
-          commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
-          threadId: thread.id,
-          snapshotAt: thread.updatedAt,
-          settledAt,
-        });
+        yield* orchestrator.dispatch(
+          action.kind === "archive"
+            ? {
+                type: "thread.auto-settle",
+                commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
+                threadId: thread.id,
+                snapshotAt: thread.updatedAt,
+                target: "archived",
+              }
+            : {
+                type: "thread.auto-settle",
+                commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
+                threadId: thread.id,
+                snapshotAt: thread.updatedAt,
+                target: "settled",
+                settledAt: action.settledAt,
+              },
+        );
         return null;
       },
       (effect, thread) =>
@@ -371,7 +428,7 @@ export const make = Effect.gen(function* () {
       (thread) => {
         const projectSettings = resolveProjectSettings(settings, thread.projectId).settings;
         // Skip no-op decisions; actual settlement still reads fresh settings before dispatch.
-        const settledAt = resolveAutoSettlementAt({
+        const action = resolveAutoSettlementAction({
           thread,
           pullRequest: null,
           nowMs,
@@ -379,7 +436,7 @@ export const make = Effect.gen(function* () {
           autoSettleOnMerge: projectSettings.sidebarAutoSettleOnMerge,
           autoSettleKeepPullRequests: projectSettings.sidebarAutoSettleKeepPullRequests,
         });
-        return settledAt === null ? Effect.succeed(thread) : settleThread(thread, null);
+        return action === null ? Effect.succeed(thread) : settleThread(thread, null);
       },
       { concurrency: 8 },
     ))
@@ -450,7 +507,7 @@ export const make = Effect.gen(function* () {
       return group.some((thread) => {
         const { settings } = resolveProjectSettings(currentSettings, thread.projectId);
         return (
-          resolveAutoSettlementAt({
+          resolveAutoSettlementAction({
             thread,
             pullRequest,
             nowMs: DateTime.toEpochMillis(decisionNow),

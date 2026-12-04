@@ -156,7 +156,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.5 pw · M · LOW · T0 · FREE |
 | Blockers | — |
 | Parallel group | M0-agent |
-| Status | DONE_UNREVIEWED — 15-VALIDATION-EVIDENCE.md §1–§2 + §6 (b53a0c0a, 2026-11-27): zmp.py check errors=0, plan_graph.py --check errors=0, test_zmp_mutations.py cases=35 failures=0, test_plan_graph_mutations.py cases=26 failures=0; Z-06 superseded by DEC-18; awaiting IRP-1 delta record in work/REVIEW_*. |
+| Status | DONE — 15-VALIDATION-EVIDENCE.md §1–§2 + §6 + §7 + work/REVIEW_WAVE2C9_Z26_Z05_F08_2026-12-04.md (2026-12-04): zmp.py check errors=0 (incl. load_v3 plan.render() V3 drift check), plan_graph.py --check errors=0, test_zmp_mutations.py cases=35 failures=0, test_plan_graph_mutations.py cases=50 failures=0; IRP-1 81809b4d Round 2 PASS_WITH_ADVISORIES (0 P0, 0 P1, 0 P2, 2 non-blocking P3 ZMP parity/scope advisories). |
 | Reference | 15-VALIDATION-EVIDENCE.md |
 
 ### Z-06 — Authorize and qualify an independent reviewer route for private Zain content (A7; the hosted-provider review problem)
@@ -536,7 +536,7 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Estimate · complexity · risk · tier · cost | 0.5–1 pw · M · HIGH · T2 · FREE |
 | Blockers | — |
 | Parallel group | R0-quality |
-| Status | NOT_STARTED |
+| Status | DONE — build/first-working commits a471ec9b & 5250fb9c + work/WAVE2C9_Z26_F08_2026-12-04.md + work/REVIEW_WAVE2C9_Z26_Z05_F08_2026-12-04.md: plan_graph.py fail-closed schema/pipe/token/marker/estimate/suite/release-exit/X-01 closure repairs, COV-10/COV-11 split onto V-04, C-28 wired into C-22 and X-01; plan_graph.py --check exit 0 (tasks=176, tests=385, errors=0); test_plan_graph_mutations.py cases=50 failures=0; IRP-1 81809b4d Round 2 PASS (0 P0/P1/P2/P3). |
 | Reference | specs/008 OPUS packet §D |
 
 ### Z-32 — Daily-use log on the first release (10 working days) with defect list

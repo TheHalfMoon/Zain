@@ -1,12 +1,18 @@
 import { SourceControlProviderKind } from "@thehalfmoon/contracts";
+import type * as ProviderAdapter from "@thehalfmoon/provider-core/server/ProviderAdapter";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import {
+  CommandId,
   DEFAULT_SERVER_SETTINGS,
-  ProjectId,
   EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
   type OrchestrationProjectShell,
@@ -34,14 +40,19 @@ import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
 import * as GitManager from "../git/GitManager.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
@@ -229,7 +240,13 @@ describe("resolveAutoSettlementAt", () => {
         ...input,
         pullRequest: { state: "merged", mergedAt: DateTime.formatIso(at(-1)) },
       }),
-    ).toEqual(at(-4 * DAY_MS));
+    ).toBeNull();
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAction({
+        ...input,
+        pullRequest: { state: "merged", mergedAt: DateTime.formatIso(at(-1)) },
+      }),
+    ).toEqual({ kind: "archive", reason: "pull-request" });
   });
 
   it("settles an idle thread with an open persisted link only while retention is off", () => {
@@ -343,7 +360,7 @@ describe("resolveAutoSettlementAt", () => {
     ).toEqual(at(-1_000));
   });
 
-  it("settles on merge only after the user's last action and preserves the activity time", () => {
+  it("cosmetically archives on merge or close only after the user's last action and never marks settled", () => {
     const thread = shell({
       latestUserMessageAt: at(-2 * 60 * 60 * 1_000),
       latestRunCompletedAt: at(-90 * 60 * 1_000),
@@ -358,27 +375,34 @@ describe("resolveAutoSettlementAt", () => {
       autoSettleAfterDays: null,
       autoSettleOnMerge: true,
     };
-    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toEqual(at(-90 * 60 * 1_000));
+    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toBeNull();
+    expect(ThreadSettlementService.resolveAutoSettlementAction(input)).toEqual({
+      kind: "archive",
+      reason: "pull-request",
+    });
     expect(
-      ThreadSettlementService.resolveAutoSettlementAt({ ...input, autoSettleOnMerge: false }),
+      ThreadSettlementService.resolveAutoSettlementAction({ ...input, autoSettleOnMerge: false }),
     ).toBeNull();
     expect(
-      ThreadSettlementService.resolveAutoSettlementAt({
+      ThreadSettlementService.resolveAutoSettlementAction({
         ...input,
         pullRequest: { state: "merged", mergedAt: DateTime.formatIso(at(-3 * 60 * 60 * 1_000)) },
       }),
     ).toBeNull();
-    expect(
-      ThreadSettlementService.resolveAutoSettlementAt({
-        ...input,
-        thread: shell(),
-        pullRequest: { state: "closed", closedAt: DateTime.formatIso(at(-1)) },
-        autoSettleOnMerge: false,
-      }),
-    ).toEqual(shell().createdAt);
+    const closedInput = {
+      ...input,
+      thread: shell(),
+      pullRequest: { state: "closed" as const, closedAt: DateTime.formatIso(at(-1)) },
+      autoSettleOnMerge: false,
+    };
+    expect(ThreadSettlementService.resolveAutoSettlementAt(closedInput)).toBeNull();
+    expect(ThreadSettlementService.resolveAutoSettlementAction(closedInput)).toEqual({
+      kind: "archive",
+      reason: "pull-request",
+    });
   });
 
-  it("settles on merge after agent-started runs, but not after the user writes again", () => {
+  it("cosmetically archives on merge after agent-started runs, but not after the user writes again", () => {
     const woken = shell({
       latestUserMessageAt: at(-30 * 60 * 1_000),
       latestUserAuthoredMessageAt: at(-2 * 60 * 60 * 1_000),
@@ -392,16 +416,20 @@ describe("resolveAutoSettlementAt", () => {
       autoSettleAfterDays: null,
       autoSettleOnMerge: true,
     };
-    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toEqual(at(-29 * 60 * 1_000));
+    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toBeNull();
+    expect(ThreadSettlementService.resolveAutoSettlementAction(input)).toEqual({
+      kind: "archive",
+      reason: "pull-request",
+    });
     expect(
-      ThreadSettlementService.resolveAutoSettlementAt({
+      ThreadSettlementService.resolveAutoSettlementAction({
         ...input,
         thread: { ...woken, latestUserAuthoredMessageAt: at(-30 * 60 * 1_000) },
       }),
     ).toBeNull();
   });
 
-  it("does not settle on pull requests that were already merged when linked", () => {
+  it("does not archive on pull requests that were already merged when linked", () => {
     const link = (number: number, linkedAt: DateTime.Utc, mergedAt: DateTime.Utc) => ({
       host: "example.test",
       repository: "owner/repository",
@@ -433,16 +461,19 @@ describe("resolveAutoSettlementAt", () => {
       autoSettleAfterDays: null,
       autoSettleOnMerge: true,
     };
-    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toBeNull();
-    expect(
-      ThreadSettlementService.resolveAutoSettlementAt({
-        ...input,
-        thread: {
-          ...input.thread,
-          pullRequests: [recorded, link(2, at(-90 * 60 * 1_000), at(-40 * 60 * 1_000))],
-        },
-      }),
-    ).toEqual(at(-45 * 60 * 1_000));
+    expect(ThreadSettlementService.resolveAutoSettlementAction(input)).toBeNull();
+    const withNewlyMerged = {
+      ...input,
+      thread: {
+        ...input.thread,
+        pullRequests: [recorded, link(2, at(-90 * 60 * 1_000), at(-40 * 60 * 1_000))],
+      },
+    };
+    expect(ThreadSettlementService.resolveAutoSettlementAt(withNewlyMerged)).toBeNull();
+    expect(ThreadSettlementService.resolveAutoSettlementAction(withNewlyMerged)).toEqual({
+      kind: "archive",
+      reason: "pull-request",
+    });
   });
 });
 
@@ -784,15 +815,18 @@ describe("ThreadSettlementServiceV2 worker", () => {
           yield* fixture.updateSettings({ sidebarAutoSettleAfterDays: 1 });
           yield* Queue.take(fixture.snapshotReads);
           yield* service.drain;
+          const dispatched = yield* Ref.get(fixture.commands);
           assert.deepEqual(
-            new Set((yield* Ref.get(fixture.commands)).map((command) => command.threadId)),
+            new Set(dispatched.map((command) => command.threadId)),
             new Set(threads.map((thread) => thread.id)),
           );
+          expect(dispatched.every((command) => command.target === "settled")).toBe(true);
+          expect(dispatched.every((command) => command.settledAt !== undefined)).toBe(true);
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),
   );
-  it.effect("settles a merged pull request stored only in the thread links", () =>
+  it.effect("cosmetically archives a merged pull request stored only in the thread links", () =>
     Effect.scoped(
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse(NOW));
@@ -827,9 +861,14 @@ describe("ThreadSettlementServiceV2 worker", () => {
         yield* Effect.gen(function* () {
           const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
           yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-          expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
-            thread.id,
-          ]);
+          const dispatched = yield* Ref.get(fixture.commands);
+          expect(
+            dispatched.map((command) => ({
+              threadId: command.threadId,
+              target: command.target,
+              settledAt: command.settledAt,
+            })),
+          ).toEqual([{ threadId: thread.id, target: "archived", settledAt: undefined }]);
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),
@@ -853,9 +892,10 @@ describe("ThreadSettlementServiceV2 worker", () => {
         yield* Effect.gen(function* () {
           const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
           yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-          expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
-            thread.id,
-          ]);
+          const dispatched = yield* Ref.get(fixture.commands);
+          expect(
+            dispatched.map((command) => ({ threadId: command.threadId, target: command.target })),
+          ).toEqual([{ threadId: thread.id, target: "settled" }]);
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),
@@ -882,7 +922,9 @@ describe("ThreadSettlementServiceV2 worker", () => {
           const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
           yield* startHarness(service, fixture.activation, fixture.snapshotReads);
           const commands = yield* Ref.get(fixture.commands);
-          expect(commands.map((command) => command.threadId)).toEqual([thread.id]);
+          expect(
+            commands.map((command) => ({ threadId: command.threadId, target: command.target })),
+          ).toEqual([{ threadId: thread.id, target: "settled" }]);
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),
@@ -951,7 +993,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
     ),
   );
 
-  it.effect("does not settle a thread whose worktree cannot be checked", () =>
+  it.effect("does not archive a thread whose worktree cannot be checked", () =>
     Effect.scoped(
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse(NOW));
@@ -963,7 +1005,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
                 worktreePath: "/worktrees/unreadable",
                 latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
               }),
-              // A merged linked pull request still needs the branch recheck before settling.
+              // A merged linked pull request still needs the branch recheck before archiving.
               makeThread("unreadable-linked-worktree", {
                 branch: "feature",
                 worktreePath: "/worktrees/unreadable-linked",
@@ -1014,8 +1056,19 @@ describe("ThreadSettlementServiceV2 worker", () => {
         yield* Effect.gen(function* () {
           const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
           yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
-          expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
-            ThreadId.make("readable-worktree"),
+          const dispatched = yield* Ref.get(fixture.commands);
+          expect(
+            dispatched.map((command) => ({
+              threadId: command.threadId,
+              target: command.target,
+              settledAt: command.settledAt,
+            })),
+          ).toEqual([
+            {
+              threadId: ThreadId.make("readable-worktree"),
+              target: "archived",
+              settledAt: undefined,
+            },
           ]);
         }).pipe(Effect.provide(fixture.layer));
       }),
@@ -1069,9 +1122,20 @@ describe("ThreadSettlementServiceV2 worker", () => {
           yield* fixture.publishMerge;
           yield* Deferred.await(mergedThreadSettled);
 
+          const dispatched = yield* Ref.get(fixture.commands);
           assert.deepStrictEqual(
-            (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
-            [ThreadId.make("merged-in-app")],
+            dispatched.map((command) => ({
+              threadId: command.threadId,
+              target: command.target,
+              settledAt: command.settledAt,
+            })),
+            [
+              {
+                threadId: ThreadId.make("merged-in-app"),
+                target: "archived",
+                settledAt: undefined,
+              },
+            ],
           );
           yield* Deferred.succeed(releasePeriodicLookup, undefined);
           yield* reactor.drain;
@@ -1080,83 +1144,90 @@ describe("ThreadSettlementServiceV2 worker", () => {
     ),
   );
 
-  it.effect("settles a merged thread when its background work ends, during a slow full sweep", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        yield* TestClock.setTime(Date.parse(NOW));
-        const periodicLookupStarted = yield* Deferred.make<void>();
-        const releasePeriodicLookup = yield* Deferred.make<void>();
-        const settled = yield* Deferred.make<void>();
-        const branchLookupCount = yield* Ref.make(0);
-        const mergedLink: NonNullable<SettlementShell["pullRequests"]>[number] = {
-          ...persistedLink("open", DateTime.makeUnsafe("2026-08-20T00:00:00.000Z")),
-          snapshot: {
-            state: "merged",
-            title: "Pull request",
-            headBranch: "feature",
-            baseBranch: "main",
-            isDraft: false,
-            updatedAt: NOW,
-            syncedAt: NOW,
-            mergedAt: NOW,
-          },
-        };
-        const waiting = makeThread("waiting-on-subagent", {
-          pullRequests: [mergedLink],
-          pendingBackgroundTasks: [{ taskId: "child", kind: "subagent", description: "Review" }],
-        });
-        const slow = makeThread("slow-periodic-lookup", {
-          branch: "another-feature",
-          latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
-        });
-        const fixture = yield* makeHarness({
-          snapshot: makeSnapshot([waiting, slow]),
-          branchPullRequest: () =>
-            Ref.updateAndGet(branchLookupCount, (count) => count + 1).pipe(
-              Effect.flatMap((count) =>
-                count === 1
-                  ? Effect.succeed(makeBranchPullRequest("open"))
-                  : Deferred.succeed(periodicLookupStarted, undefined).pipe(
-                      Effect.andThen(Deferred.await(releasePeriodicLookup)),
-                      Effect.as(makeBranchPullRequest("open")),
-                    ),
-              ),
-            ),
-          onDispatch: () => Deferred.succeed(settled, undefined),
-        });
-
-        yield* Effect.gen(function* () {
-          const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-          yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
-          assert.deepStrictEqual(yield* Ref.get(fixture.commands), []);
-          yield* fixture.updateSettings({ sidebarAutoSettleAfterDays: 4 });
-          yield* Deferred.await(periodicLookupStarted);
-
-          yield* Ref.set(
-            fixture.snapshots,
-            makeSnapshot([{ ...waiting, pendingBackgroundTasks: [] }, slow]),
-          );
-          yield* fixture.publishEvent({
-            type: "run.background-work-cancelled",
-            id: EventId.make("event:background-ended"),
-            threadId: waiting.id,
-            occurredAt: DateTime.makeUnsafe(NOW),
-            payload: { runId: RunId.make("run:waiting"), restartCancelledBackgroundWork: [] },
+  it.effect(
+    "cosmetically archives a merged thread when its background work ends, during a slow full sweep",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse(NOW));
+          const periodicLookupStarted = yield* Deferred.make<void>();
+          const releasePeriodicLookup = yield* Deferred.make<void>();
+          const settled = yield* Deferred.make<void>();
+          const branchLookupCount = yield* Ref.make(0);
+          const mergedLink: NonNullable<SettlementShell["pullRequests"]>[number] = {
+            ...persistedLink("open", DateTime.makeUnsafe("2026-08-20T00:00:00.000Z")),
+            snapshot: {
+              state: "merged",
+              title: "Pull request",
+              headBranch: "feature",
+              baseBranch: "main",
+              isDraft: false,
+              updatedAt: NOW,
+              syncedAt: NOW,
+              mergedAt: NOW,
+            },
+          };
+          const waiting = makeThread("waiting-on-subagent", {
+            pullRequests: [mergedLink],
+            pendingBackgroundTasks: [{ taskId: "child", kind: "subagent", description: "Review" }],
           });
-          yield* Deferred.await(settled);
+          const slow = makeThread("slow-periodic-lookup", {
+            branch: "another-feature",
+            latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+          });
+          const fixture = yield* makeHarness({
+            snapshot: makeSnapshot([waiting, slow]),
+            branchPullRequest: () =>
+              Ref.updateAndGet(branchLookupCount, (count) => count + 1).pipe(
+                Effect.flatMap((count) =>
+                  count === 1
+                    ? Effect.succeed(makeBranchPullRequest("open"))
+                    : Deferred.succeed(periodicLookupStarted, undefined).pipe(
+                        Effect.andThen(Deferred.await(releasePeriodicLookup)),
+                        Effect.as(makeBranchPullRequest("open")),
+                      ),
+                ),
+              ),
+            onDispatch: () => Deferred.succeed(settled, undefined),
+          });
 
-          assert.deepStrictEqual(
-            (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
-            [waiting.id],
-          );
-          yield* Deferred.succeed(releasePeriodicLookup, undefined);
-          yield* reactor.drain;
-        }).pipe(Effect.provide(fixture.layer));
-      }),
-    ),
+          yield* Effect.gen(function* () {
+            const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+            yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
+            assert.deepStrictEqual(yield* Ref.get(fixture.commands), []);
+            yield* fixture.updateSettings({ sidebarAutoSettleAfterDays: 4 });
+            yield* Deferred.await(periodicLookupStarted);
+
+            yield* Ref.set(
+              fixture.snapshots,
+              makeSnapshot([{ ...waiting, pendingBackgroundTasks: [] }, slow]),
+            );
+            yield* fixture.publishEvent({
+              type: "run.background-work-cancelled",
+              id: EventId.make("event:background-ended"),
+              threadId: waiting.id,
+              occurredAt: DateTime.makeUnsafe(NOW),
+              payload: { runId: RunId.make("run:waiting"), restartCancelledBackgroundWork: [] },
+            });
+            yield* Deferred.await(settled);
+
+            const dispatched = yield* Ref.get(fixture.commands);
+            assert.deepStrictEqual(
+              dispatched.map((command) => ({
+                threadId: command.threadId,
+                target: command.target,
+                settledAt: command.settledAt,
+              })),
+              [{ threadId: waiting.id, target: "archived", settledAt: undefined }],
+            );
+            yield* Deferred.succeed(releasePeriodicLookup, undefined);
+            yield* reactor.drain;
+          }).pipe(Effect.provide(fixture.layer));
+        }),
+      ),
   );
 
-  it.effect("settles a stopped thread while another thread's lookup is slow", () =>
+  it.effect("cosmetically archives a stopped thread while another thread's lookup is slow", () =>
     Effect.scoped(
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse(NOW));
@@ -1225,9 +1296,14 @@ describe("ThreadSettlementServiceV2 worker", () => {
           yield* fixture.publishEvent(backgroundEnded(merged.id));
           yield* Deferred.await(settled);
 
+          const dispatched = yield* Ref.get(fixture.commands);
           assert.deepStrictEqual(
-            (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
-            [merged.id],
+            dispatched.map((command) => ({
+              threadId: command.threadId,
+              target: command.target,
+              settledAt: command.settledAt,
+            })),
+            [{ threadId: merged.id, target: "archived", settledAt: undefined }],
           );
           yield* Deferred.succeed(releaseSlowLookup, undefined);
           yield* reactor.drain;
@@ -1238,77 +1314,84 @@ describe("ThreadSettlementServiceV2 worker", () => {
     ),
   );
 
-  it.effect("settles an unlinked branch thread its agent merged from a shell, past the cache", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        yield* TestClock.setTime(Date.parse(NOW));
-        const settled = yield* Deferred.make<void>();
-        const thread = makeThread("shell-merged", {
-          branch: "saved-feature",
-          latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
-        });
-        const fixture = yield* makeHarness({
-          snapshot: makeSnapshot([thread]),
-          // The host already merged it; only a fresh read sees that past the cached open lookup.
-          branchPullRequest: (_input, lookupOptions) =>
-            Effect.succeed(makeBranchPullRequest(lookupOptions?.refresh ? "merged" : "open")),
-          onDispatch: () => Deferred.succeed(settled, undefined),
-        });
-        const at = DateTime.makeUnsafe(NOW);
-        const runId = RunId.make("run:shell-merged");
-        const runEnded: OrchestrationV2DomainEvent = {
-          type: "run.background-work-cancelled",
-          id: EventId.make("event:shell-merged:run-ended"),
-          threadId: thread.id,
-          occurredAt: at,
-          payload: { runId, restartCancelledBackgroundWork: [] },
-        };
-
-        yield* Effect.gen(function* () {
-          const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-          yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
-          yield* fixture.publishEvent(runEnded);
-          yield* Queue.take(fixture.snapshotReads);
-          yield* reactor.drain;
-          assert.deepStrictEqual(yield* Ref.get(fixture.commands), []);
-
-          yield* fixture.publishEvent({
-            type: "turn-item.updated",
-            id: EventId.make("event:shell-merged:command"),
+  it.effect(
+    "cosmetically archives an unlinked branch thread its agent merged from a shell, past the cache",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse(NOW));
+          const settled = yield* Deferred.make<void>();
+          const thread = makeThread("shell-merged", {
+            branch: "saved-feature",
+            latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+          });
+          const fixture = yield* makeHarness({
+            snapshot: makeSnapshot([thread]),
+            // The host already merged it; only a fresh read sees that past the cached open lookup.
+            branchPullRequest: (_input, lookupOptions) =>
+              Effect.succeed(makeBranchPullRequest(lookupOptions?.refresh ? "merged" : "open")),
+            onDispatch: () => Deferred.succeed(settled, undefined),
+          });
+          const at = DateTime.makeUnsafe(NOW);
+          const runId = RunId.make("run:shell-merged");
+          const runEnded: OrchestrationV2DomainEvent = {
+            type: "run.background-work-cancelled",
+            id: EventId.make("event:shell-merged:run-ended"),
             threadId: thread.id,
-            runId,
             occurredAt: at,
-            payload: {
-              id: TurnItemId.make("item:shell-merged:command"),
+            payload: { runId, restartCancelledBackgroundWork: [] },
+          };
+
+          yield* Effect.gen(function* () {
+            const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+            yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
+            yield* fixture.publishEvent(runEnded);
+            yield* Queue.take(fixture.snapshotReads);
+            yield* reactor.drain;
+            assert.deepStrictEqual(yield* Ref.get(fixture.commands), []);
+
+            yield* fixture.publishEvent({
+              type: "turn-item.updated",
+              id: EventId.make("event:shell-merged:command"),
               threadId: thread.id,
               runId,
-              nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: 1,
-              status: "completed",
-              title: null,
-              startedAt: at,
-              completedAt: at,
-              updatedAt: at,
-              type: "command_execution",
-              input: "gh pr merge 42 --squash",
-            },
-          });
-          yield* Deferred.await(settled);
-          assert.deepStrictEqual(
-            (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
-            [thread.id],
-          );
-        }).pipe(Effect.provide(fixture.layer));
-      }),
-    ),
+              occurredAt: at,
+              payload: {
+                id: TurnItemId.make("item:shell-merged:command"),
+                threadId: thread.id,
+                runId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: null,
+                startedAt: at,
+                completedAt: at,
+                updatedAt: at,
+                type: "command_execution",
+                input: "gh pr merge 42 --squash",
+              },
+            });
+            yield* Deferred.await(settled);
+            const dispatched = yield* Ref.get(fixture.commands);
+            assert.deepStrictEqual(
+              dispatched.map((command) => ({
+                threadId: command.threadId,
+                target: command.target,
+                settledAt: command.settledAt,
+              })),
+              [{ threadId: thread.id, target: "archived", settledAt: undefined }],
+            );
+          }).pipe(Effect.provide(fixture.layer));
+        }),
+      ),
   );
 
   it.effect(
-    "settles branch threads on a pull request merge without waiting for the next sweep",
+    "cosmetically archives branch threads on a pull request merge without waiting for the next sweep",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -1336,9 +1419,20 @@ describe("ThreadSettlementServiceV2 worker", () => {
             yield* fixture.publishMerge;
             yield* Deferred.await(mergedThreadSettled);
 
+            const dispatched = yield* Ref.get(fixture.commands);
             assert.deepStrictEqual(
-              (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
-              [ThreadId.make("branch-thread")],
+              dispatched.map((command) => ({
+                threadId: command.threadId,
+                target: command.target,
+                settledAt: command.settledAt,
+              })),
+              [
+                {
+                  threadId: ThreadId.make("branch-thread"),
+                  target: "archived",
+                  settledAt: undefined,
+                },
+              ],
             );
             assert.deepStrictEqual(yield* Ref.get(fixture.invalidatedCwds), ["/workspace/project"]);
             yield* reactor.drain;
@@ -1347,7 +1441,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
       ),
   );
 
-  it.effect("a merge does not settle threads linked to an unrelated pull request", () =>
+  it.effect("a merge does not archive threads linked to an unrelated pull request", () =>
     Effect.scoped(
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse(NOW));
@@ -1400,9 +1494,20 @@ describe("ThreadSettlementServiceV2 worker", () => {
           yield* Deferred.succeed(releaseMergeLookup, undefined);
           yield* reactor.drain;
 
+          const dispatched = yield* Ref.get(fixture.commands);
           assert.deepStrictEqual(
-            (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
-            [ThreadId.make("merged-in-app")],
+            dispatched.map((command) => ({
+              threadId: command.threadId,
+              target: command.target,
+              settledAt: command.settledAt,
+            })),
+            [
+              {
+                threadId: ThreadId.make("merged-in-app"),
+                target: "archived",
+                settledAt: undefined,
+              },
+            ],
           );
           assert.deepStrictEqual(
             (yield* Ref.get(fixture.summaryCalls))
@@ -1607,5 +1712,464 @@ describe("isSnoozed", () => {
         autoSettleOnMerge: true,
       }),
     ).toBeNull();
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAction({
+        thread,
+        pullRequest: { state: "merged", mergedAt: DateTime.formatIso(at(-1)) },
+        nowMs: NOW_MS,
+        autoSettleAfterDays: null,
+        autoSettleOnMerge: true,
+      }),
+    ).toBeNull();
   });
+});
+
+describe("F-08 PR-13: merge/close cosmetically archives and never marks settled", () => {
+  const f08InstanceId = ProviderInstanceId.make("codex");
+  const f08ModelSelection = { instanceId: f08InstanceId, model: "gpt-5.1-codex" };
+  const f08Adapter = {
+    instanceId: f08InstanceId,
+    driver: ProviderDriverKind.make("codex"),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+    openSession: () => Effect.die("No provider process needed for F-08 settlement persistence"),
+  } as ProviderAdapter.ProviderAdapterV2["Service"];
+
+  const makeOrchestratorTestLayer = () => {
+    const layerDatabase = SqlitePersistence.layerMemory;
+    return Layer.mergeAll(
+      layerDatabase,
+      ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "f08-cosmetic-archive" },
+        ProviderAdapterRegistry.layerFromAdapters([f08Adapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      ),
+    );
+  };
+
+  const verifyPrNeverSettles = Effect.fn("verifyPrNeverSettles")(function* (options: {
+    readonly threadKey: string;
+    readonly pullRequest: ThreadSettlementService.SettlementPullRequest;
+    readonly __unsafeLegacySettleOnPullRequestForMutationTest?: boolean;
+  }) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make(options.threadKey);
+    const projectId = ProjectId.make("project:f08");
+    const createdAt = DateTime.makeUnsafe("2026-08-01T00:00:00.000Z");
+
+    yield* TestClock.setTime(DateTime.toEpochMillis(createdAt));
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`create:${options.threadKey}`),
+      threadId,
+      projectId,
+      title: options.threadKey,
+      modelSelection: f08ModelSelection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: "feature",
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+
+    const initialThread = yield* projections.getThread(threadId);
+    const candidate: ProjectionStore.ProjectionSettlementCandidate = {
+      ...initialThread,
+      status: "idle",
+      activityRunStatus: null,
+      pendingRuntimeRequest: null,
+      pendingGuestMessageCount: 0,
+      pendingBackgroundTasks: [],
+      latestRunId: null,
+      latestRunRequestedAt: null,
+      latestRunStartedAt: null,
+      latestRunCompletedAt: null,
+      latestUserMessageAt: null,
+      latestUserAuthoredMessageAt: null,
+      linkedPullRequest: null,
+      branchPullRequest: null,
+    };
+
+    const actionNow = DateTime.makeUnsafe(NOW);
+    yield* TestClock.setTime(DateTime.toEpochMillis(actionNow));
+    const action = ThreadSettlementService.resolveAutoSettlementAction({
+      thread: candidate,
+      pullRequest: options.pullRequest,
+      nowMs: DateTime.toEpochMillis(actionNow),
+      autoSettleAfterDays: null,
+      autoSettleOnMerge: true,
+      ...(options.__unsafeLegacySettleOnPullRequestForMutationTest === undefined
+        ? {}
+        : {
+            __unsafeLegacySettleOnPullRequestForMutationTest:
+              options.__unsafeLegacySettleOnPullRequestForMutationTest,
+          }),
+    });
+
+    if (action === null || action.kind !== "archive") {
+      return yield* Effect.die(
+        new Error(
+          `F-08 violation: PR ${options.pullRequest.state} produced ${JSON.stringify(action)}`,
+        ),
+      );
+    }
+
+    yield* orchestrator.dispatch({
+      type: "thread.auto-settle",
+      commandId: CommandId.make(`auto-settle:${options.threadKey}`),
+      threadId,
+      snapshotAt: initialThread.updatedAt,
+      target: "archived",
+    });
+
+    const persisted = yield* projections.getThread(threadId);
+    if (
+      persisted.archivedAt === null ||
+      persisted.settledOverride !== null ||
+      persisted.settledAt !== null
+    ) {
+      return yield* Effect.die(
+        new Error(
+          `F-08 violation: archivedAt=${persisted.archivedAt}, settledOverride=${persisted.settledOverride}, settledAt=${persisted.settledAt}`,
+        ),
+      );
+    }
+    return persisted;
+  });
+
+  it.effect(
+    "cosmetically archives threads on PR merge and PR close in Orchestrator without setting settled fields",
+    () =>
+      Effect.gen(function* () {
+        const merged = yield* verifyPrNeverSettles({
+          threadKey: "f08-merged-thread",
+          pullRequest: { state: "merged", mergedAt: NOW },
+        });
+        const closed = yield* verifyPrNeverSettles({
+          threadKey: "f08-closed-thread",
+          pullRequest: { state: "closed", closedAt: NOW },
+        });
+
+        expect(merged.archivedAt).not.toBeNull();
+        expect(merged.settledOverride).toBeNull();
+        expect(merged.settledAt).toBeNull();
+        expect(closed.archivedAt).not.toBeNull();
+        expect(closed.settledOverride).toBeNull();
+        expect(closed.settledAt).toBeNull();
+
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const archivedSnapshot = yield* projections.getShellSnapshot({ location: "archived" });
+        const archivedIds = new Set(archivedSnapshot.archivedThreads.map((entry) => entry.id));
+        expect(archivedIds.has(merged.id)).toBe(true);
+        expect(archivedIds.has(closed.id)).toBe(true);
+      }).pipe(Effect.provide(makeOrchestratorTestLayer())),
+  );
+
+  it.effect(
+    "rejects target=archived when a thread updated after snapshotAt, is running, or has a pending command approval",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const baseNow = DateTime.makeUnsafe("2026-08-20T00:00:00.000Z");
+
+        const setupThread = Effect.fn("setupF08RaceThread")(function* (name: string) {
+          const threadId = ThreadId.make(name);
+          yield* TestClock.setTime(DateTime.toEpochMillis(baseNow));
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${name}`),
+            threadId,
+            projectId: ProjectId.make("project:f08:race"),
+            title: name,
+            modelSelection: f08ModelSelection,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: "feature",
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          return yield* projections.getThread(threadId);
+        });
+
+        // 1. Stale snapshotAt after newer thread activity.
+        const staleThread = yield* setupThread("f08-stale");
+        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.add(baseNow, { minutes: 5 })));
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("touch:f08-stale"),
+          threadId: staleThread.id,
+          title: "Updated",
+        });
+        const staleError = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make("archive:f08-stale"),
+            threadId: staleThread.id,
+            snapshotAt: staleThread.updatedAt,
+            target: "archived",
+          })
+          .pipe(Effect.flip);
+        expect(staleError._tag).toBe("OrchestratorDispatchError");
+        expect((yield* projections.getThread(staleThread.id)).archivedAt).toBeNull();
+
+        // 2. Active running run.
+        const runningThread = yield* setupThread("f08-running");
+        yield* projections.apply({
+          id: EventId.make("event:f08:running"),
+          type: "run.created",
+          threadId: runningThread.id,
+          occurredAt: baseNow,
+          payload: {
+            id: RunId.make("run:f08:running"),
+            threadId: runningThread.id,
+            ordinal: 1,
+            providerInstanceId: f08InstanceId,
+            modelSelection: f08ModelSelection,
+            providerThreadId: null,
+            userMessageId: MessageId.make("msg:f08:running"),
+            rootNodeId: null,
+            activeAttemptId: null,
+            status: "running",
+            requestedAt: baseNow,
+            startedAt: baseNow,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+        const runningError = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make("archive:f08-running"),
+            threadId: runningThread.id,
+            snapshotAt: runningThread.updatedAt,
+            target: "archived",
+          })
+          .pipe(Effect.flip);
+        expect(runningError._tag).toBe("OrchestratorDispatchError");
+        expect((yield* projections.getThread(runningThread.id)).archivedAt).toBeNull();
+
+        // 3. Pending blocking approval request.
+        const blockingThread = yield* setupThread("f08-blocking-approval");
+        yield* projections.apply({
+          id: EventId.make("event:f08:approval"),
+          type: "runtime-request.updated",
+          threadId: blockingThread.id,
+          occurredAt: baseNow,
+          payload: {
+            id: RuntimeRequestId.make("req:f08:approval"),
+            nodeId: NodeId.make("node:f08:approval"),
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "command",
+            status: "pending",
+            responseCapability: { type: "not_resumable", reason: "Process exited" },
+            createdAt: baseNow,
+            resolvedAt: null,
+          },
+        });
+        const approvalError = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make("archive:f08-approval"),
+            threadId: blockingThread.id,
+            snapshotAt: blockingThread.updatedAt,
+            target: "archived",
+          })
+          .pipe(Effect.flip);
+        expect(approvalError._tag).toBe("OrchestratorDispatchError");
+        expect((yield* projections.getThread(blockingThread.id)).archivedAt).toBeNull();
+
+        // 4. Explicit settledOverride ("active" via thread.unsettle).
+        const activeOverrideThread = yield* setupThread("f08-active-override");
+        yield* orchestrator.dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make("unsettle:f08-active"),
+          threadId: activeOverrideThread.id,
+        });
+        const unsettled = yield* projections.getThread(activeOverrideThread.id);
+        expect(unsettled.settledOverride).toBe("active");
+        const activeOverrideError = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make("archive:f08-active-override"),
+            threadId: activeOverrideThread.id,
+            snapshotAt: unsettled.updatedAt,
+            target: "archived",
+          })
+          .pipe(Effect.flip);
+        expect(activeOverrideError._tag).toBe("OrchestratorDispatchError");
+        expect((yield* projections.getThread(activeOverrideThread.id)).archivedAt).toBeNull();
+
+        // 5. User-authored queued run.
+        const userQueuedThread = yield* setupThread("f08-user-queued");
+        const userQueuedRunId = RunId.make("run:f08:user-queued");
+        const userQueuedMsgId = MessageId.make("msg:f08:user-queued");
+        yield* projections.apply({
+          id: EventId.make("event:f08:user-queued:msg"),
+          type: "message.updated",
+          threadId: userQueuedThread.id,
+          runId: userQueuedRunId,
+          occurredAt: baseNow,
+          payload: {
+            id: userQueuedMsgId,
+            threadId: userQueuedThread.id,
+            runId: userQueuedRunId,
+            nodeId: null,
+            role: "user",
+            text: "Queued follow-up",
+            attachments: [],
+            streaming: false,
+            createdBy: "user",
+            creationSource: "web",
+            createdAt: baseNow,
+            updatedAt: baseNow,
+          },
+        });
+        yield* projections.apply({
+          id: EventId.make("event:f08:user-queued:run"),
+          type: "run.created",
+          threadId: userQueuedThread.id,
+          occurredAt: baseNow,
+          payload: {
+            id: userQueuedRunId,
+            threadId: userQueuedThread.id,
+            ordinal: 1,
+            providerInstanceId: f08InstanceId,
+            modelSelection: f08ModelSelection,
+            providerThreadId: null,
+            userMessageId: userQueuedMsgId,
+            rootNodeId: null,
+            activeAttemptId: null,
+            status: "queued",
+            requestedAt: baseNow,
+            startedAt: null,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+        const userQueuedError = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make("archive:f08-user-queued"),
+            threadId: userQueuedThread.id,
+            snapshotAt: userQueuedThread.updatedAt,
+            target: "archived",
+          })
+          .pipe(Effect.flip);
+        expect(userQueuedError._tag).toBe("OrchestratorDispatchError");
+        expect((yield* projections.getThread(userQueuedThread.id)).archivedAt).toBeNull();
+
+        // 6. Automatic queued notification run cancels once (single run.updated event) on target=archived.
+        const autoQueuedThread = yield* setupThread("f08-auto-queued");
+        const autoQueuedRunId = RunId.make("run:f08:auto-queued");
+        const autoQueuedMsgId = MessageId.make("msg:f08:auto-queued");
+        yield* projections.apply({
+          id: EventId.make("event:f08:auto-queued:msg"),
+          type: "message.updated",
+          threadId: autoQueuedThread.id,
+          runId: autoQueuedRunId,
+          occurredAt: baseNow,
+          payload: {
+            id: autoQueuedMsgId,
+            threadId: autoQueuedThread.id,
+            runId: autoQueuedRunId,
+            nodeId: null,
+            role: "user",
+            text: "Background notification",
+            attachments: [],
+            streaming: false,
+            createdBy: "agent",
+            creationSource: "provider",
+            notification: {
+              source: { kind: "background_task" },
+              outcome: "completed",
+              summary: "Background task finished",
+            },
+            createdAt: baseNow,
+            updatedAt: baseNow,
+          },
+        });
+        yield* projections.apply({
+          id: EventId.make("event:f08:auto-queued:run"),
+          type: "run.created",
+          threadId: autoQueuedThread.id,
+          occurredAt: baseNow,
+          payload: {
+            id: autoQueuedRunId,
+            threadId: autoQueuedThread.id,
+            ordinal: 1,
+            providerInstanceId: f08InstanceId,
+            modelSelection: f08ModelSelection,
+            providerThreadId: null,
+            userMessageId: autoQueuedMsgId,
+            rootNodeId: null,
+            activeAttemptId: null,
+            status: "queued",
+            requestedAt: baseNow,
+            startedAt: null,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+        const archiveAutoCommandId = CommandId.make("archive:f08-auto-queued");
+        yield* orchestrator.dispatch({
+          type: "thread.auto-settle",
+          commandId: archiveAutoCommandId,
+          threadId: autoQueuedThread.id,
+          snapshotAt: autoQueuedThread.updatedAt,
+          target: "archived",
+        });
+        const eventSink = yield* EventSink.EventSinkV2;
+        const stored = Array.from(
+          yield* eventSink
+            .readByCommandId({ commandId: archiveAutoCommandId })
+            .pipe(Stream.runCollect),
+        );
+        const runUpdatedEvents = stored.filter(
+          (
+            entry,
+          ): entry is typeof entry & {
+            readonly event: Extract<OrchestrationV2DomainEvent, { readonly type: "run.updated" }>;
+          } => entry.event.type === "run.updated",
+        );
+        expect(runUpdatedEvents).toHaveLength(1);
+        expect(runUpdatedEvents[0]?.event.payload.id).toBe(autoQueuedRunId);
+        expect(runUpdatedEvents[0]?.event.payload.status).toBe("cancelled");
+        const archivedAutoThread = yield* projections.getThread(autoQueuedThread.id);
+        expect(archivedAutoThread.archivedAt).not.toBeNull();
+        expect(archivedAutoThread.settledOverride).toBeNull();
+        expect(archivedAutoThread.settledAt).toBeNull();
+      }).pipe(Effect.provide(makeOrchestratorTestLayer())),
+  );
+
+  it.effect(
+    "mutation control (F-08): enabling legacy settle-on-PR behavior causes PR-never-settles assertion to fail",
+    () =>
+      Effect.gen(function* () {
+        const guarded = yield* verifyPrNeverSettles({
+          threadKey: "f08-guard-active",
+          pullRequest: { state: "merged", mergedAt: NOW },
+        });
+        expect(guarded.archivedAt).not.toBeNull();
+        expect(guarded.settledOverride).toBeNull();
+        expect(guarded.settledAt).toBeNull();
+
+        const mutantExit = yield* Effect.exit(
+          verifyPrNeverSettles({
+            threadKey: "f08-mutant-active",
+            pullRequest: { state: "merged", mergedAt: NOW },
+            __unsafeLegacySettleOnPullRequestForMutationTest: true,
+          }),
+        );
+        expect(mutantExit._tag).toBe("Failure");
+      }).pipe(Effect.provide(makeOrchestratorTestLayer())),
+  );
 });

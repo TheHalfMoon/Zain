@@ -269,10 +269,13 @@ describe("auto-settlement search availability", () => {
     });
     expect(searchSettings("auto-settle", items).map((item) => item.id)).toEqual([
       "auto-settle-inactive-threads",
-      "auto-settle-merged-threads",
       "days-before-auto-settle",
+      "auto-settle-merged-threads",
       "keep-threads-with-pull-requests",
     ]);
+    expect(searchSettings("Auto-archive", items).map((item) => item.id)).toContain(
+      "auto-settle-merged-threads",
+    );
   });
 
   it.each([offline, loading])(

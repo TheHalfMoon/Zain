@@ -77,3 +77,9 @@ a duplicated requirement row and an empty suite all still exit 0 (A3-01). C-28 i
 
 - Repaired `docs/zain-master-plan/tools/test_zmp_mutations.py` Cases 19, 20 (`13-RISKS-AND-OPEN-DECISIONS.md` padding-tolerant matches after `DEC-18` update), and 28 (`Z-08` `E-DONE-BEFORE-DEPS` made self-contained across status updates), plus `specs/008-wepld-v3-unified-replan/tools/test_plan_graph_mutations.py` R1 table-padding regexes.
 - Re-verified `zmp.py check` (`errors=0`), `plan_graph.py --check` (`errors=0`), `test_zmp_mutations.py` (`cases=35 failures=0`), and `test_plan_graph_mutations.py` (`cases=26 failures=0`) on `build/first-working`.
+
+## 7. 2026-12-04 Wave 2C-9 Qualification Addendum (`Z-26` & `Z-05`)
+
+- Closed the §3 `A3-01` and `A3-02` validator/exit-ordering limitations via `Z-26` (commits `a471ec9b` and `5250fb9c` on `build/first-working`): hardened `specs/008-wepld-v3-unified-replan/tools/plan_graph.py` fail-closed table/pipe/token/marker/estimate/suite/release-exit parsing and `X-01` R1 suite-prerequisite closure, split `COV-10; COV-11` onto `V-04` (`P5`/`R2`), and wired `C-28` into `C-22` and `X-01` (`C-28` ancestor of `X-01`).
+- Extended `specs/008-wepld-v3-unified-replan/tools/test_plan_graph_mutations.py` to `cases=50 failures=0` (adding 24 Round-3 adversarial cases) and extended `docs/zain-master-plan/tools/zmp.py` `load_v3()` to verify `plan.render()` generated-artifact drift against `specs/008-wepld-v3-unified-replan`.
+- Re-verified post-final-edit: `plan_graph.py --check` (`tasks=176 tests=385 suites=1 errors=0 coverage={'REGISTERED': 99, 'FREE_TEXT_ONLY': 0, 'GAP': 0}`), `test_plan_graph_mutations.py` (`cases=50 failures=0`), `zmp.py check` (`errors=0`, `task-backlog=210`, `dependency-edges=442`, `v3_tasks=176`, `v3_tests=385`), and `test_zmp_mutations.py` (`cases=35 failures=0`).

@@ -2976,6 +2976,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     snapshotAt: Schema.DateTimeUtc,
     settledAt: Schema.optional(Schema.DateTimeUtc),
+    target: Schema.optional(Schema.Literals(["settled", "archived"])),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.unsettle"),

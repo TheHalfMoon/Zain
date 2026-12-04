@@ -161,6 +161,11 @@ class Checker:
         spec.loader.exec_module(mod)  # type: ignore[union-attr]
         plan = mod.Plan(self.v3)
         plan.build()
+        outputs, _ = plan.render()
+        for name, content in outputs.items():
+            path = self.v3 / name
+            if not path.exists() or path.read_text(encoding="utf-8") != content:
+                plan.errors.append(f"generated artifact drift: {name} differs from inputs")
         if plan.errors:
             self.err("E-V3-INVALID", f"V3 plan_graph reports {len(plan.errors)} error(s); first: {plan.errors[0]}")
         first: dict[str, str] = {}
