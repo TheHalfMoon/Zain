@@ -4,8 +4,8 @@
 GENERATED_BY = tools/plan_graph.py (deterministic; do not hand-edit; --check fails on drift)
 INPUTS = 14_TASK_CATALOG.md, 23_ACCEPTANCE_TEST_REGISTRY.md, 13_REQUIREMENTS_REGISTER.md
 TASK_ROWS = 180 (live 176, superseded 4)
-REGISTERED_TESTS = 383; SUITES = 1; TEST_REFERENCES = 517
-DECLARED_DEP_EDGES = 385; EFFECTIVE_EDGES = 404
+REGISTERED_TESTS = 385; SUITES = 1; TEST_REFERENCES = 519
+DECLARED_DEP_EDGES = 387; EFFECTIVE_EDGES = 407
 UNMEASURED_TASKS = 2 (estimate 'MEASURE'; excluded from sums)
 ESTIMATE_CLASS = reading-based ESTIMATE; nothing was built or run; this is not semantic verification
 ```

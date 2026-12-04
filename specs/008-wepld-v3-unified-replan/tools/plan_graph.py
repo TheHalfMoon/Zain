@@ -11,14 +11,17 @@ Generated outputs (written without --check; compared byte-for-byte with --check)
   GENERATED_PLAN_REPORT.md, 15_TRACEABILITY_MATRIX.md, and the GENERATED block in ZAIN_V3_MASTER_PLAN.md
 
 Usage: python -I tools/plan_graph.py [--check] [--root DIR]
-Fail-closed rules (Astro round 2, A2-05/A2-06): unknown test families, unknown/missing/reversed range members,
-duplicate task or test ids, unknown test kinds, incomplete negative specifications, free-text negative tests,
-nested-suite prerequisites, release sets not closed under effective dependencies, releases not cumulative,
-dependencies on the optional paid track, and drift between generated artifacts and inputs.
+Fail-closed rules (Astro round 2+3, A2-05/A2-06/A3-01/A3-02): strict section-specific table schemas,
+unknown test families, unknown/missing/reversed range members, duplicate task/test/suite/requirement/release ids,
+empty suites, unknown test kinds, incomplete negative specifications, free-text negative tests,
+nested-suite prerequisites, malformed/unpaired GENERATED markers, nonfinite/reversed estimates,
+structured release/requirement expression validation, exit-prerequisite closure, release sets closed under
+effective dependencies, cumulative releases, no dependencies on the optional paid track, and output drift.
 This checks planning consistency only; it is not semantic verification and does not run the product.
 """
 from __future__ import annotations
 
+import math
 import re
 import sys
 from pathlib import Path
@@ -30,6 +33,12 @@ HEADINGS = {"## P−1′": "P−1′", "## PF": "PF", "## P0": "P0", "## P1 ": "
             "## P3": "P3", "## P4": "P4", "## P5": "P5", "## P6": "P6", "## P7": "P7", "## P8": "P8",
             "## P9": "P9", "## P10": "P10", "## PD": "PD"}
 TASK_ID = re.compile(r"^[A-Z]-\d{2}$")
+REQ_ID = re.compile(r"^(?:PR|SEC|NF|GOV)-\d+b?$")
+CLAUDE_REQ_ID = re.compile(r"^CL-V1-(?:0[1-9]|1[0-8])$")
+PRI_CLAUSE = r"[MSC](?:→[MSC])?(?:\s*\([^)]+\))?"
+REQ_PRI_RE = re.compile(rf"^{PRI_CLAUSE}(?:\s*/\s*{PRI_CLAUSE})*$")
+REL_ID = re.compile(r"^R\d[a-z]?$")
+SEP_CELL = re.compile(r"^:?-{2,}:?$")
 KINDS = {"pos", "neg", "rec", "bench", "spike", "qual"}
 TEST_FAMILIES = [
     r"BRW-AT-\d{2}", r"BRW-[A-Z]\d{2}", r"ZCR-T\d{2}", r"ZCR-Q\d{2}", r"ES-AT-\d{2}", r"DG-N\d{2}", r"DG-B\d",
@@ -43,14 +52,28 @@ TEST_FAMILIES = [
 FAMILY = "|".join(f"(?:{f})" for f in TEST_FAMILIES)
 TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])(" + FAMILY + r")(?:\s*(?:\.\.|–)\s*(" + FAMILY + r"|\d+))?(?![A-Za-z0-9-])")
 # Anything that looks like a coded identifier (uppercase letters + digits) but is not a known family fails closed.
-IDLIKE_RE = re.compile(r"(?<![A-Za-z0-9_-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\d[A-Za-z0-9]*(?![A-Za-z0-9_-])")
+IDLIKE_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*\d)[A-Z][A-Z0-9]*(?:-[A-Za-z0-9]+)*(?![A-Za-z0-9_-])"
+)
 NEG_WORDS = re.compile(r"\bneg(?:ative)?\b|should fail|must fail|must be (?:rejected|denied|refused)", re.I)
 
+TASK_HEADER = ["ID", "Task", "Deps", "Source / files", "Acceptance criteria", "Tests", "Est", "Tier", "Reqs"]
+CONTINGENCY_HEADER = ["Trigger", "Contingency"]
+RELEASE_HEADER = ["Release", "Name", "Definition"]
+REG_HEADER = ["Test", "Kind", "Prerequisites", "Phase", "Guard", "Mutant", "Fixture", "Observable failure", "Source"]
+SUITE_HEADER = ["Suite", "Includes"]
+REQ_HEADER = ["ID", "Requirement", "Pri", "Phase"]
+REQUIRED_RELEASES = ["R0a", "R0b", "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"]
 
-def rows(text: str):
-    for line in text.splitlines():
-        if line.startswith("|") and not line.startswith("|---"):
-            yield [c.strip() for c in line.strip().strip("|").split("|")]
+PHASE_EXITS = [
+    ("C-22", "P3", "R1"),
+    ("C-27", "P3", "R2"),
+    ("M-07", "P4", "R2"),
+    ("V-08", "P5", "R2"),
+    ("D-08", "P7", "R4"),
+]
+BEGIN_MARKER = "<!-- GENERATED:BEGIN release-table (tools/plan_graph.py) -->"
+END_MARKER = "<!-- GENERATED:END release-table -->"
 
 
 def split_id(tok: str):
@@ -90,9 +113,14 @@ def parse_est(s: str):
         return None
     m = re.fullmatch(r"(\d+(?:\.\d+)?)(?:–(\d+(?:\.\d+)?))?", s)
     if not m:
-        raise ValueError(s)
+        raise ValueError(f"unparseable estimate {s!r}")
     lo = float(m.group(1))
-    return lo, float(m.group(2)) if m.group(2) else lo
+    hi = float(m.group(2)) if m.group(2) else lo
+    if not math.isfinite(lo) or not math.isfinite(hi):
+        raise ValueError(f"non-finite estimate {s!r}")
+    if hi < lo:
+        raise ValueError(f"reversed estimate {s!r}")
+    return lo, hi
 
 
 class Plan:
@@ -104,53 +132,194 @@ class Plan:
     def read(self, name: str) -> str:
         return (self.root / name).read_text(encoding="utf-8")
 
+    def iter_table_events(self, doc: str, text: str):
+        """Yield ('section', lineno, line), ('sub', lineno, line), or ('row', lineno, cells, is_sep, raw_line)."""
+        in_fence = False
+        table_open = False
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if line.strip().startswith("```"):
+                in_fence = not in_fence
+                table_open = False
+                continue
+            if in_fence:
+                continue
+            if line.startswith("## "):
+                table_open = False
+                yield ("section", lineno, line)
+                continue
+            if line.startswith("### "):
+                table_open = False
+                yield ("sub", lineno, line)
+                continue
+            if not line.strip():
+                table_open = False
+                continue
+            stripped = line.lstrip()
+            if stripped.startswith("|"):
+                if not line.startswith("|"):
+                    self.errors.append(f"{doc}:{lineno}: leading whitespace before table row: {line!r}")
+                if not line.rstrip().endswith("|"):
+                    self.errors.append(f"{doc}:{lineno}: malformed table row (missing trailing pipe): {line!r}")
+                if "\\|" in line:
+                    self.errors.append(f"{doc}:{lineno}: escaped pipe unsupported in strict table: {line!r}")
+                s = line.strip()
+                inner = s[1:-1] if len(s) >= 2 and s.startswith("|") and s.endswith("|") else s
+                cells = [c.strip() for c in inner.split("|")]
+                is_sep = bool(cells) and all(SEP_CELL.fullmatch(c) for c in cells)
+                table_open = True
+                yield ("row", lineno, cells, is_sep, line)
+            elif table_open:
+                self.errors.append(f"{doc}:{lineno}: non-table line inside open table: {line!r}")
+                table_open = False
+            elif "|" in re.sub(r"`[^`]*`", "", line):
+                self.errors.append(f"{doc}:{lineno}: table row missing leading pipe: {line!r}")
+        if in_fence:
+            self.errors.append(f"{doc}: unclosed code fence")
+
+    def _expect_header(self, doc: str, lineno: int, cells: list[str], expected: list[str], state: dict) -> bool:
+        if state["stage"] == "need_header":
+            if cells != expected:
+                if len(cells) != len(expected):
+                    self.errors.append(
+                        f"{doc}:{lineno}: expected {len(expected)} columns (header {expected!r}), found {len(cells)}"
+                    )
+                else:
+                    self.errors.append(f"{doc}:{lineno}: unexpected table header {cells!r} (expected {expected!r})")
+                state["stage"] = "bad"
+            else:
+                state["stage"] = "need_sep"
+            return True
+        if state["stage"] == "need_sep":
+            if len(cells) != len(expected) or not all(SEP_CELL.fullmatch(c) for c in cells):
+                self.errors.append(f"{doc}:{lineno}: expected {len(expected)}-column separator row, found {cells!r}")
+            state["stage"] = "body"
+            return True
+        return False
+
     # ---------------- tasks ----------------
     def load_tasks(self):
         text = self.read("14_TASK_CATALOG.md")
         self.catalog = text
         tasks: dict[str, dict] = {}
-        phase = None
-        for line in text.splitlines():
-            if line.startswith("## "):
+        sec_kind: str | None = None
+        phase: str | None = None
+        table_state = {"stage": "need_header"}
+        seen_contingencies = False
+        for ev in self.iter_table_events("14", text):
+            kind = ev[0]
+            if kind == "section":
+                _, lineno, line = ev
+                sec_kind = None
                 phase = None
-                for prefix, ph in HEADINGS.items():
-                    if (line + " ").startswith(prefix):
-                        phase = ph
-            if not line.startswith("| ") or line.startswith("|---"):
+                table_state = {"stage": "need_header"}
+                m_ph = re.match(r"^##\s+(P−1′|PF|P2-N|P10|PD|P\d+)(?=\s|$)", line)
+                if m_ph and m_ph.group(1) in PIDX:
+                    sec_kind = "phase_tasks"
+                    phase = m_ph.group(1)
+                elif sec_kind is None:
+                    if line.startswith("## Product components"):
+                        sec_kind = "component_tasks"
+                    elif line.startswith("## §13–§14"):
+                        sec_kind = "totals"
+                    elif line.startswith("## §15 Risk contingencies"):
+                        sec_kind = "contingencies"
+                    elif line.startswith("## §16 Release membership"):
+                        sec_kind = "releases"
+                    else:
+                        self.errors.append(f"14:{lineno}: unknown section heading {line!r}")
                 continue
-            f = [c.strip() for c in line.strip().strip("|").split("|")]
-            if not f or not TASK_ID.match(f[0]):
+            if kind == "sub":
+                _, lineno, line = ev
+                table_state = {"stage": "need_header"}
+                if sec_kind != "component_tasks":
+                    self.errors.append(f"14:{lineno}: unexpected subheading outside component tasks: {line!r}")
+                continue
+
+            _, lineno, f, is_sep, _ = ev
+            if sec_kind is None:
+                self.errors.append(f"14:{lineno}: unexpected table row outside any section")
+                continue
+            if sec_kind == "totals":
+                self.errors.append(f"14:{lineno}: unexpected table row inside §13–§14 totals section")
+                continue
+            if sec_kind == "releases":
+                # Validated strictly by load_releases().
+                continue
+            if sec_kind == "contingencies":
+                if self._expect_header("14", lineno, f, CONTINGENCY_HEADER, table_state):
+                    continue
+                if is_sep or f == CONTINGENCY_HEADER:
+                    self.errors.append(f"14:{lineno}: unexpected separator/header inside §15 table")
+                    continue
+                if len(f) != len(CONTINGENCY_HEADER):
+                    self.errors.append(f"14:{lineno}: §15 contingency row expected 2 columns, found {len(f)}")
+                    continue
+                if not f[0] or not f[1]:
+                    self.errors.append(f"14:{lineno}: §15 contingency row has empty cell")
+                seen_contingencies = True
+                continue
+
+            # sec_kind in ("phase_tasks", "component_tasks")
+            if self._expect_header("14", lineno, f, TASK_HEADER, table_state):
+                continue
+            if is_sep or f == TASK_HEADER:
+                self.errors.append(f"14:{lineno}: unexpected separator/header row in task table")
                 continue
             if len(f) != 9:
-                self.errors.append(f"task {f[0]}: expected 9 columns, found {len(f)}")
+                self.errors.append(f"14:{lineno}: task row {f[0]!r}: expected 9 columns, found {len(f)}")
                 continue
-            if f[0] in tasks:
-                self.errors.append(f"duplicate task id {f[0]}")
+            tid = f[0]
+            if not TASK_ID.fullmatch(tid):
+                self.errors.append(f"14:{lineno}: invalid task id {tid!r}")
                 continue
-            tag = re.match(r"^\[(P[^\]]+)\]\s*", f[1])
-            ph = tag.group(1) if tag else phase
+            if tid in tasks:
+                self.errors.append(f"duplicate task id {tid}")
+                continue
+            for col_idx, col_name in ((1, "Task"), (2, "Deps"), (3, "Source / files"),
+                                      (4, "Acceptance criteria"), (5, "Tests"), (6, "Est"), (7, "Tier"), (8, "Reqs")):
+                if not f[col_idx]:
+                    self.errors.append(f"task {tid}: empty {col_name} cell")
+            if f[1].startswith("["):
+                tag = re.match(r"^\[([^\]]+)\]\s+\S", f[1])
+                if not tag:
+                    self.errors.append(f"task {tid}: malformed phase tag in title {f[1]!r}")
+                    ph = "PD"
+                else:
+                    ph = tag.group(1)
+            else:
+                ph = phase
             if ph not in PIDX:
-                self.errors.append(f"task {f[0]}: unknown or missing phase {ph!r}")
+                self.errors.append(f"task {tid}: unknown or missing phase {ph!r}")
                 ph = "PD"
             try:
                 est = parse_est(f[6])
-            except ValueError:
-                self.errors.append(f"task {f[0]}: unparseable estimate {f[6]!r}")
+            except ValueError as exc:
+                self.errors.append(f"task {tid}: {exc}")
                 est = (0.0, 0.0)
             if f[7] not in {"T0", "T1", "T2"}:
-                self.errors.append(f"task {f[0]}: unknown tier {f[7]!r}")
-            tasks[f[0]] = {"id": f[0], "title": re.sub(r"^\[[^\]]+\]\s*", "", f[1]), "deps_raw": f[2], "tests": f[5],
-                           "est": est, "tier": f[7], "reqs": f[8], "phase": ph,
-                           "superseded": f[1].startswith("SUPERSEDED")}
+                self.errors.append(f"task {tid}: unknown tier {f[7]!r}")
+            tasks[tid] = {"id": tid, "title": re.sub(r"^\[[^\]]+\]\s*", "", f[1]), "deps_raw": f[2], "tests": f[5],
+                          "est": est, "tier": f[7], "reqs": f[8], "phase": ph,
+                          "superseded": f[1].startswith("SUPERSEDED")}
+        if not tasks:
+            self.errors.append("14: no tasks parsed")
+        if not seen_contingencies:
+            self.errors.append("14: §15 Risk contingencies missing or empty")
         self.tasks = tasks
         self.live = {t for t, v in tasks.items() if not v["superseded"]}
 
     def expand_deps(self, t: str) -> set[str]:
         raw = self.tasks[t]["deps_raw"]
         deps: set[str] = set()
-        if raw in ("—", ""):
+        if raw == "—":
+            return deps
+        if raw == "":
+            self.errors.append(f"{t}: empty Deps cell")
             return deps
         for part in [p.strip() for p in raw.split(",")]:
+            if not part:
+                self.errors.append(f"{t}: empty dependency item in {raw!r}")
+                continue
             m_all = re.fullmatch(r"all (P[\w−′-]+)", part)
             m_rng = re.fullmatch(r"([A-Z])-(\d{2})\.\.(?:([A-Z])-)?(\d{2})", part)
             if m_all:
@@ -184,35 +353,108 @@ class Plan:
         text = self.read("23_ACCEPTANCE_TEST_REGISTRY.md")
         reg: dict[str, dict] = {}
         suites: dict[str, list[str]] = {}
-        in_suites = False
-        for line in text.splitlines():
-            if line.startswith("## "):
-                in_suites = line.startswith("## Suite composition")
-            if not line.startswith("|") or line.startswith("|---"):
+        sec_kind: str | None = None
+        found_suites_section = False
+        table_state = {"stage": "need_header"}
+        for ev in self.iter_table_events("23", text):
+            kind = ev[0]
+            if kind == "section":
+                _, lineno, line = ev
+                table_state = {"stage": "need_header"}
+                if line.startswith("## Suite composition"):
+                    sec_kind = "suites"
+                    found_suites_section = True
+                elif re.match(r"^##\s+\d+\.\s+\S", line):
+                    sec_kind = "tests"
+                else:
+                    sec_kind = None
+                    self.errors.append(f"23:{lineno}: unknown section heading {line!r}")
                 continue
-            f = [c.strip() for c in line.strip().strip("|").split("|")]
-            if in_suites:
-                if len(f) != 2 or f[0] == "Suite":
+            if kind == "sub":
+                _, lineno, line = ev
+                self.errors.append(f"23:{lineno}: unexpected subheading {line!r}")
+                continue
+
+            _, lineno, f, is_sep, _ = ev
+            if sec_kind is None:
+                self.errors.append(f"23:{lineno}: unexpected table row outside any section")
+                continue
+
+            if sec_kind == "suites":
+                if self._expect_header("registry", lineno, f, SUITE_HEADER, table_state):
                     continue
-                for sid in test_tokens(f[0], self.errors, "suite"):
-                    suites[sid] = test_tokens(f[1], self.errors, f"suite {sid}")
-                    if unknown_ids(f[1]):
-                        self.errors.append(f"suite {sid}: unknown ids {unknown_ids(f[1])}")
+                if is_sep or f == SUITE_HEADER:
+                    self.errors.append(f"suite:{lineno}: unexpected separator/header row")
+                    continue
+                if len(f) != 2:
+                    self.errors.append(f"suite:{lineno}: expected 2 columns, found {len(f)} ({f[0]!r})")
+                    continue
+                sids = test_tokens(f[0], self.errors, "suite")
+                rest_suite = re.sub(r"[\s,]+", "", TOKEN_RE.sub("", f[0]))
+                if not sids or unknown_ids(f[0]) or rest_suite:
+                    self.errors.append(f"suite:{lineno}: invalid suite id {f[0]!r}")
+                    continue
+                for sid in sids:
+                    if sid in suites:
+                        self.errors.append(f"suite {sid}: duplicate suite definition")
+                        continue
+                    members = test_tokens(f[1], self.errors, f"suite {sid}")
+                    rest_inc = re.sub(r"[\s,]+", "", TOKEN_RE.sub("", f[1]))
+                    if not members:
+                        self.errors.append(f"suite {sid}: empty suite definition {f[1]!r}")
+                    if unknown_ids(f[1]) or rest_inc:
+                        self.errors.append(f"suite {sid}: invalid member expression {f[1]!r}")
+                    if len(members) != len(set(members)):
+                        self.errors.append(f"suite {sid}: duplicate member in {f[1]!r}")
+                    suites[sid] = members
                 continue
-            if len(f) != 9 or f[0] in ("Test", ""):
+
+            # sec_kind == "tests"
+            if self._expect_header("registry", lineno, f, REG_HEADER, table_state):
+                continue
+            if is_sep or f == REG_HEADER:
+                self.errors.append(f"registry:{lineno}: unexpected separator/header row")
+                continue
+            if len(f) != 9:
+                self.errors.append(f"registry:{lineno}: expected 9 columns, found {len(f)} ({f[0]!r})")
                 continue
             ids = test_tokens(f[0], self.errors, "registry")
-            if not ids or unknown_ids(f[0]):
+            rest_id = re.sub(r"[\s,]+", "", TOKEN_RE.sub("", f[0]))
+            if not ids or unknown_ids(f[0]) or rest_id:
                 self.errors.append(f"registry: unrecognized test id/family {f[0]!r}")
                 continue
             if f[1] not in KINDS:
                 self.errors.append(f"registry {f[0]}: invalid kind {f[1]!r} (allowed: {sorted(KINDS)})")
-            prereqs = [p.strip() for p in f[2].split(",") if p.strip() and p.strip() != "—"]
+            if f[3] not in PIDX:
+                self.errors.append(f"registry {f[0]}: invalid phase {f[3]!r}")
+            raw_prereqs = [p.strip() for p in f[2].split(",")]
+            if not f[2] or f[2] == "—":
+                self.errors.append(f"registry {f[0]}: missing prerequisites")
+                prereqs: list[str] = []
+            else:
+                prereqs = []
+                for p in raw_prereqs:
+                    if not p or not TASK_ID.fullmatch(p):
+                        self.errors.append(f"registry {f[0]}: invalid prerequisite token {p!r}")
+                    else:
+                        prereqs.append(p)
+                if len(prereqs) != len(set(prereqs)):
+                    self.errors.append(f"registry {f[0]}: duplicate prerequisite in {f[2]!r}")
+            for col_idx, col_name in ((4, "Guard"), (5, "Mutant"), (6, "Fixture"), (7, "Observable failure"), (8, "Source")):
+                if not f[col_idx]:
+                    self.errors.append(f"registry {f[0]}: empty {col_name} cell")
             for tid in ids:
                 if tid in reg:
                     self.errors.append(f"registry: duplicate test id {tid}")
                 reg[tid] = {"kind": f[1], "prereqs": prereqs, "phase": f[3], "guard": f[4], "mutant": f[5],
                             "fixture": f[6], "failure": f[7], "source": f[8]}
+
+        if not reg:
+            self.errors.append("registry: no tests registered")
+        if not found_suites_section:
+            self.errors.append("23: Suite composition section missing")
+        elif not suites:
+            self.errors.append("23: Suite composition contains no suites")
         for tid, r in reg.items():
             if r["kind"] == "neg" or NEG_WORDS.search(r["kind"]):
                 for k in ("guard", "mutant", "fixture", "failure"):
@@ -247,53 +489,229 @@ class Plan:
             resolve(tid, ())
         self.eff_prereq = eff
         for tid, r in reg.items():
-            phs = [PIDX[self.tasks[p]["phase"]] for p in eff[tid]]
+            phs = [PIDX[self.tasks[p]["phase"]] for p in eff[tid] if p in self.live]
             computed = PHASES[max(phs)] if phs else None
             if computed and r["phase"] != computed:
                 self.errors.append(f"registry {tid}: declared phase {r['phase']} != computed {computed} (incl. nested suites)")
 
+    # ---------------- requirements ----------------
+    def load_requirements(self):
+        text = self.read("13_REQUIREMENTS_REGISTER.md")
+        reqs: list[list[str]] = []
+        seen_ids: set[str] = set()
+        sec_kind: str | None = None
+        table_state = {"stage": "need_header"}
+        for ev in self.iter_table_events("13", text):
+            kind = ev[0]
+            if kind == "section":
+                _, lineno, line = ev
+                table_state = {"stage": "need_header"}
+                if re.match(r"^##\s+[A-D]\.\s+\S", line):
+                    sec_kind = "reqs"
+                elif re.match(r"^##\s+E\.\s+\S", line):
+                    sec_kind = "claude_parity"
+                else:
+                    sec_kind = None
+                    self.errors.append(f"13:{lineno}: unknown section heading {line!r}")
+                continue
+            if kind == "sub":
+                _, lineno, line = ev
+                self.errors.append(f"13:{lineno}: unexpected subheading {line!r}")
+                continue
+
+            _, lineno, f, is_sep, _ = ev
+            if sec_kind is None:
+                self.errors.append(f"13:{lineno}: unexpected table row outside any section")
+                continue
+            if sec_kind == "claude_parity":
+                self.errors.append(f"13:{lineno}: unexpected table row inside Claude parity section")
+                continue
+            if self._expect_header("13", lineno, f, REQ_HEADER, table_state):
+                continue
+            if is_sep or f == REQ_HEADER:
+                self.errors.append(f"13:{lineno}: unexpected separator/header row")
+                continue
+            if len(f) != 4:
+                self.errors.append(f"13:{lineno}: expected 4 columns, found {len(f)} ({f[0]!r})")
+                continue
+            rid, title, pri, ph = f
+            if not REQ_ID.fullmatch(rid):
+                self.errors.append(f"13:{lineno}: invalid requirement id {rid!r}")
+                continue
+            if rid in seen_ids:
+                self.errors.append(f"13:{lineno}: duplicate requirement id {rid}")
+                continue
+            seen_ids.add(rid)
+            if not title:
+                self.errors.append(f"13 {rid}: empty requirement text")
+            if not REQ_PRI_RE.fullmatch(pri):
+                self.errors.append(f"13 {rid}: invalid priority {pri!r}")
+            if not self._valid_req_phase(ph):
+                self.errors.append(f"13 {rid}: invalid phase {ph!r}")
+            reqs.append(f)
+        if not reqs:
+            self.errors.append("13: no requirements parsed")
+        self.req_rows = reqs + [[f"CL-V1-{n:02d}", f"03F §2 V1-{n:02d}", "see 03F", "see 03F"] for n in range(1, 19)]
+        self.req_ids = seen_ids
+
+    @staticmethod
+    def _valid_req_phase(ph: str) -> bool:
+        if ph == "all":
+            return True
+        parts = [p.strip() for p in ph.split("/")]
+        if not parts or any(not p for p in parts):
+            return False
+        for part in parts:
+            if part in PIDX or part == "post-v1":
+                continue
+            if part.endswith(" seam") and part[:-5] in PIDX:
+                continue
+            if part.endswith("+") and part[:-1] in PIDX:
+                continue
+            if "-" in part:
+                bounds = part.split("-", 1)
+                if bounds[0] in PIDX and bounds[1] in PIDX and PIDX[bounds[0]] <= PIDX[bounds[1]]:
+                    continue
+            return False
+        return True
+
+    def parse_task_reqs(self, tid: str) -> set[str]:
+        raw = self.tasks[tid]["reqs"]
+        out: set[str] = set()
+        if not raw or raw == "—":
+            self.errors.append(f"{tid}: missing requirement mapping")
+            return out
+        for part in [p.strip() for p in raw.split(",")]:
+            if not part:
+                self.errors.append(f"{tid}: empty requirement item in {raw!r}")
+                continue
+            if m_rng := re.fullmatch(r"(PR|NF)-(\d+)\.\.(\d+)", part):
+                prefix, a, b = m_rng.group(1), int(m_rng.group(2)), int(m_rng.group(3))
+                if b < a:
+                    self.errors.append(f"{tid}: reversed requirement range {part!r}")
+                    continue
+                for n in range(a, b + 1):
+                    rid = f"{prefix}-{n:02d}"
+                    if rid not in self.req_ids:
+                        self.errors.append(f"{tid}: requirement range {part!r} member {rid} does not exist")
+                    else:
+                        out.add(rid)
+            elif REQ_ID.fullmatch(part):
+                if part not in self.req_ids:
+                    self.errors.append(f"{tid}: unknown requirement {part!r}")
+                else:
+                    out.add(part)
+            elif CLAUDE_REQ_ID.fullmatch(part):
+                out.add(part)
+            else:
+                self.errors.append(f"{tid}: unparseable requirement token {part!r}")
+        return out
+
     # ---------------- releases ----------------
     def load_releases(self):
-        sec = self.catalog.split("## §16 Release membership", 1)
         rel: dict[str, set[str]] = {}
         order: list[str] = []
-        if len(sec) < 2:
-            self.errors.append("14: §16 Release membership missing")
-            return rel, order
-        for f in rows(sec[1].split("\n## ", 1)[0]):
-            if len(f) < 3 or not re.fullmatch(r"R\d[a-z]?", f[0]):
+        in_rel = False
+        found_rel_section = False
+        table_state = {"stage": "need_header"}
+        for ev in self.iter_table_events("14", self.catalog):
+            kind = ev[0]
+            if kind == "section":
+                _, lineno, line = ev
+                if line.startswith("## §16 Release membership"):
+                    in_rel = True
+                    found_rel_section = True
+                    table_state = {"stage": "need_header"}
+                else:
+                    in_rel = False
                 continue
-            spec = f[2]
+            if not in_rel:
+                continue
+            if kind == "sub":
+                _, lineno, line = ev
+                self.errors.append(f"§16:{lineno}: unexpected subheading {line!r}")
+                continue
+            _, lineno, f, is_sep, _ = ev
+            if self._expect_header("§16", lineno, f, RELEASE_HEADER, table_state):
+                continue
+            if is_sep or f == RELEASE_HEADER:
+                self.errors.append(f"§16:{lineno}: unexpected separator/header row")
+                continue
+            if len(f) != 3:
+                self.errors.append(f"§16:{lineno}: expected 3 columns, found {len(f)} ({f[0]!r})")
+                continue
+            rid, rname, spec = f
+            if not REL_ID.fullmatch(rid):
+                self.errors.append(f"§16:{lineno}: invalid release id {rid!r}")
+                continue
+            if rid in rel:
+                self.errors.append(f"§16:{lineno}: duplicate release {rid}")
+                continue
+            if not rname:
+                self.errors.append(f"§16 {rid}: empty release name")
+            if not spec:
+                self.errors.append(f"§16 {rid}: empty release definition")
+                continue
             members: set[str] = set()
-            head = spec.split("phases:")[0].split("tasks:")[0]
-            parents = re.findall(r"(R\d[a-z]?)\b", head)
+            parents: list[str] = []
+            saw_item_clause = False
+            for clause in [c.strip() for c in spec.split("+")]:
+                if not clause:
+                    self.errors.append(f"§16 {rid}: empty clause in release definition {spec!r}")
+                    continue
+                if REL_ID.fullmatch(clause):
+                    if saw_item_clause:
+                        self.errors.append(f"§16 {rid}: parent release {clause} must precede phases/tasks clauses")
+                    if clause in parents:
+                        self.errors.append(f"§16 {rid}: duplicate parent release {clause}")
+                    parents.append(clause)
+                    if clause not in rel:
+                        self.errors.append(f"§16 {rid}: unknown parent release {clause}")
+                    members |= rel.get(clause, set())
+                elif m_ph := re.fullmatch(r"phases:\s*(.+)", clause):
+                    saw_item_clause = True
+                    seen_items: set[str] = set()
+                    for ph in [p.strip() for p in m_ph.group(1).split(",")]:
+                        if not ph or ph not in PIDX:
+                            self.errors.append(f"§16 {rid}: unknown phase {ph!r}")
+                        elif ph in seen_items:
+                            self.errors.append(f"§16 {rid}: duplicate phase {ph}")
+                        else:
+                            seen_items.add(ph)
+                            members |= {t for t in self.live if self.tasks[t]["phase"] == ph}
+                elif m_tk := re.fullmatch(r"tasks:\s*(.+)", clause):
+                    saw_item_clause = True
+                    seen_items: set[str] = set()
+                    for t in [x.strip() for x in m_tk.group(1).split(",")]:
+                        if not t or not TASK_ID.fullmatch(t) or t not in self.live:
+                            self.errors.append(f"§16 {rid}: unknown or superseded task {t!r}")
+                        elif t in seen_items:
+                            self.errors.append(f"§16 {rid}: duplicate task {t}")
+                        else:
+                            seen_items.add(t)
+                            members.add(t)
+                else:
+                    self.errors.append(f"§16 {rid}: unparseable release clause {clause!r}")
             if order and (not parents or parents[-1] != order[-1]):
-                self.errors.append(f"§16 {f[0]}: must be cumulative and include the previous release {order[-1]}")
-            for p in parents:
-                if p not in rel:
-                    self.errors.append(f"§16 {f[0]}: unknown parent release {p}")
-                members |= rel.get(p, set())
-            pm = re.search(r"phases:\s*([^+;]+)", spec)
-            if pm:
-                for ph in [p.strip() for p in pm.group(1).split(",")]:
-                    if ph not in PIDX:
-                        self.errors.append(f"§16 {f[0]}: unknown phase {ph}")
-                    members |= {t for t in self.live if self.tasks[t]["phase"] == ph}
-            tm = re.search(r"tasks:\s*([^;]+)", spec)
-            if tm:
-                for t in [x.strip() for x in tm.group(1).split(",")]:
-                    if t not in self.live:
-                        self.errors.append(f"§16 {f[0]}: unknown or superseded task {t}")
-                    else:
-                        members.add(t)
-            rel[f[0]] = members
-            order.append(f[0])
+                self.errors.append(f"§16 {rid}: must be cumulative and include the previous release {order[-1]}")
+            rel[rid] = members
+            order.append(rid)
+        if not found_rel_section:
+            self.errors.append("14: §16 Release membership missing")
+        elif not order:
+            self.errors.append("14: §16 Release membership contains no releases")
+        else:
+            missing_rels = [r for r in REQUIRED_RELEASES if r not in rel]
+            if missing_rels:
+                self.errors.append(f"§16: missing required release(s): {', '.join(missing_rels)}")
         return rel, order
 
     # ---------------- graph ----------------
     def build(self):
         self.load_tasks()
+        self.load_requirements()
         self.deps = {t: self.expand_deps(t) for t in sorted(self.live)}
+        self.task_reqs = {t: self.parse_task_reqs(t) for t in sorted(self.live)}
         self.load_registry()
         eff = {t: set(self.deps[t]) for t in self.live}
         used: dict[str, list[str]] = {}
@@ -301,9 +719,12 @@ class Plan:
             text = self.tasks[t]["tests"]
             for bad in unknown_ids(text):
                 self.errors.append(f"{t}: unrecognized test id/family {bad!r}")
+            if re.search(r"\.\.|–", TOKEN_RE.sub(" ", text)):
+                self.errors.append(f"{t}: malformed test range in {text!r}")
             for clause in [c.strip() for c in text.split(";")]:
                 toks = test_tokens(clause, self.errors, t)
-                if NEG_WORDS.search(clause) and not toks:
+                clause_rest = TOKEN_RE.sub(" ", clause)
+                if NEG_WORDS.search(clause_rest):
                     self.errors.append(f"{t}: free-text negative test (register it in 23): {clause!r}")
                 for tok in toks:
                     used.setdefault(tok, []).append(t)
@@ -319,6 +740,12 @@ class Plan:
             for d in self.deps[n]:
                 s |= {d} | anc.get(d, set())
             anc[n] = s
+        eff_anc: dict[str, set[str]] = {}
+        for n in self.order:
+            s: set[str] = set()
+            for d in self.eff[n]:
+                s |= {d} | eff_anc.get(d, set())
+            eff_anc[n] = s
         for tok, users in used.items():
             if tok not in self.reg:
                 continue
@@ -351,6 +778,42 @@ class Plan:
             for d in eff[t]:
                 if self.tasks[d]["phase"] == "PD" and self.tasks[t]["phase"] != "PD":
                     self.errors.append(f"{t} depends on optional distribution-track task {d}")
+        # Exit-prerequisite closure (A3-02 / C-1): phase exits cover every live same-phase task in their release,
+        # and R1 release exit X-01 covers every R1-introduced prerequisite of R1-runnable registered tests.
+        for exit_tid, ph, rel_id in PHASE_EXITS:
+            if exit_tid not in self.live:
+                self.errors.append(f"exit task {exit_tid} missing or superseded")
+                continue
+            if rel_id not in self.rel:
+                self.errors.append(f"exit task {exit_tid}: release {rel_id} missing")
+                continue
+            expected = {t for t in self.rel[rel_id] if self.tasks[t]["phase"] == ph and t != exit_tid}
+            missing = sorted(expected - anc.get(exit_tid, set()))
+            if missing:
+                self.errors.append(
+                    f"exit task {exit_tid} ({ph}, {rel_id}) missing prerequisite ancestor(s): {', '.join(missing)}"
+                )
+        if "X-01" not in self.live:
+            self.errors.append("release exit X-01 missing or superseded")
+        elif "R1" not in self.rel or "R0" not in self.rel:
+            self.errors.append("release exit X-01: required release R0 or R1 missing")
+        else:
+            r1 = self.rel["R1"]
+            r1_added = r1 - self.rel["R0"] - {"X-01"}
+            r1_suite_prereqs = {
+                p
+                for ps in self.eff_prereq.values()
+                if ps and ps <= r1
+                for p in ps
+                if p in r1_added
+            }
+            missing_eff = sorted(r1_suite_prereqs - eff_anc.get("X-01", set()))
+            missing_decl = sorted(r1_suite_prereqs - anc.get("X-01", set()))
+            missing_x01 = sorted(set(missing_eff) | set(missing_decl))
+            if missing_x01:
+                self.errors.append(
+                    f"release exit X-01 (R1) missing suite prerequisite ancestor(s): {', '.join(missing_x01)}"
+                )
 
     def topo(self, edges):
         state: dict[str, int] = {}
@@ -457,7 +920,7 @@ class Plan:
         tr, counts = self.traceability()
         rep += ["\n## 7. Traceability summary\n",
                 f"REGISTERED {counts['REGISTERED']} · FREE_TEXT_ONLY {counts['FREE_TEXT_ONLY']} · GAP {counts['GAP']} (details: 15)"]
-        block = ["<!-- GENERATED:BEGIN release-table (tools/plan_graph.py) -->",
+        block = [BEGIN_MARKER,
                  "| Release | Tasks | Effort pw | Unmeasured tasks | Elapsed weeks (A-1; upkeep 35–60% after R0) |",
                  "|---|---|---|---|---|"]
         for r in self.rel_order:
@@ -466,33 +929,38 @@ class Plan:
             block.append(f"| {r} | {len(ts)} | {f(lo)}–{f(hi)}{' (lower bound)' if u else ''} | {u} | {self.calendar_weeks(ts, 0):.1f}–{self.calendar_weeks(ts, 1):.1f} |")
         lo, hi, _ = self.tot([t for t in live if self.tasks[t]["phase"] == "PD"])
         block.append(f"| PD (optional paid track) | {sum(1 for t in live if self.tasks[t]['phase'] == 'PD')} | {f(lo)}–{f(hi)} | 0 | not scheduled |")
-        block.append("<!-- GENERATED:END release-table -->")
+        block.append(END_MARKER)
         mp = self.read("ZAIN_V3_MASTER_PLAN.md")
-        if "<!-- GENERATED:BEGIN release-table" not in mp:
-            self.errors.append("master plan: GENERATED markers missing")
-        mp_new = re.sub(r"<!-- GENERATED:BEGIN release-table.*?<!-- GENERATED:END release-table -->",
-                        lambda _m: "\n".join(block), mp, flags=re.S)
+        has_valid_markers = (
+            mp.count(BEGIN_MARKER) == 1
+            and mp.count(END_MARKER) == 1
+            and mp.count("<!-- GENERATED:BEGIN") == 1
+            and mp.count("<!-- GENERATED:END") == 1
+            and mp.index(END_MARKER) > mp.index(BEGIN_MARKER)
+        )
+        if not has_valid_markers:
+            self.errors.append("master plan: malformed or unpaired GENERATED markers")
+            mp_new = mp
+        else:
+            mp_new = re.sub(
+                re.escape(BEGIN_MARKER) + r".*?" + re.escape(END_MARKER),
+                lambda _m: "\n".join(block),
+                mp,
+                flags=re.S,
+            )
         return {"GENERATED_PLAN_REPORT.md": "\n".join(rep) + "\n", "15_TRACEABILITY_MATRIX.md": tr,
                 "ZAIN_V3_MASTER_PLAN.md": mp_new}, counts
 
     def traceability(self):
-        reqs = [f for f in rows(self.read("13_REQUIREMENTS_REGISTER.md"))
-                if len(f) >= 4 and re.fullmatch(r"(PR|SEC|NF|GOV)-\d+b?", f[0])]
-        reqs += [[f"CL-V1-{n:02d}", f"03F §2 V1-{n:02d}", "see 03F", "see 03F"] for n in range(1, 19)]
+        reqs = self.req_rows
         counts = {"REGISTERED": 0, "FREE_TEXT_ONLY": 0, "GAP": 0}
         lines = []
         for f in reqs:
             rid = f[0]
-            pat = re.compile(r"(?<![\w-])" + re.escape(rid) + r"(?![\w-])")
             mapped = []
+            mv = re.fullmatch(r"CL-V1-(\d{2})", rid)
             for t in sorted(self.live):
-                rq = self.tasks[t]["reqs"]
-                hit = bool(pat.search(rq))
-                for m in re.finditer(r"(PR|NF)-(\d+)\.\.(\d+)", rq):
-                    mm = re.fullmatch(rf"{m.group(1)}-(\d+)", rid)
-                    if mm and int(m.group(2)) <= int(mm.group(1)) <= int(m.group(3)):
-                        hit = True
-                mv = re.fullmatch(r"CL-V1-(\d{2})", rid)
+                hit = rid in self.task_reqs.get(t, set())
                 if mv and f"V1-{mv.group(1)}" in test_tokens(self.tasks[t]["tests"]):
                     hit = True
                 if hit:
@@ -500,7 +968,7 @@ class Plan:
             regs = sorted({x for t in mapped for x in test_tokens(self.tasks[t]["tests"]) if x in self.reg})
             st = "GAP" if not mapped else ("REGISTERED" if regs else "FREE_TEXT_ONLY")
             counts[st] += 1
-            if st == "GAP" and f[2].startswith("M"):
+            if st == "GAP" and re.search(r"(?<![A-Za-z])M(?![A-Za-z])", f[2]):
                 self.errors.append(f"requirement {rid} (M) has no task")
             lines.append(f"| {rid} | {f[1][:80]} | {f[2]} | {f[3]} | {', '.join(mapped) or '—'} | "
                          f"{', '.join(regs[:12]) + (' …' if len(regs) > 12 else '') or '—'} | {st} |")

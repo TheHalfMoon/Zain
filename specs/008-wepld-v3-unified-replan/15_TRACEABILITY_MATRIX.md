@@ -21,7 +21,7 @@ REQUIREMENTS = 99 · REGISTERED = 99 · FREE_TEXT_ONLY = 0 · GAP = 0
 | PR-10 | Code editor (Monaco) with diff comments; LSP for TS/Python/Rust/Go | S | P6 | F-17, I-02, I-03 | EDIT-01 | REGISTERED |
 | PR-11 | Debugging via Debug Adapter Protocol (Node/browser, Python, Rust/C++, Go); debug | S | P6 | I-04, S-06 | DBG-01, DBG-02, SBX-01 | REGISTERED |
 | PR-12 | Code review: independent reviewer worker, findings schema, finding → repair prop | M | P5 | K-04, V-01, V-08 | POL-03, ZCR-T04, ZCR-T14, ZCR-T25 | REGISTERED |
-| PR-13 | Trusted Completion: decision over evidence; merge/CI ≠ completion; UNMEDIATED-on | M | P5 | C-23, E-02, F-08, V-04, V-08 | CC-T05, COV-01, COV-02, COV-03, COV-04, COV-05, COV-06, COV-08, COV-09, ES-AT-06, ES-AT-08, ES-AT-16 … | REGISTERED |
+| PR-13 | Trusted Completion: decision over evidence; merge/CI ≠ completion; UNMEDIATED-on | M | P5 | C-23, E-02, F-08, V-04, V-08 | CC-T05, COV-01, COV-02, COV-03, COV-04, COV-05, COV-06, COV-08, COV-09, COV-10, COV-11, ES-AT-06 … | REGISTERED |
 | PR-14 | Skills (SKILL.md), plugins, MCP (local/remote OAuth), MCPB extensions with manif | M (MCP, skills) / S (MCPB) | P5 | V-05, V-06, V-07 | T4, T5, V1-08, V1-09, V1-10 | REGISTERED |
 | PR-15 | Design Studio: canvas, element→source mapping, comments → agent proposals, DTCG  | S | P7 | D-01, D-03, D-04, D-05, D-06, D-07, D-08, I-05 | AT-01, AT-02, AT-03, AT-04, AT-05, AT-06, AT-07, AT-08, AT-09, AT-10, AT-11, AT-12 … | REGISTERED |
 | PR-16 | Documents/artifacts: generate, preview, export (MD/HTML/PDF; PPTX/XLSX later) as | S | P9 | W-01, W-02 | V1-11 | REGISTERED |
@@ -96,7 +96,7 @@ REQUIREMENTS = 99 · REGISTERED = 99 · FREE_TEXT_ONLY = 0 · GAP = 0
 | CL-V1-04 | 03F §2 V1-04 | see 03F | see 03F | M-06 | V1-03, V1-04 | REGISTERED |
 | CL-V1-05 | 03F §2 V1-05 | see 03F | see 03F | M-02 | V1-05, W2b, W3 | REGISTERED |
 | CL-V1-06 | 03F §2 V1-06 | see 03F | see 03F | F-16 | TERM-01, V1-01, V1-06 | REGISTERED |
-| CL-V1-07 | 03F §2 V1-07 | see 03F | see 03F | V-04 | CC-T05, COV-06, V1-07, W7 | REGISTERED |
+| CL-V1-07 | 03F §2 V1-07 | see 03F | see 03F | V-04 | CC-T05, COV-06, COV-10, COV-11, V1-07, W7 | REGISTERED |
 | CL-V1-08 | 03F §2 V1-08 | see 03F | see 03F | V-06 | T5, V1-08 | REGISTERED |
 | CL-V1-09 | 03F §2 V1-09 | see 03F | see 03F | V-05 | T4, V1-09 | REGISTERED |
 | CL-V1-10 | 03F §2 V1-10 | see 03F | see 03F | V-07 | V1-10 | REGISTERED |
