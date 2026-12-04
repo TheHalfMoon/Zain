@@ -34,13 +34,17 @@ pub use process_host::{
     JobContainedChild, ProcessHostError, ProcessIdentity, ProcessWaitHandle, QuiescenceStatus,
     SpawnContainedOptions, attest_quiescence, classify_escape_risk, spawn_parent_death_watchdog,
 };
-pub use reconcile_contracts::{ReconciliationEvaluation, evaluate_reconciliation_contract};
+pub use reconcile_contracts::{
+    ReconcileMutationControls, ReconciliationEvaluation, evaluate_reconciliation_contract,
+    evaluate_reconciliation_contract_with_controls,
+};
 
 pub use approval::{
     ApprovalLevel, ApprovalMutationControls, ApprovalScope, CLAIM_TEMPLATE_A1, CLAIM_TEMPLATE_A2,
     CLAIM_TEMPLATE_A3, CLAIM_TEMPLATE_UNENROLLED, RP_ID_A1_CORE, RP_ID_A2_DESKTOP, RP_ID_A3_TOTP,
     approval_op, approval_op_with_controls, compute_canonical_challenge,
-    render_canonical_display_text,
+    compute_canonical_challenge_with_grant_ttl, render_canonical_display_text,
+    render_canonical_display_text_with_grant_ttl,
 };
 pub use core_mode::{
     CORE_MODE_FILE_NAME, CoreOperatingMode, core_mode_op, load_effective_core_mode,
@@ -48,8 +52,10 @@ pub use core_mode::{
 };
 pub use effect_engine::{
     ContentObservation, EffectError, ExecutionOutcome, ReplayClass as EffectReplayClass,
-    compute_allow_grant_id, dispatch_effect, list_open_dispatches, propose_effect,
-    reconcile_effects, report_effect, resolve_approved_proposal_in_tx_args, set_project_policy,
+    compute_allow_grant_id, dispatch_effect, list_grants, list_open_dispatches, propose_effect,
+    reconcile_effects, reconcile_effects_with_controls, report_effect,
+    resolve_approved_proposal_in_tx_args, resolve_approved_proposal_in_tx_args_with_expiry,
+    revoke_grants, set_project_policy,
 };
 pub use effect_spike::{
     DecisionKind, DispatchRequest, DispatchResult, EFFECT_CLASS_ACP_FS_WRITE,
@@ -94,7 +100,7 @@ pub use coverage::{
 };
 pub use policy::{
     ExplicitDecision, MANDATORY_CRITICAL_SCOPES, PermissionMode, PolicyDecision, PolicyEvalInput,
-    PolicyRule, ProjectPolicy, RuleEffect, evaluate_policy,
+    PolicyRule, ProjectPolicy, RuleEffect, evaluate_policy, evaluate_policy_for_mutation_test,
 };
 pub use project::{
     DataRootInputs, DataRootObservation, DataRootSource, MAX_PATH_COMPONENT_OBSERVATIONS,

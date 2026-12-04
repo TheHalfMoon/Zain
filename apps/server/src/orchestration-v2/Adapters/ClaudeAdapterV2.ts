@@ -190,6 +190,7 @@ import {
   verifyNoSilentModelOrRouteFallback,
   type MediateProviderToolResult,
 } from "../../security/ProviderApprovalMediation.ts";
+import { registerAdapterGrantInvalidator } from "../../security/GrantLifecycle.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { expandHomePath } from "@thehalfmoon/provider-core/server/pathExpansion";
@@ -1955,6 +1956,8 @@ export function makeClaudePreToolUseContainmentHook(input: {
   readonly coreBridge?: CoreBridgeServiceShape | undefined;
   readonly projectId?: string | undefined;
   readonly sessionOrThreadKey?: string | undefined;
+  readonly providerSessionId?: string | undefined;
+  readonly threadId?: string | undefined;
   readonly missionId?: string | undefined;
   readonly attemptId?: string | undefined;
   readonly permissionMode?: "manual" | "auto" | "skip" | undefined;
@@ -2060,6 +2063,10 @@ export function makeClaudePreToolUseContainmentHook(input: {
         projectId: input.projectId ?? "default-project",
         provider: "claude",
         sessionOrThreadKey: input.sessionOrThreadKey ?? hookInput.session_id,
+        ...(input.providerSessionId === undefined
+          ? {}
+          : { providerSessionId: input.providerSessionId }),
+        ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
         ...(input.missionId === undefined ? {} : { missionId: input.missionId }),
         ...(input.attemptId === undefined ? {} : { attemptId: input.attemptId }),
         ...(agentId === undefined ? {} : { subagentId: agentId }),
@@ -5463,6 +5470,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
         const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
         const claudeScopedGrantsByKey = new Map<string, Map<string, string>>();
+        let standaloneSessionInvalidatedDetail: string | null = null;
         const claudeDispatchedByToolUseId = new Map<string, ClaudeMediatedDispatchedToolRecord>();
         const claudePendingByToolUseId = new Map<string, ClaudeMediatedPendingToolRecord>();
         const claudeDispatchedByTurn = new Map<string, Set<string>>();
@@ -10894,11 +10902,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               const authorizationGrantId = canReuseParentGrant
                 ? sessionGrantsForThread.get(effectClassHint)
                 : undefined;
+              if (standaloneSessionInvalidatedDetail !== null) {
+                return {
+                  behavior: "deny",
+                  message: standaloneSessionInvalidatedDetail,
+                  toolUseID: callbackOptions.toolUseID,
+                } satisfies PermissionResult;
+              }
               const mediated = yield* mediateProviderToolProposal({
                 coreBridge: activeCoreBridge.value,
                 projectId: String(context.input.appThread.projectId),
                 provider: "claude",
                 sessionOrThreadKey: context.nativeThreadId,
+                providerSessionId: String(input.providerSessionId),
+                threadId: String(context.input.threadId),
                 missionId: String(context.input.runId),
                 attemptId: String(context.input.attemptId),
                 ...(canUseToolAgentId === undefined ? {} : { subagentId: canUseToolAgentId }),
@@ -11059,8 +11076,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             Option.isSome(activeCoreBridge) &&
             pendingMediatedRecord !== undefined &&
             (resolvedDecision.decision === "accept" ||
-              resolvedDecision.decision === "acceptForSession")
+              resolvedDecision.decision === "acceptForSession" ||
+              resolvedDecision.decision === "acceptAlways")
           ) {
+            const claudeGrantScope =
+              resolvedDecision.decision === "acceptAlways"
+                ? ("persistent" as const)
+                : resolvedDecision.decision === "acceptForSession"
+                  ? ("session" as const)
+                  : ("once" as const);
             const completed = yield* completeHumanApprovedProviderTool({
               coreBridge: activeCoreBridge.value,
               projectId: pendingMediatedRecord.pending.projectId,
@@ -11069,6 +11093,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               exactTarget: pendingMediatedRecord.pending.exactTarget,
               inputDigest: pendingMediatedRecord.pending.inputDigest,
               principalId: pendingMediatedRecord.pending.principalId,
+              providerSessionId: String(input.providerSessionId),
+              threadId: String(context.input.threadId),
               missionId: String(context.input.runId),
               attemptId: String(context.input.attemptId),
               scopes: pendingMediatedRecord.pending.scopes,
@@ -11084,8 +11110,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ...(resolvedDecision.approvalSubmission === undefined
                 ? {}
                 : { approvalSubmission: resolvedDecision.approvalSubmission }),
+              grantScope: claudeGrantScope,
               issueScopedSessionGrant:
-                resolvedDecision.decision === "acceptForSession" && canUseToolAgentId === undefined,
+                (resolvedDecision.decision === "acceptForSession" ||
+                  resolvedDecision.decision === "acceptAlways") &&
+                canUseToolAgentId === undefined,
             });
             if (!completed.approved) {
               return {
@@ -11167,6 +11196,73 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           // The SDK's requestId names this control request; T3 allocates its own
           // runtime request id from it.
           const nativeRequestId = `mcp-elicitation:${callbackOptions.requestId}`;
+          const callCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+          const activeCoreBridge = Option.isSome(callCoreBridge)
+            ? callCoreBridge
+            : capturedCoreBridge;
+          const containmentBypass =
+            Option.getOrUndefined(yield* Effect.serviceOption(ProviderContainmentBypassService)) ??
+            layerContainmentBypass;
+          const callApprovalBypass =
+            Option.getOrUndefined(
+              yield* Effect.serviceOption(ProviderApprovalMediationBypassService),
+            ) ?? layerApprovalBypass;
+          const mediationEnforced = Option.isSome(activeCoreBridge)
+            ? yield* isCoreBridgeMediationEnforced(activeCoreBridge.value)
+            : false;
+          const isMediated =
+            context.input.runtimePolicy.coreRuntimeGrant?.mediated === true || mediationEnforced;
+          const runCoreElicitation =
+            isMediated && containmentBypass?.skipDataRootProviderFloor !== true;
+
+          let pendingProposal:
+            | Extract<MediateProviderToolResult, { status: "require_approval" }>
+            | undefined;
+          if (runCoreElicitation) {
+            if (standaloneSessionInvalidatedDetail !== null || Option.isNone(activeCoreBridge)) {
+              return { action: "decline" } satisfies ElicitationResult;
+            }
+            const corePermissionMode = resolveCorePermissionModeForRuntimePolicy(
+              context.input.runtimePolicy,
+            );
+            const mediated = yield* mediateProviderToolProposal({
+              coreBridge: activeCoreBridge.value,
+              projectId: String(context.input.appThread.projectId),
+              provider: "claude",
+              sessionOrThreadKey: context.nativeThreadId,
+              providerSessionId: String(input.providerSessionId),
+              threadId: String(context.input.threadId),
+              missionId: String(context.input.runId),
+              attemptId: String(context.input.attemptId),
+              operationPrefix: "claude-mcp-elicit",
+              toolUseOrItemId: nativeRequestId,
+              toolKind: "exec",
+              toolName: `mcp:${request.serverName}`,
+              targetPaths: [],
+              rawInput: request,
+              workspaceRoot: context.input.runtimePolicy.cwd,
+              platform: hostPlatform,
+              permissionMode: corePermissionMode,
+              ...(Option.isSome(serverSettings) ? { serverSettings: serverSettings.value } : {}),
+              ...(callApprovalBypass === undefined ? {} : { bypass: callApprovalBypass }),
+            });
+            if (mediated.status === "denied") {
+              return { action: "decline" } satisfies ElicitationResult;
+            }
+            if (mediated.status === "dispatched") {
+              yield* settleOrReconcileMediatedDispatch({
+                coreBridge: activeCoreBridge.value,
+                projectId: mediated.projectId,
+                dispatchId: mediated.dispatchId,
+                effectClass: mediated.effectClass,
+                outcome: "completed",
+                contextId: mediated.principalId,
+              });
+              return acceptance;
+            }
+            pendingProposal = mediated;
+          }
+
           const artifacts = yield* buildApprovalRequestArtifacts({
             context,
             nativeItemId: nativeRequestId,
@@ -11175,6 +11271,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             prompt: request.message,
             appName: request.displayName ?? request.title ?? request.serverName,
             options: CLAUDE_MCP_ELICITATION_OPTIONS,
+            ...(pendingProposal === undefined
+              ? {}
+              : {
+                  ...(pendingProposal.proposalId === undefined
+                    ? {}
+                    : { coreProposalId: pendingProposal.proposalId }),
+                  coreLogicalOperationId: pendingProposal.logicalOperationId,
+                  coreProjectId: pendingProposal.projectId,
+                }),
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse>();
           yield* Ref.update(pendingRuntimeRequests, (current) => {
@@ -11209,7 +11314,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           // Closing the query aborts the signal, so a stopped session settles
           // this as cancel and a late response finds no pending request.
-          const { decision: resolved } = yield* awaitClaudeApprovalDecision(
+          const resolvedDecision = yield* awaitClaudeApprovalDecision(
             decision,
             callbackOptions.signal,
           ).pipe(
@@ -11221,6 +11326,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }),
             ),
           );
+          const resolved = resolvedDecision.decision;
           if (resolved === "cancel" && callbackOptions.signal.aborted) {
             const now = yield* DateTime.now;
             yield* emitProviderEvent({
@@ -11244,13 +11350,61 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               runtimeRequest: { ...artifacts.request, status: "cancelled", resolvedAt: now },
             });
           }
+
+          if (resolved !== "accept") {
+            return {
+              action: resolved === "cancel" ? "cancel" : "decline",
+            } satisfies ElicitationResult;
+          }
+
+          if (runCoreElicitation) {
+            if (Option.isNone(activeCoreBridge) || pendingProposal === undefined) {
+              return { action: "decline" } satisfies ElicitationResult;
+            }
+            const completed = yield* completeHumanApprovedProviderTool({
+              coreBridge: activeCoreBridge.value,
+              projectId: pendingProposal.projectId,
+              logicalOperationId: pendingProposal.logicalOperationId,
+              effectClass: pendingProposal.effectClass,
+              exactTarget: pendingProposal.exactTarget,
+              inputDigest: pendingProposal.inputDigest,
+              principalId: pendingProposal.principalId,
+              providerSessionId: String(input.providerSessionId),
+              threadId: String(context.input.threadId),
+              missionId: String(context.input.runId),
+              attemptId: String(context.input.attemptId),
+              scopes: pendingProposal.scopes,
+              ...(pendingProposal.proposalId === undefined
+                ? {}
+                : { proposalId: pendingProposal.proposalId }),
+              ...(resolvedDecision.approvedGrantId === undefined
+                ? {}
+                : { approvedGrantId: resolvedDecision.approvedGrantId }),
+              ...(resolvedDecision.approvedScopedGrantId === undefined
+                ? {}
+                : { approvedScopedGrantId: resolvedDecision.approvedScopedGrantId }),
+              ...(resolvedDecision.approvalSubmission === undefined
+                ? {}
+                : { approvalSubmission: resolvedDecision.approvalSubmission }),
+              grantScope: "once",
+              issueScopedSessionGrant: false,
+            });
+            if (!completed.approved) {
+              return { action: "decline" } satisfies ElicitationResult;
+            }
+            yield* settleOrReconcileMediatedDispatch({
+              coreBridge: activeCoreBridge.value,
+              projectId: pendingProposal.projectId,
+              dispatchId: completed.dispatchId,
+              effectClass: pendingProposal.effectClass,
+              outcome: "completed",
+              contextId: pendingProposal.principalId,
+            });
+          }
+
           // Never null: the SDK reads null as answered out of band and leaves
           // the server waiting. Every accept is one-time; no grant is offered.
-          return resolved === "accept"
-            ? acceptance
-            : ({
-                action: resolved === "cancel" ? "cancel" : "decline",
-              } satisfies ElicitationResult);
+          return acceptance;
         });
 
         const onElicitation: NonNullable<ClaudeQueryOptions["onElicitation"]> = (
@@ -11384,6 +11538,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           nativeThreadId: string,
         ) {
+          if (standaloneSessionInvalidatedDetail !== null) {
+            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+              driver: CLAUDE_PROVIDER,
+              detail: standaloneSessionInvalidatedDetail,
+            });
+          }
           const queryPolicy = yield* queryPolicyForTurn(turnInput);
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           const mcpOverrides = claudeMcpQueryOverrides({
@@ -11570,6 +11730,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(Option.isSome(turnCoreBridge) ? { coreBridge: turnCoreBridge.value } : {}),
             projectId: String(turnInput.appThread.projectId),
             sessionOrThreadKey: nativeThreadId,
+            providerSessionId: String(input.providerSessionId),
+            threadId: String(turnInput.threadId),
             missionId: String(turnInput.runId),
             attemptId: String(turnInput.attemptId),
             permissionMode: corePermissionMode,
@@ -12471,7 +12633,44 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           yield* Deferred.succeed(existing.closed, undefined);
         });
-        yield* Effect.addFinalizer(() => closeSession());
+        const evictClaudeGrantId = (grantId: string): boolean => {
+          let evicted = false;
+          for (const inner of claudeScopedGrantsByKey.values()) {
+            for (const [k, v] of inner.entries()) {
+              if (v === grantId) {
+                inner.delete(k);
+                evicted = true;
+              }
+            }
+          }
+          return evicted;
+        };
+        const evictAllClaudeGrants = (): void => {
+          for (const inner of claudeScopedGrantsByKey.values()) {
+            inner.clear();
+          }
+          claudeScopedGrantsByKey.clear();
+        };
+        const unregisterClaudeGrantInvalidator = registerAdapterGrantInvalidator({
+          id: `claude:${String(input.providerSessionId)}`,
+          provider: "claude",
+          providerSessionId: String(input.providerSessionId),
+          threadIds: () => [...projectIdByThreadId.keys()],
+          principalPrefixes: () => [
+            `claude:session:${String(input.providerSessionId)}`,
+            ...[...projectIdByNativeThreadId.keys()].map((id) => `claude:session:${id}`),
+          ],
+          evictGrant: evictClaudeGrantId,
+          evictAllScopedGrants: evictAllClaudeGrants,
+          restartStandaloneSession: (detail) =>
+            Effect.sync(() => {
+              standaloneSessionInvalidatedDetail = detail;
+              evictAllClaudeGrants();
+            }).pipe(Effect.andThen(closeSession())),
+        });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(unregisterClaudeGrantInvalidator).pipe(Effect.andThen(closeSession())),
+        );
 
         // Metadata-only transcripts cannot be resumed or recreated; fail resumeThread to trigger a fresh session and handoff.
         const claudeTranscriptState = Effect.fn("ClaudeAdapterV2.claudeTranscriptState")(function* (

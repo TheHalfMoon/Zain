@@ -1841,6 +1841,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         };
         let latestRuntimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy =
           input.runtimePolicy;
+        let standaloneSessionInvalidatedDetail: string | null = null;
+        const resolveSubagentIdForSession = (
+          turn: ActiveAcpTurn | null | undefined,
+          requestSessionId: string | undefined,
+          rootSessionId: string | null,
+        ): string | undefined => {
+          if (!requestSessionId || requestSessionId.length === 0) return undefined;
+          const tracked = turn?.subagentsBySessionId.get(requestSessionId);
+          if (tracked !== undefined) return String(tracked.task.id);
+          if (rootSessionId !== null && requestSessionId !== rootSessionId) return requestSessionId;
+          return undefined;
+        };
         const isPolicyMediated = (
           policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy = latestRuntimePolicy,
         ): boolean =>
@@ -6657,6 +6669,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       }
                     | undefined;
                   if (isMediated) {
+                    if (standaloneSessionInvalidatedDetail !== null) {
+                      const rejectId = selectPermissionOptionId(params, "decline");
+                      return {
+                        _tag: "Immediate" as const,
+                        response:
+                          rejectId === undefined
+                            ? ({ outcome: { outcome: "cancelled" } } as const)
+                            : ({ outcome: { outcome: "selected", optionId: rejectId } } as const),
+                      };
+                    }
                     if (
                       Option.isNone(corePep) ||
                       corePep.value.mediatePermissionRequest === undefined
@@ -6670,8 +6692,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                             : ({ outcome: { outcome: "selected", optionId: rejectId } } as const),
                       };
                     }
+                    const currentRootSessionId = yield* Ref.get(activeSessionId);
+                    const subagentId = resolveSubagentIdForSession(
+                      context,
+                      params.sessionId,
+                      currentRootSessionId,
+                    );
                     const verdict = yield* corePep.value.mediatePermissionRequest({
                       threadId: String(input.threadId ?? ""),
+                      ...(subagentId === undefined ? {} : { subagentId }),
                       cwd: effectivePolicy.cwd,
                       ...(effectivePolicy.coreRuntimeGrant?.projectId !== undefined
                         ? { projectId: effectivePolicy.coreRuntimeGrant.projectId }
@@ -6727,6 +6756,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     if (verdict.coreDecision === "REQUIRE_APPROVAL") {
                       return {
                         _tag: "Pending" as const,
+                        subagentId,
                         pendingProposal: verdict.pendingProposal,
                         pending: yield* beginApprovalRequest(
                           yield* activeContext,
@@ -6741,8 +6771,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     Option.isSome(corePep) &&
                     corePep.value.mediatePermissionRequest !== undefined
                   ) {
+                    const currentRootSessionId = yield* Ref.get(activeSessionId);
+                    const subagentId = resolveSubagentIdForSession(
+                      context,
+                      params.sessionId,
+                      currentRootSessionId,
+                    );
                     const verdict = yield* corePep.value.mediatePermissionRequest({
                       threadId: String(input.threadId ?? ""),
+                      ...(subagentId === undefined ? {} : { subagentId }),
                       cwd: effectivePolicy.cwd,
                       ...(effectivePolicy.coreRuntimeGrant?.projectId !== undefined
                         ? { projectId: effectivePolicy.coreRuntimeGrant.projectId }
@@ -6778,6 +6815,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     if (verdict.coreDecision === "REQUIRE_APPROVAL") {
                       return {
                         _tag: "Pending" as const,
+                        subagentId,
                         pendingProposal: verdict.pendingProposal,
                         pending: yield* beginApprovalRequest(
                           yield* activeContext,
@@ -6812,6 +6850,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }
                   return {
                     _tag: "Pending" as const,
+                    subagentId: resolveSubagentIdForSession(
+                      context,
+                      params.sessionId,
+                      yield* Ref.get(activeSessionId),
+                    ),
                     pendingProposal: pepVerdict?.pendingProposal,
                     pending: yield* beginApprovalRequest(
                       yield* activeContext,
@@ -6892,6 +6935,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 } else {
                   const resolved = yield* corePep.value.resolvePermissionApproval({
                     threadId: String(input.threadId ?? ""),
+                    ...(admitted.value.subagentId === undefined
+                      ? {}
+                      : { subagentId: admitted.value.subagentId }),
                     decision: answered,
                     pendingProposal: admitted.value.pendingProposal,
                     ...(answeredPayload.approvedGrantId === undefined
@@ -6993,6 +7039,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       transportRequestId,
                     );
                     if (isPolicyMediated(effectivePolicy)) {
+                      if (standaloneSessionInvalidatedDetail !== null) {
+                        const nativeResponseAcknowledgement = yield* Deferred.make<
+                          void,
+                          EffectAcpErrors.AcpError
+                        >();
+                        yield* registerNativeResponseAcknowledgement(
+                          handlerGeneration,
+                          transportRequestId,
+                          nativeResponseAcknowledgement,
+                        );
+                        return { kind: "deny" as const };
+                      }
                       if (
                         Option.isNone(corePep) ||
                         corePep.value.mediatePermissionRequest === undefined
@@ -7008,10 +7066,35 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         );
                         return { kind: "deny" as const };
                       }
+                      const currentRootSessionId = yield* Ref.get(activeSessionId);
+                      const elicitRequestSessionId =
+                        "sessionId" in params && typeof params.sessionId === "string"
+                          ? params.sessionId
+                          : undefined;
+                      const elicitSubagentId = resolveSubagentIdForSession(
+                        context,
+                        elicitRequestSessionId,
+                        currentRootSessionId,
+                      );
                       const meta = unknownRecord(params._meta);
                       const mcpTitle = `mcp:${String(meta?.server_name ?? meta?.tool_name ?? "elicitation")}`;
+                      const mcpPermissionParams: EffectAcpSchema.RequestPermissionRequest = {
+                        sessionId: context.input.providerThread.nativeThreadRef?.nativeId ?? "",
+                        toolCall: {
+                          toolCallId: transportRequestId,
+                          kind: "execute",
+                          title: mcpTitle,
+                          rawInput: params,
+                        },
+                        options: [
+                          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+                          { optionId: "allow_always", name: "Always allow", kind: "allow_always" },
+                          { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+                        ],
+                      };
                       const verdict = yield* corePep.value.mediatePermissionRequest({
                         threadId: String(input.threadId ?? ""),
+                        ...(elicitSubagentId === undefined ? {} : { subagentId: elicitSubagentId }),
                         cwd: effectivePolicy.cwd,
                         ...(effectivePolicy.coreRuntimeGrant?.projectId !== undefined
                           ? { projectId: effectivePolicy.coreRuntimeGrant.projectId }
@@ -7019,15 +7102,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         ...(effectivePolicy.coreRuntimeGrant?.effectiveMode !== undefined
                           ? { permissionMode: effectivePolicy.coreRuntimeGrant.effectiveMode }
                           : {}),
-                        params: {
-                          sessionId: context.input.providerThread.nativeThreadRef?.nativeId ?? "",
-                          toolCall: {
-                            toolCallId: transportRequestId,
-                            kind: "execute",
-                            title: mcpTitle,
-                          },
-                          options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
-                        } as EffectAcpSchema.RequestPermissionRequest,
+                        params: mcpPermissionParams,
                         toolKind: "execute",
                         mediated: true,
                       });
@@ -7067,10 +7142,36 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         );
                         return { kind: "allow" as const };
                       }
-                      return {
-                        kind: "ask" as const,
-                        pendingProposal: verdict.pendingProposal,
-                      };
+                      if (
+                        verdict.pendingProposal !== undefined &&
+                        corePep.value.resolvePermissionApproval !== undefined
+                      ) {
+                        const pendingApproval = yield* beginApprovalRequest(
+                          context,
+                          mcpPermissionParams,
+                          handlerGeneration,
+                          transportRequestId,
+                          verdict.pendingProposal,
+                        );
+                        return {
+                          kind: "pending_approval" as const,
+                          ...(elicitSubagentId === undefined
+                            ? {}
+                            : { subagentId: elicitSubagentId }),
+                          pendingProposal: verdict.pendingProposal,
+                          pendingApproval,
+                        };
+                      }
+                      const nativeResponseAcknowledgement = yield* Deferred.make<
+                        void,
+                        EffectAcpErrors.AcpError
+                      >();
+                      yield* registerNativeResponseAcknowledgement(
+                        handlerGeneration,
+                        transportRequestId,
+                        nativeResponseAcknowledgement,
+                      );
+                      return { kind: "deny" as const };
                     }
                     if (disposition === undefined || disposition === "ask") {
                       return { kind: "ask" as const, pendingProposal: undefined };
@@ -7093,6 +7194,69 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 }
                 if (mcpApprovalDisposition.value.kind === "deny") {
                   return { action: "decline" } as const;
+                }
+                if (mcpApprovalDisposition.value.kind === "pending_approval") {
+                  const {
+                    pendingProposal: mcpProposal,
+                    pendingApproval,
+                    subagentId: elicitSubagentId,
+                  } = mcpApprovalDisposition.value;
+                  const answeredPayload = yield* Deferred.await(pendingApproval.decision).pipe(
+                    Effect.ensuring(
+                      runRuntimeCallbackAtGeneration(
+                        handlerGeneration,
+                        Ref.update(pendingRuntimeRequests, (current) => {
+                          const updated = new Map(current);
+                          updated.delete(String(pendingApproval.requestId));
+                          return updated;
+                        }),
+                      ).pipe(Effect.asVoid),
+                    ),
+                  );
+                  if (
+                    Option.isNone(corePep) ||
+                    corePep.value.resolvePermissionApproval === undefined
+                  ) {
+                    yield* acknowledgeNativeResponse(
+                      handlerGeneration,
+                      pendingApproval.transportRequestId,
+                    );
+                    return { action: "decline" } as const;
+                  }
+                  const resolvedMcp = yield* corePep.value.resolvePermissionApproval({
+                    threadId: String(input.threadId ?? ""),
+                    ...(elicitSubagentId === undefined ? {} : { subagentId: elicitSubagentId }),
+                    decision: answeredPayload.decision,
+                    pendingProposal: mcpProposal,
+                    ...(answeredPayload.approvedGrantId === undefined
+                      ? {}
+                      : { approvedGrantId: answeredPayload.approvedGrantId }),
+                    ...(answeredPayload.approvedScopedGrantId === undefined
+                      ? {}
+                      : { approvedScopedGrantId: answeredPayload.approvedScopedGrantId }),
+                    ...(answeredPayload.approvalSubmission === undefined
+                      ? {}
+                      : { approvalSubmission: answeredPayload.approvalSubmission }),
+                  });
+                  if (resolvedMcp.approved && resolvedMcp.dispatchId !== undefined) {
+                    yield* settlePermissionRecord(
+                      {
+                        projectId: mcpProposal.projectId,
+                        dispatchId: resolvedMcp.dispatchId,
+                        ...(resolvedMcp.effectClass === undefined
+                          ? {}
+                          : { effectClass: resolvedMcp.effectClass }),
+                      },
+                      "completed",
+                    );
+                  }
+                  yield* acknowledgeNativeResponse(
+                    handlerGeneration,
+                    pendingApproval.transportRequestId,
+                  );
+                  return resolvedMcp.approved
+                    ? ({ action: "accept", content: {} } as const)
+                    : ({ action: "decline" } as const);
                 }
                 pendingMcpProposal = mcpApprovalDisposition.value.pendingProposal;
               }
@@ -7219,7 +7383,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }
               yield* userInput.acknowledgeNativeResponse;
               return response;
-            }).pipe(holdingAgentRequest(handlerGeneration)),
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new EffectAcpErrors.AcpTransportError({
+                    detail: "Failed to handle an ACP elicitation request",
+                    cause,
+                  }),
+              ),
+              holdingAgentRequest(handlerGeneration),
+            ),
           );
           if (flavor.registerExtensions !== undefined) {
             yield* flavor.registerExtensions({
@@ -8412,6 +8585,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         const startTurnUnlocked = Effect.fn("AcpAdapterV2.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
+            if (standaloneSessionInvalidatedDetail !== null) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail: standaloneSessionInvalidatedDetail,
+              });
+            }
             yield* awaitRuntimeTeardown();
             const existing = yield* Ref.get(activeTurn);
             if (existing !== null) {
@@ -8878,8 +9057,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return yield* runtimeTransitionPermit.withPermit(startTurnUnlocked(turnInput));
         });
 
+        const unregisterAcpGrantInvalidator =
+          Option.isSome(corePep) && corePep.value.registerSessionInvalidator !== undefined
+            ? yield* corePep.value.registerSessionInvalidator({
+                providerSessionId: String(input.providerSessionId),
+                ...(input.threadId !== undefined ? { threadId: String(input.threadId) } : {}),
+                closeSession: (detail) =>
+                  Effect.sync(() => {
+                    standaloneSessionInvalidatedDetail = detail;
+                  }).pipe(Effect.andThen(closeNativeTransport.pipe(Effect.asVoid))),
+              })
+            : undefined;
+
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
+            unregisterAcpGrantInvalidator?.();
             yield* continuationPermit.withPermit(
               Effect.gen(function* () {
                 yield* Ref.set(continuationClosed, true);

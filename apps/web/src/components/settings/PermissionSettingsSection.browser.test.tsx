@@ -1,4 +1,5 @@
 import {
+  type CoreGrantSummary,
   DEFAULT_SERVER_SETTINGS,
   type ServerSettings,
   type ServerSettingsPatch,
@@ -12,12 +13,25 @@ import "../../index.css";
 
 const state = vi.hoisted(() => {
   let settings: ServerSettings | null = null;
+  let grantsSnapshot: {
+    readonly grants: ReadonlyArray<CoreGrantSummary>;
+    readonly loadError: string | null;
+  } = { grants: [], loadError: null };
+  const revokedIds: Array<string> = [];
   const patches: Array<ServerSettingsPatch> = [];
   const listeners = new Set<() => void>();
   return {
     patches,
+    revokedIds,
     getSettings(fallback: ServerSettings): ServerSettings {
       return settings ?? fallback;
+    },
+    getGrantsSnapshot() {
+      return grantsSnapshot;
+    },
+    setGrants(next: ReadonlyArray<CoreGrantSummary>) {
+      grantsSnapshot = { grants: next, loadError: null };
+      for (const listener of listeners) listener();
     },
     setSettings(next: ServerSettings) {
       settings = next;
@@ -31,8 +45,36 @@ const state = vi.hoisted(() => {
     },
     reset(initial: ServerSettings) {
       patches.length = 0;
+      revokedIds.length = 0;
+      grantsSnapshot = { grants: [], loadError: null };
       settings = initial;
       for (const listener of listeners) listener();
+    },
+  };
+});
+
+vi.mock(import("./coreGrantsClient"), async () => {
+  const React = await import("react");
+  return {
+    refreshPersistentCoreGrants: async () => {},
+    usePersistentCoreGrants: () =>
+      React.useSyncExternalStore(
+        state.subscribe,
+        () => state.getGrantsSnapshot(),
+        () => state.getGrantsSnapshot(),
+      ),
+    revokePersistentCoreGrant: async (request) => {
+      if (request.grantId !== undefined) {
+        state.revokedIds.push(request.grantId);
+        state.setGrants(
+          state.getGrantsSnapshot().grants.filter((entry) => entry.grantId !== request.grantId),
+        );
+      }
+      return {
+        revokedGrants: [],
+        restartedSessionIds: ["session-1"],
+        fencingEpoch: 2,
+      };
     },
   };
 });
@@ -155,5 +197,40 @@ describe("PermissionSettingsSection browser", () => {
       targetContains: "rm -rf",
       effect: "ask",
     });
+  });
+
+  it("renders standing persistent grants and revokes one on click", async () => {
+    state.reset(DEFAULT_SERVER_SETTINGS);
+    state.setGrants([
+      {
+        grantId: "grant-pers-ui-1",
+        logicalOperationId: "op-pers-ui-1",
+        projectId: "proj-ui",
+        effectClass: "provider.grant.shell.exec",
+        exactTarget: "pnpm test",
+        principalId: "claude:session:s1",
+        missionId: "m-ui",
+        scope: "persistent",
+        approvalLevel: "A2",
+        fencingEpoch: 1,
+        dispatchedCount: 1,
+        consumedChildCount: 0,
+        revoked: false,
+        createdSeq: 10,
+      },
+    ]);
+
+    await using screen = await render(
+      <StrictMode>
+        <PermissionSettingsSection />
+      </StrictMode>,
+    );
+
+    await expect.element(screen.getByText("shell.exec: pnpm test")).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Revoke persistent grant grant-pers-ui-1" }),
+    );
+    expect(state.revokedIds).toEqual(["grant-pers-ui-1"]);
+    await expect.element(screen.getByText("No active persistent grants.")).toBeVisible();
   });
 });

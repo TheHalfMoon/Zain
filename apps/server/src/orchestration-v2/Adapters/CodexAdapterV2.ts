@@ -99,6 +99,7 @@ import {
   verifyNoSilentModelOrRouteFallback,
   type MediateProviderToolResult,
 } from "../../security/ProviderApprovalMediation.ts";
+import { registerAdapterGrantInvalidator } from "../../security/GrantLifecycle.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import type {
   ChatAttachment,
@@ -2271,6 +2272,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ? yield* isCoreBridgeMediationEnforced(capturedCoreBridge.value)
             : false);
         const codexScopedGrantsByKey = new Map<string, string>();
+        let standaloneSessionInvalidatedDetail: string | null = null;
+        let unregisterCodexGrantInvalidator: (() => void) | undefined;
         const codexDispatchedByTurn = new Map<
           string,
           Array<
@@ -2293,6 +2296,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         yield* Scope.addFinalizer(
           scope,
           Effect.gen(function* () {
+            unregisterCodexGrantInvalidator?.();
             const coreBridge = Option.isSome(capturedCoreBridge)
               ? capturedCoreBridge.value
               : undefined;
@@ -5995,6 +5999,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
             if (runCoreMediation) {
               codexMediatedItemIds.add(handlerInput.nativeItemId);
+              if (standaloneSessionInvalidatedDetail !== null) {
+                return handlerInput.toResponse({
+                  allowed: false,
+                  decision: "decline",
+                  denialReason: standaloneSessionInvalidatedDetail,
+                  isMediated,
+                  approvalBypass,
+                });
+              }
               if (Option.isNone(activeCoreBridge)) {
                 return handlerInput.toResponse({
                   allowed: false,
@@ -6007,12 +6020,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const corePermissionMode = resolveCorePermissionModeForRuntimePolicy(
                 handlerInput.context.input.runtimePolicy,
               );
-              const cachedGrantId = codexScopedGrantsByKey.get(grantScopeKey);
+              const isSubagent = handlerInput.context.subagent !== null;
+              const canEscalateSubagent = approvalBypass?.allowSubagentPrivilegeEscalation === true;
+              const cachedGrantId =
+                !isSubagent || canEscalateSubagent
+                  ? codexScopedGrantsByKey.get(grantScopeKey)
+                  : undefined;
               const mediated = yield* mediateProviderToolProposal({
                 coreBridge: activeCoreBridge.value,
                 projectId: String(handlerInput.context.projectionAppThread.projectId),
                 provider: "codex",
                 sessionOrThreadKey: String(input.providerSessionId),
+                providerSessionId: String(input.providerSessionId),
+                threadId: String(handlerInput.context.input.threadId),
                 ...(handlerInput.context.projectionRunId === null
                   ? {}
                   : { missionId: String(handlerInput.context.projectionRunId) }),
@@ -6136,6 +6156,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   approvalBypass,
                 });
               }
+              const isSubagentCompletion = handlerInput.context.subagent !== null;
+              const codexGrantScope = isSubagentCompletion
+                ? ("once" as const)
+                : resolved === "acceptAlways"
+                  ? ("persistent" as const)
+                  : resolved === "acceptForSession"
+                    ? ("session" as const)
+                    : ("once" as const);
               const completed = yield* completeHumanApprovedProviderTool({
                 coreBridge: activeCoreBridge.value,
                 projectId: pendingCoreApproval.projectId,
@@ -6144,6 +6172,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 exactTarget: pendingCoreApproval.exactTarget,
                 inputDigest: pendingCoreApproval.inputDigest,
                 principalId: pendingCoreApproval.principalId,
+                providerSessionId: String(input.providerSessionId),
+                threadId: String(handlerInput.context.input.threadId),
                 ...(handlerInput.context.projectionRunId === null
                   ? {}
                   : { missionId: String(handlerInput.context.projectionRunId) }),
@@ -6161,8 +6191,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...(resolvedResponse.approvalSubmission === undefined
                   ? {}
                   : { approvalSubmission: resolvedResponse.approvalSubmission }),
+                grantScope: codexGrantScope,
                 issueScopedSessionGrant:
-                  resolved === "acceptForSession" || resolved === "acceptAlways",
+                  !isSubagentCompletion &&
+                  (resolved === "acceptForSession" || resolved === "acceptAlways"),
               });
               if (!completed.approved) {
                 return handlerInput.toResponse({
@@ -6173,7 +6205,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   approvalBypass,
                 });
               }
-              if (completed.sessionGrantId !== undefined) {
+              if (completed.sessionGrantId !== undefined && !isSubagentCompletion) {
                 codexScopedGrantsByKey.set(grantScopeKey, completed.sessionGrantId);
               }
               recordMediatedDispatch({
@@ -7726,6 +7758,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
             codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>,
           ) {
+            if (standaloneSessionInvalidatedDetail !== null) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CODEX_PROVIDER,
+                detail: standaloneSessionInvalidatedDetail,
+              });
+            }
             const threadId = yield* getNativeThreadId(turnInput.providerThread);
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
             const turnStartParams = yield* buildCodexTurnStartParams({
@@ -9015,6 +9053,49 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ),
           ),
         };
+        unregisterCodexGrantInvalidator = registerAdapterGrantInvalidator({
+          id: `codex:${String(input.providerSessionId)}`,
+          provider: "codex",
+          providerSessionId: String(input.providerSessionId),
+          threadIds: () =>
+            [...rootProviderThreads.values()].flatMap((thread) =>
+              thread.appThreadId === null ? [] : [String(thread.appThreadId)],
+            ),
+          principalPrefixes: [`codex:session:${String(input.providerSessionId)}`],
+          evictGrant: (grantId) => {
+            let evicted = false;
+            for (const [k, v] of codexScopedGrantsByKey.entries()) {
+              if (v === grantId) {
+                codexScopedGrantsByKey.delete(k);
+                evicted = true;
+              }
+            }
+            if (evicted) {
+              sessionApprovals.clear();
+            }
+            return evicted;
+          },
+          evictAllScopedGrants: () => {
+            codexScopedGrantsByKey.clear();
+            sessionApprovals.clear();
+          },
+          restartStandaloneSession: Effect.fn("CodexAdapterV2.restartStandaloneSession")(function* (
+            detail: string,
+          ) {
+            standaloneSessionInvalidatedDetail = detail;
+            codexScopedGrantsByKey.clear();
+            sessionApprovals.clear();
+            const liveTurns = [...(yield* Ref.get(activeTurns)).values()];
+            for (const turnCtx of liveTurns) {
+              yield* Effect.flatMap(getNativeThreadId(turnCtx.providerThread), (threadId) =>
+                client.request("turn/interrupt", {
+                  threadId,
+                  turnId: turnCtx.nativeTurnId,
+                }),
+              ).pipe(Effect.timeoutOption("500 millis"), Effect.ignore);
+            }
+          }),
+        });
         return runtime;
       },
       (effect, input) =>

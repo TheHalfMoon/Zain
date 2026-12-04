@@ -49,7 +49,7 @@ export type ApprovalCredentialKind = typeof ApprovalCredentialKind.Type;
 export const ApprovalResolutionDecision = Schema.Literals(["ALLOW", "DENY"]);
 export type ApprovalResolutionDecision = typeof ApprovalResolutionDecision.Type;
 
-export const ApprovalScopeSchema = Schema.Literals(["once", "session"]);
+export const ApprovalScopeSchema = Schema.Literals(["once", "session", "persistent"]);
 export type ApprovalScope = typeof ApprovalScopeSchema.Type;
 
 export const WebAuthnAssertionSchema = Schema.Struct({
@@ -120,6 +120,7 @@ export const CoreApprovalPrepareRequestSchema = Schema.Struct({
   decision: Schema.optionalKey(ApprovalResolutionDecision),
   scope: Schema.optionalKey(ApprovalScopeSchema),
   ttlMs: Schema.optionalKey(Schema.Number),
+  grantTtlMs: Schema.optionalKey(Schema.Number),
   targetLevel: Schema.optionalKey(ApprovalLevel),
   credentialKind: Schema.optionalKey(ApprovalCredentialKind),
   credentialId: Schema.optionalKey(Schema.String),
@@ -137,6 +138,7 @@ export const CoreApprovalSubmitRequestSchema = Schema.Struct({
   decision: Schema.optionalKey(ApprovalResolutionDecision),
   scope: Schema.optionalKey(ApprovalScopeSchema),
   ttlMs: Schema.optionalKey(Schema.Number),
+  grantTtlMs: Schema.optionalKey(Schema.Number),
   targetLevel: Schema.optionalKey(ApprovalLevel),
   credentialKind: Schema.optionalKey(ApprovalCredentialKind),
   credentialId: Schema.optionalKey(Schema.String),
@@ -198,6 +200,7 @@ export const DesktopApprovalCeremonyRequestSchema = Schema.Struct({
   decision: Schema.optionalKey(ApprovalResolutionDecision),
   scope: Schema.optionalKey(ApprovalScopeSchema),
   ttlMs: Schema.optionalKey(Schema.Number),
+  grantTtlMs: Schema.optionalKey(Schema.Number),
   targetLevel: Schema.optionalKey(ApprovalLevel),
   credentialKind: Schema.optionalKey(ApprovalCredentialKind),
   credentialId: Schema.optionalKey(Schema.String),
@@ -360,3 +363,52 @@ export const CoreInboxSnapshotSchema = Schema.Struct({
   recentOutcomes: Schema.Array(CoreInboxOutcomeRecordSchema),
 });
 export type CoreInboxSnapshot = typeof CoreInboxSnapshotSchema.Type;
+
+export const CoreGrantSummarySchema = Schema.Struct({
+  grantId: TrimmedNonEmptyString,
+  logicalOperationId: Schema.String,
+  projectId: Schema.String,
+  effectClass: Schema.String,
+  exactTarget: Schema.String,
+  principalId: Schema.String,
+  missionId: Schema.String,
+  scope: Schema.String,
+  approvalLevel: Schema.optionalKey(ApprovalLevel),
+  fencingEpoch: Schema.Number,
+  expiresAtMs: Schema.optionalKey(Schema.Number),
+  dispatchedCount: Schema.Number,
+  consumedChildCount: Schema.Number,
+  revoked: Schema.Boolean,
+  createdSeq: Schema.Number,
+});
+export type CoreGrantSummary = typeof CoreGrantSummarySchema.Type;
+
+export const CoreGrantListRequestSchema = Schema.Struct({
+  projectId: Schema.optionalKey(Schema.String),
+  scope: Schema.optionalKey(ApprovalScopeSchema),
+  includeRevoked: Schema.optionalKey(Schema.Boolean),
+});
+export type CoreGrantListRequest = typeof CoreGrantListRequestSchema.Type;
+
+export const CoreGrantListResponseSchema = Schema.Struct({
+  grants: Schema.Array(CoreGrantSummarySchema),
+  fencingEpoch: Schema.Number,
+});
+export type CoreGrantListResponse = typeof CoreGrantListResponseSchema.Type;
+
+export const CoreGrantRevokeRequestSchema = Schema.Struct({
+  projectId: Schema.optionalKey(Schema.String),
+  grantId: Schema.optionalKey(Schema.String),
+  principalId: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.String),
+});
+export type CoreGrantRevokeRequest = typeof CoreGrantRevokeRequestSchema.Type;
+
+export const CoreGrantRevokeResultSchema = Schema.Struct({
+  revokedGrants: Schema.Array(CoreGrantSummarySchema),
+  restartedSessionIds: Schema.Array(Schema.String),
+  ledgerSeq: Schema.optionalKey(Schema.Number),
+  ledgerHash: Schema.optionalKey(Schema.String),
+  fencingEpoch: Schema.Number,
+});
+export type CoreGrantRevokeResult = typeof CoreGrantRevokeResultSchema.Type;

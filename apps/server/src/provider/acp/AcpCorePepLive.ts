@@ -39,10 +39,12 @@ import {
   evaluateProviderToolContainment,
 } from "../../security/ProviderContainmentFloor.ts";
 import { settleOrReconcileMediatedDispatch } from "../../security/EffectMediationTagging.ts";
+import { registerAdapterGrantInvalidator } from "../../security/GrantLifecycle.ts";
 import { syncProjectCorePolicyIfConfigured } from "../../security/CorePolicyCompiler.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 
 const ACP_FILE_MAX_BYTES = 8 * 1024 * 1024;
+let nextAcpPepLayerId = 0;
 
 const PRE_MUTATION_FS_GATE_CODES = new Set([
   "reparse_point_rejected",
@@ -300,6 +302,24 @@ export function makeAcpCorePepLayer(
         effectClass: string,
         exactTarget: string,
       ) => `${projectId}\0${principalId}\0${effectClass}\0${exactTarget}`;
+      const unregisterPepLayerInvalidator = registerAdapterGrantInvalidator({
+        id: `acp-pep-layer:${++nextAcpPepLayerId}`,
+        provider: "acp",
+        evictGrant: (grantId) => {
+          let evicted = false;
+          for (const [k, v] of scopedSessionGrants.entries()) {
+            if (v === grantId) {
+              scopedSessionGrants.delete(k);
+              evicted = true;
+            }
+          }
+          return evicted;
+        },
+        evictAllScopedGrants: () => {
+          scopedSessionGrants.clear();
+        },
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(unregisterPepLayerInvalidator));
       const mediationEnforced = yield* isCoreBridgeMediationEnforced(coreBridge);
       const isRequestMediated = (policy: AcpRuntimePolicy): boolean =>
         mediationEnforced ||
@@ -965,8 +985,15 @@ export function makeAcpCorePepLayer(
           workspaceRoot: input.cwd,
           platform,
         });
-        const principalId = `acp:session:${input.threadId}`;
+        const subagentId = input.subagentId?.trim();
+        const isSubagent = subagentId !== undefined && subagentId.length > 0;
+        const canEscalateSubagent = callApprovalBypass?.allowSubagentPrivilegeEscalation === true;
+        const principalId =
+          isSubagent && !canEscalateSubagent
+            ? `acp:session:${input.threadId}:subagent:${subagentId}`
+            : `acp:session:${input.threadId}`;
         const existingGrantId =
+          (isSubagent && !canEscalateSubagent) ||
           callApprovalBypass?.allowSessionScopedGrant === true
             ? undefined
             : scopedSessionGrants.get(
@@ -987,6 +1014,8 @@ export function makeAcpCorePepLayer(
           projectId,
           provider: "acp",
           sessionOrThreadKey: input.threadId,
+          ...(isSubagent ? { subagentId } : {}),
+          threadId: input.threadId,
           missionId: input.threadId,
           operationPrefix: "acp-s2-perm",
           toolUseOrItemId: `${input.params.toolCall.toolCallId}:${nonce}`,
@@ -1062,6 +1091,16 @@ export function makeAcpCorePepLayer(
           };
         }
 
+        const isSubagent =
+          (input.subagentId !== undefined && input.subagentId.trim().length > 0) ||
+          input.pendingProposal.principalId.includes(":subagent:");
+        const acpGrantScope = isSubagent
+          ? ("once" as const)
+          : input.decision === "acceptAlways"
+            ? ("persistent" as const)
+            : input.decision === "acceptForSession"
+              ? ("session" as const)
+              : ("once" as const);
         const completed = yield* completeHumanApprovedProviderTool({
           coreBridge,
           projectId: input.pendingProposal.projectId,
@@ -1070,6 +1109,7 @@ export function makeAcpCorePepLayer(
           exactTarget: input.pendingProposal.exactTarget,
           inputDigest: input.pendingProposal.inputDigest,
           principalId: input.pendingProposal.principalId,
+          threadId: input.threadId,
           missionId: input.threadId,
           scopes: input.pendingProposal.scopes,
           ...(input.pendingProposal.proposalId === undefined
@@ -1084,7 +1124,9 @@ export function makeAcpCorePepLayer(
           ...(input.approvalSubmission === undefined
             ? {}
             : { approvalSubmission: input.approvalSubmission }),
+          grantScope: acpGrantScope,
           issueScopedSessionGrant:
+            !isSubagent &&
             (input.decision === "acceptForSession" || input.decision === "acceptAlways") &&
             callApprovalBypass?.allowSessionScopedGrant !== true,
         });
@@ -1095,7 +1137,7 @@ export function makeAcpCorePepLayer(
             reason: completed.reason,
           };
         }
-        if (completed.sessionGrantId !== undefined) {
+        if (completed.sessionGrantId !== undefined && !isSubagent) {
           scopedSessionGrants.set(
             sessionGrantKey(
               input.pendingProposal.projectId,
@@ -1138,6 +1180,41 @@ export function makeAcpCorePepLayer(
             })
           : undefined;
 
+      const registerSessionInvalidator: NonNullable<
+        AcpCorePepServiceShape["registerSessionInvalidator"]
+      > = (regInput) =>
+        Effect.sync(() =>
+          registerAdapterGrantInvalidator({
+            id: `acp:${regInput.providerSessionId}`,
+            provider: "acp",
+            providerSessionId: regInput.providerSessionId,
+            ...(regInput.threadId !== undefined
+              ? {
+                  threadIds: () => [regInput.threadId!],
+                  principalPrefixes: [`acp:session:${regInput.threadId}`],
+                }
+              : {}),
+            evictGrant: (grantId) => {
+              let evicted = false;
+              const matchPrincipal =
+                regInput.threadId !== undefined
+                  ? `\0acp:session:${regInput.threadId}\0`
+                  : undefined;
+              for (const [k, v] of scopedSessionGrants.entries()) {
+                if (v === grantId && (matchPrincipal === undefined || k.includes(matchPrincipal))) {
+                  scopedSessionGrants.delete(k);
+                  evicted = true;
+                }
+              }
+              return evicted;
+            },
+            evictAllScopedGrants: () => {
+              scopedSessionGrants.clear();
+            },
+            restartStandaloneSession: regInput.closeSession,
+          }),
+        );
+
       return {
         mediateReadTextFile,
         mediateWriteTextFile,
@@ -1145,6 +1222,7 @@ export function makeAcpCorePepLayer(
         mediatePermissionRequest,
         resolvePermissionApproval,
         reportPermissionOutcome,
+        registerSessionInvalidator,
         isMediationEnforced: mediationEnforced,
         skipProcessHostContainmentForTest,
         ...(spawnContainedAgentProcess === undefined ? {} : { spawnContainedAgentProcess }),

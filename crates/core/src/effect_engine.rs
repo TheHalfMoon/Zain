@@ -8,6 +8,7 @@
 //! - `EFF-01` & `T13` grant validity, expiry, single dispatch, and dispatch-time policy revalidation
 //! - `17 §1` R-1/R-2/R-3 reconciliation + process-loss UNKNOWN transition
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,7 +16,9 @@ use sha2::{Digest, Sha256};
 use zain_contracts::{
     EffectDispatchRequestPayload, EffectDispatchResponsePayload, EffectProposeRequestPayload,
     EffectProposeResponsePayload, EffectReconcileRequestPayload, EffectReconcileResponsePayload,
-    EffectReportRequestPayload, EffectReportResponsePayload, FencingEpoch, OpenDispatchWire,
+    EffectReportRequestPayload, EffectReportResponsePayload, FencingEpoch,
+    GrantListRequestPayload, GrantListResponsePayload, GrantRevokeRequestPayload,
+    GrantRevokeResponsePayload, GrantSummaryWire, OpenDispatchWire,
     OpenDispatchesRequestPayload, OpenDispatchesResponsePayload, PolicyRuleWire,
     PolicySetRequestPayload, PolicySetResponsePayload, ProtocolErrorCode, ProtocolVersion,
     ReconciledDispatchOutcomeWire,
@@ -497,6 +500,41 @@ pub fn resolve_approved_proposal_in_tx_args(
     totp_step: Option<u64>,
     principal_wire: &str,
 ) -> Result<(String, Option<String>, u64, String), EffectError> {
+    resolve_approved_proposal_in_tx_args_with_expiry(
+        store,
+        fencing_epoch,
+        grant,
+        challenge_id,
+        decision_str,
+        scope_str,
+        approval_level,
+        claim_template,
+        used_credential_id,
+        used_kind,
+        new_sign_count,
+        totp_step,
+        principal_wire,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_approved_proposal_in_tx_args_with_expiry(
+    store: &mut LedgerStore,
+    fencing_epoch: FencingEpoch,
+    grant: &StoredGrant,
+    challenge_id: &str,
+    decision_str: &str,
+    scope_str: &str,
+    approval_level: &str,
+    claim_template: &str,
+    used_credential_id: &str,
+    used_kind: &str,
+    new_sign_count: Option<u32>,
+    totp_step: Option<u64>,
+    principal_wire: &str,
+    grant_expires_at_ms: Option<u64>,
+) -> Result<(String, Option<String>, u64, String), EffectError> {
     let ts_ms = now_millis();
     let scopes: Vec<String> = serde_json::from_str(&grant.scopes_json).unwrap_or_default();
     let handles: Vec<String> = serde_json::from_str(&grant.secret_handles_json).unwrap_or_default();
@@ -545,7 +583,7 @@ pub fn resolve_approved_proposal_in_tx_args(
             "replay_class": grant.replay_class,
             "policy_reason": format!("approved_standing_grant:{scope_str}:{approval_level}"),
             "fencing_epoch": fencing_epoch.get(),
-            "expires_at_ms": serde_json::Value::Null,
+            "expires_at_ms": grant_expires_at_ms,
             "approval_level": approval_level,
             "claim_template": claim_template,
             "approval_challenge_id": challenge_id,
@@ -591,7 +629,7 @@ pub fn resolve_approved_proposal_in_tx_args(
         "replay_class": grant.replay_class,
         "policy_reason": format!("approved_via_core:{approval_level}"),
         "fencing_epoch": fencing_epoch.get(),
-        "expires_at_ms": grant.expires_at_ms,
+        "expires_at_ms": grant_expires_at_ms.or(grant.expires_at_ms),
         "approval_level": approval_level,
         "claim_template": claim_template,
         "approval_challenge_id": challenge_id,
@@ -731,6 +769,13 @@ fn propose_effect_impl(
     {
         return Err(EffectError::InvalidInput(
             "UNMEDIATED observations cannot supply explicit_decision or authorization_grant_id"
+                .to_string(),
+        ));
+    }
+
+    if existing.is_none() && scopes.iter().any(|s| s == "grant_scope:persistent") {
+        return Err(EffectError::InvalidGrant(
+            "grant_scope:persistent can only be minted via A1/A2 WebAuthn approval resolution (`18 §3`)"
                 .to_string(),
         ));
     }
@@ -1118,6 +1163,20 @@ fn validate_authorization_grant(
         serde_json::from_str(&auth_grant.scopes_json).unwrap_or_default();
     let is_persistent_grant = parent_scopes.iter().any(|s| s == "grant_scope:persistent");
 
+    let persistent_provider_session_matches = |grant_principal: &str, caller_principal: &str| {
+        if caller_principal.contains(":subagent:") {
+            return false;
+        }
+        if grant_principal == "*" {
+            return true;
+        }
+        ["claude:session:", "codex:session:", "acp:session:"]
+            .iter()
+            .any(|prefix| {
+                grant_principal.starts_with(prefix) && caller_principal.starts_with(prefix)
+            })
+    };
+
     let is_scoped_mcp_grant = auth_grant.effect_class == "mcp.client.grant"
         && auth_grant.explicit_decision.as_deref() == Some("ALLOW")
         && caller_principal_id
@@ -1130,7 +1189,12 @@ fn validate_authorization_grant(
     let is_scoped_provider_grant = auth_grant.effect_class
         == format!("provider.grant.{effect_class}")
         && auth_grant.exact_target == exact_target
-        && auth_grant.principal_id == caller_principal_id;
+        && (auth_grant.principal_id == caller_principal_id
+            || (is_persistent_grant
+                && persistent_provider_session_matches(
+                    &auth_grant.principal_id,
+                    caller_principal_id,
+                )));
     if (is_scoped_provider_grant || is_scoped_mcp_grant)
         && !is_persistent_grant
         && auth_grant.fencing_epoch != fencing_epoch.get()
@@ -1262,6 +1326,13 @@ fn dispatch_effect_impl(
             return Err(EffectError::InvalidGrant(format!(
                 "standing authorization grant `{grant_id}` (`{}`) cannot be directly dispatched (`P1-6`)",
                 grant.effect_class
+            )));
+        }
+        if grant.fencing_epoch != fencing_epoch.get() {
+            return Err(EffectError::InvalidGrant(format!(
+                "grant `{grant_id}` belongs to stale fencing_epoch {} (current {}) (`PEM-GEN-03`)",
+                grant.fencing_epoch,
+                fencing_epoch.get()
             )));
         }
         if let Some(expected_op) = payload
@@ -1605,6 +1676,21 @@ pub fn reconcile_effects(
     payload: &EffectReconcileRequestPayload,
     principal_wire: &str,
 ) -> Result<EffectReconcileResponsePayload, EffectError> {
+    reconcile_effects_with_controls(
+        store,
+        payload,
+        principal_wire,
+        crate::reconcile_contracts::ReconcileMutationControls::STRICT,
+    )
+}
+
+/// Internal/test reconciliation entry point allowing mutation control checks (`W6`, `PH-02`).
+pub fn reconcile_effects_with_controls(
+    store: &mut LedgerStore,
+    payload: &EffectReconcileRequestPayload,
+    principal_wire: &str,
+    controls: crate::reconcile_contracts::ReconcileMutationControls,
+) -> Result<EffectReconcileResponsePayload, EffectError> {
     if let Some(digest) = &payload.postcondition_digest {
         validate_no_raw_secrets(&[("postcondition_digest", digest)], &[])?;
     }
@@ -1712,11 +1798,12 @@ pub fn reconcile_effects(
             // 17 §1 R-1..R-3: ALL observation reconciliation routes strictly through C-26 contracts.
             let default_ev = zain_contracts::ReconcileObservationEvidenceWire::default();
             let evidence = payload.evidence.as_ref().unwrap_or(&default_ev);
-            let evaluated = crate::reconcile_contracts::evaluate_reconciliation_contract(
+            let evaluated = crate::reconcile_contracts::evaluate_reconciliation_contract_with_controls(
                 &dispatch.effect_class,
                 replay_class,
                 evidence,
                 content_obs,
+                controls,
             );
             let (outcome, effective_content_obs, retry_safety) = (
                 evaluated.outcome,
@@ -1758,6 +1845,205 @@ pub fn reconcile_effects(
             "unknown reconcile mode `{other}`"
         ))),
     }
+}
+
+fn derive_grant_scope(grant: &StoredGrant) -> &'static str {
+    let scopes: Vec<String> = serde_json::from_str(&grant.scopes_json).unwrap_or_default();
+    if scopes.iter().any(|s| s == "grant_scope:persistent") {
+        "persistent"
+    } else if scopes.iter().any(|s| s == "grant_scope:session")
+        || grant.effect_class.starts_with("provider.grant.")
+        || grant.effect_class == "mcp.client.grant"
+    {
+        "session"
+    } else {
+        "once"
+    }
+}
+
+fn summarize_grant(grant: StoredGrant, approval_level: Option<String>) -> GrantSummaryWire {
+    let scope = derive_grant_scope(&grant).to_string();
+    GrantSummaryWire {
+        grant_id: grant.grant_id,
+        logical_operation_id: grant.logical_operation_id,
+        project_id: grant.project_id,
+        effect_class: grant.effect_class,
+        exact_target: grant.exact_target,
+        principal_id: grant.principal_id,
+        mission_id: grant.mission_id,
+        scope,
+        approval_level,
+        fencing_epoch: grant.fencing_epoch,
+        expires_at_ms: grant.expires_at_ms,
+        dispatched_count: grant.dispatched_count,
+        consumed_child_count: grant.consumed_child_count,
+        revoked: grant.revoked,
+        created_seq: grant.created_seq,
+    }
+}
+
+pub fn list_grants(
+    store: &LedgerStore,
+    fencing_epoch: FencingEpoch,
+    payload: &GrantListRequestPayload,
+) -> Result<GrantListResponsePayload, EffectError> {
+    let project_filter = payload
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let scope_filter = match payload
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            if !matches!(raw, "once" | "session" | "persistent") {
+                return Err(EffectError::InvalidInput(format!(
+                    "unknown grant scope filter `{raw}`"
+                )));
+            }
+            Some(raw)
+        }
+        None => None,
+    };
+    let include_revoked = payload.include_revoked.unwrap_or(false);
+    let rows = store.list_grants_with_level(project_filter, include_revoked)?;
+    let grants = rows
+        .into_iter()
+        .filter(|(g, _)| g.decision == "ALLOW")
+        .map(|(g, level)| summarize_grant(g, level))
+        .filter(|summary| scope_filter.is_none_or(|s| summary.scope == s))
+        .collect();
+    Ok(GrantListResponsePayload {
+        grants,
+        fencing_epoch: fencing_epoch.get(),
+    })
+}
+
+pub fn revoke_grants(
+    store: &mut LedgerStore,
+    fencing_epoch: FencingEpoch,
+    payload: &GrantRevokeRequestPayload,
+    principal_wire: &str,
+) -> Result<GrantRevokeResponsePayload, EffectError> {
+    let project_filter = payload
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let grant_filter = payload
+        .grant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let principal_filter = payload
+        .principal_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let reason = payload
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut secret_checks = Vec::new();
+    if let Some(p) = project_filter {
+        secret_checks.push(("project_id", p));
+    }
+    if let Some(g) = grant_filter {
+        secret_checks.push(("grant_id", g));
+    }
+    if let Some(pr) = principal_filter {
+        secret_checks.push(("principal_id", pr));
+    }
+    if let Some(r) = reason {
+        secret_checks.push(("reason", r));
+    }
+    validate_no_raw_secrets(&secret_checks, &[])?;
+
+    if grant_filter.is_none() && principal_filter.is_none() {
+        return Err(EffectError::InvalidInput(
+            "grant.revoke requires grant_id or principal_id".to_string(),
+        ));
+    }
+
+    let rows = store.list_grants_with_level(project_filter, false)?;
+    let mut matched_ids = BTreeSet::new();
+    let mut all_active_by_id = std::collections::HashMap::new();
+    for (g, level) in rows {
+        if g.decision != "ALLOW" || g.revoked {
+            continue;
+        }
+        let matches_grant = grant_filter.is_none_or(|fid| g.grant_id == fid);
+        let matches_principal = principal_filter.is_none_or(|pid| g.principal_id == pid);
+        if matches_grant && matches_principal {
+            matched_ids.insert(g.grant_id.clone());
+        }
+        all_active_by_id.insert(g.grant_id.clone(), (g, level));
+    }
+
+    if matched_ids.is_empty() {
+        return Ok(GrantRevokeResponsePayload {
+            revoked_grants: Vec::new(),
+            ledger_seq: None,
+            ledger_hash: None,
+            fencing_epoch: fencing_epoch.get(),
+        });
+    }
+
+    let direct_ids: Vec<String> = matched_ids.iter().cloned().collect();
+    for child_id in store.list_active_child_grant_ids_by_parents(&direct_ids)? {
+        matched_ids.insert(child_id);
+    }
+
+    let revoked_ids: Vec<String> = matched_ids.into_iter().collect();
+    let event_project_id = project_filter
+        .or_else(|| {
+            revoked_ids
+                .first()
+                .and_then(|id| all_active_by_id.get(id))
+                .map(|(g, _)| g.project_id.as_str())
+        })
+        .unwrap_or("_core");
+    let subject_id = grant_filter.or(principal_filter).unwrap_or("grant.revoke");
+    let event_payload = serde_json::json!({
+        "revoked_grant_ids": revoked_ids,
+        "grant_id": grant_filter,
+        "principal_id": principal_filter,
+        "reason": reason.unwrap_or("revoked_by_user"),
+        "fencing_epoch": fencing_epoch.get(),
+    })
+    .to_string();
+
+    let (ledger_seq, ledger_hash) = store.append_event(
+        "grant.revoked",
+        event_project_id,
+        subject_id,
+        principal_wire,
+        event_payload,
+        now_millis(),
+    )?;
+
+    let mut revoked_grants = Vec::with_capacity(revoked_ids.len());
+    for id in &revoked_ids {
+        if let Some((mut g, level)) = all_active_by_id.remove(id) {
+            g.revoked = true;
+            revoked_grants.push(summarize_grant(g, level));
+        } else if let Some(mut refreshed) = store.get_grant_by_id(id)? {
+            refreshed.revoked = true;
+            revoked_grants.push(summarize_grant(refreshed, None));
+        }
+    }
+
+    Ok(GrantRevokeResponsePayload {
+        revoked_grants,
+        ledger_seq: Some(ledger_seq),
+        ledger_hash: Some(ledger_hash),
+        fencing_epoch: fencing_epoch.get(),
+    })
 }
 
 #[cfg(test)]

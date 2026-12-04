@@ -23,7 +23,9 @@ use crate::approval_crypto::{
     parse_authenticator_data, random_bytes, verify_client_data_json, verify_recovery_code_phc,
     verify_totp_code_with_step, verify_webauthn_assertion,
 };
-use crate::effect_engine::{EffectError, compute_allow_grant_id, resolve_approved_proposal_in_tx_args};
+use crate::effect_engine::{
+    EffectError, compute_allow_grant_id, resolve_approved_proposal_in_tx_args_with_expiry,
+};
 use crate::fencing_epoch_store::mint_fencing_epoch;
 use crate::ledger::{LedgerStore, StoredApprovalChallenge, StoredApprovalConfig, StoredApprovalCredential};
 
@@ -197,6 +199,7 @@ pub fn claim_template_for_config(
     (level.as_str(), level.claim_template().to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_canonical_display_text(
     op_kind: &str,
     proposal_id: &str,
@@ -213,24 +216,67 @@ pub fn render_canonical_display_text(
     approval_level: ApprovalLevel,
     target_level: Option<&str>,
 ) -> String {
+    render_canonical_display_text_with_grant_ttl(
+        op_kind,
+        proposal_id,
+        logical_operation_id,
+        effect_class,
+        exact_target,
+        input_digest,
+        decision,
+        scope,
+        principal,
+        mission_id,
+        expires_at_ms,
+        fencing_epoch,
+        approval_level,
+        target_level,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_canonical_display_text_with_grant_ttl(
+    op_kind: &str,
+    proposal_id: &str,
+    logical_operation_id: &str,
+    effect_class: &str,
+    exact_target: &str,
+    input_digest: &str,
+    decision: &str,
+    scope: &str,
+    principal: &str,
+    mission_id: &str,
+    expires_at_ms: u64,
+    fencing_epoch: u64,
+    approval_level: ApprovalLevel,
+    target_level: Option<&str>,
+    grant_ttl_ms: Option<u64>,
+) -> String {
     match op_kind {
-        "approve" => format!(
-            "ZAIN CORE APPROVAL REQUEST\n\
-             Proposal ID: {proposal_id}\n\
-             Operation ID: {logical_operation_id}\n\
-             Effect Class: {effect_class}\n\
-             Exact Target: {exact_target}\n\
-             Input Digest: {input_digest}\n\
-             Decision: {decision}\n\
-             Scope: {scope}\n\
-             Principal: {principal}\n\
-             Mission: {mission_id}\n\
-             Expiry (ms): {expires_at_ms}\n\
-             Fencing Epoch: {fencing_epoch}\n\
-             Approval Level: {} ({})",
-            approval_level.as_str(),
-            approval_level.rp_id()
-        ),
+        "approve" => {
+            let mut text = format!(
+                "ZAIN CORE APPROVAL REQUEST\n\
+                 Proposal ID: {proposal_id}\n\
+                 Operation ID: {logical_operation_id}\n\
+                 Effect Class: {effect_class}\n\
+                 Exact Target: {exact_target}\n\
+                 Input Digest: {input_digest}\n\
+                 Decision: {decision}\n\
+                 Scope: {scope}\n\
+                 Principal: {principal}\n\
+                 Mission: {mission_id}\n\
+                 Expiry (ms): {expires_at_ms}\n\
+                 Fencing Epoch: {fencing_epoch}\n\
+                 Approval Level: {} ({})",
+                approval_level.as_str(),
+                approval_level.rp_id()
+            );
+            if let Some(grant_ttl) = grant_ttl_ms {
+                text.push_str(&format!("\nGrant TTL (ms): {grant_ttl}"));
+            }
+            text
+        }
         "set_level" => format!(
             "ZAIN CORE SECURITY LEVEL CHANGE\n\
              Target Level: {}\n\
@@ -282,6 +328,45 @@ pub fn compute_canonical_challenge(
     approval_level: ApprovalLevel,
     include_scope_in_binding: bool,
 ) -> Result<[u8; 32], EffectError> {
+    compute_canonical_challenge_with_grant_ttl(
+        op_kind,
+        proposal_id,
+        logical_operation_id,
+        effect_class,
+        exact_target,
+        input_digest,
+        decision,
+        scope,
+        principal,
+        mission_id,
+        expiry_ms,
+        fencing_epoch,
+        display_text_digest,
+        approval_level,
+        include_scope_in_binding,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_canonical_challenge_with_grant_ttl(
+    op_kind: &str,
+    proposal_id: &str,
+    logical_operation_id: &str,
+    effect_class: &str,
+    exact_target: &str,
+    input_digest: &str,
+    decision: &str,
+    scope: &str,
+    principal: &str,
+    mission_id: &str,
+    expiry_ms: u64,
+    fencing_epoch: u64,
+    display_text_digest: &str,
+    approval_level: ApprovalLevel,
+    include_scope_in_binding: bool,
+    grant_ttl_ms: Option<u64>,
+) -> Result<[u8; 32], EffectError> {
     let mut entries = vec![
         (
             CborValue::Text("approval_level".into()),
@@ -311,6 +396,14 @@ pub fn compute_canonical_challenge(
             CborValue::Text("fencing_epoch".into()),
             CborValue::Int(i128::from(fencing_epoch)),
         ),
+    ];
+    if let Some(grant_ttl) = grant_ttl_ms {
+        entries.push((
+            CborValue::Text("grant_ttl_ms".into()),
+            CborValue::Int(i128::from(grant_ttl)),
+        ));
+    }
+    entries.extend([
         (
             CborValue::Text("input_digest".into()),
             CborValue::Text(input_digest.into()),
@@ -335,7 +428,7 @@ pub fn compute_canonical_challenge(
             CborValue::Text("proposal_id".into()),
             CborValue::Text(proposal_id.into()),
         ),
-    ];
+    ]);
     if include_scope_in_binding {
         entries.push((CborValue::Text("scope".into()), CborValue::Text(scope.into())));
     }
@@ -412,7 +505,9 @@ fn parse_enrolled_webauthn_credential(
         .get("type")
         .and_then(|v| v.as_str())
         .ok_or_else(|| EffectError::InvalidGrant("clientDataJSON missing type".to_string()))?;
-    if client_type != "webauthn.create" && client_type != "webauthn.get" {
+    if client_type != "webauthn.create"
+        && !(client_type == "webauthn.get" && !wire.signature_b64.trim().is_empty())
+    {
         return Err(EffectError::InvalidGrant(format!(
             "invalid WebAuthn registration ceremony type `{client_type}`"
         )));
@@ -842,6 +937,18 @@ fn op_prepare(
         .clamp(MIN_CHALLENGE_TTL_MS, MAX_CHALLENGE_TTL_MS);
     let mut expires_at_ms = now.saturating_add(ttl);
     let challenge_id = generate_random_id("chal")?;
+    if let Some(grant_ttl) = payload.grant_ttl_ms {
+        if op_kind != "approve" {
+            return Err(EffectError::InvalidInput(
+                "grant_ttl_ms is only supported on approve prepare challenges".to_string(),
+            ));
+        }
+        if grant_ttl == 0 {
+            return Err(EffectError::InvalidInput(
+                "grant_ttl_ms must be greater than 0".to_string(),
+            ));
+        }
+    }
 
     let (
         project_id,
@@ -922,6 +1029,12 @@ fn op_prepare(
                     .map(|c| c.active_level.as_str())
                     .unwrap_or("A2"),
             )?;
+            if scope_parsed == ApprovalScope::Persistent && level == ApprovalLevel::A3 {
+                return Err(EffectError::InvalidGrant(
+                    "persistent grants require an A1 or A2 hardware WebAuthn assertion (`18 §3`)"
+                        .to_string(),
+                ));
+            }
             (
                 grant.project_id,
                 grant.grant_id,
@@ -1185,7 +1298,12 @@ fn op_prepare(
         }
     };
 
-    let display_text = render_canonical_display_text(
+    let grant_ttl_ms = if op_kind == "approve" {
+        payload.grant_ttl_ms
+    } else {
+        None
+    };
+    let display_text = render_canonical_display_text_with_grant_ttl(
         op_kind,
         &proposal_id,
         &logical_operation_id,
@@ -1200,9 +1318,10 @@ fn op_prepare(
         fencing_epoch.get(),
         approval_level,
         target_level.as_deref(),
+        grant_ttl_ms,
     );
     let display_text_digest = sha256_hex(display_text.as_bytes());
-    let challenge_bytes = compute_canonical_challenge(
+    let challenge_bytes = compute_canonical_challenge_with_grant_ttl(
         op_kind,
         &proposal_id,
         &logical_operation_id,
@@ -1218,6 +1337,7 @@ fn op_prepare(
         &display_text_digest,
         approval_level,
         !controls.drop_scope_from_challenge,
+        grant_ttl_ms,
     )?;
     let challenge_b64 = encode_base64url(&challenge_bytes);
 
@@ -1241,6 +1361,7 @@ fn op_prepare(
         "target_level": target_level,
         "fencing_epoch": fencing_epoch.get(),
         "expires_at_ms": expires_at_ms,
+        "grant_ttl_ms": grant_ttl_ms,
     })
     .to_string();
 
@@ -2041,6 +2162,13 @@ fn op_resolve(
             "scope does not match signed approval challenge (`APR-02`)".to_string(),
         ));
     }
+    if let Some(req_grant_ttl) = payload.grant_ttl_ms
+        && Some(req_grant_ttl) != challenge.grant_ttl_ms
+    {
+        return Err(EffectError::InvalidGrant(
+            "grant_ttl_ms does not match signed approval challenge (`APR-02`)".to_string(),
+        ));
+    }
     if let Some(req_rp) = payload.expected_rp_id.as_deref().filter(|s| !s.trim().is_empty())
         && req_rp != challenge.rp_id
     {
@@ -2201,9 +2329,18 @@ fn op_resolve(
         .filter(|_| controls.drop_scope_from_challenge)
         .unwrap_or(challenge_scope_raw);
     let effective_scope = ApprovalScope::parse(effective_scope_str)?;
+    if effective_scope == ApprovalScope::Persistent && verified_level == ApprovalLevel::A3 {
+        return Err(EffectError::InvalidGrant(
+            "persistent grants require an A1 or A2 hardware WebAuthn assertion (`18 §3`)"
+                .to_string(),
+        ));
+    }
+    let resolved_grant_expires_at_ms = challenge
+        .grant_ttl_ms
+        .map(|grant_ttl| now_ms.saturating_add(grant_ttl));
 
     let (minted_grant_id, scoped_grant_id, ledger_seq, ledger_hash) =
-        resolve_approved_proposal_in_tx_args(
+        resolve_approved_proposal_in_tx_args_with_expiry(
             store,
             fencing_epoch,
             &grant,
@@ -2217,6 +2354,7 @@ fn op_resolve(
             new_sign_count,
             totp_step,
             principal_wire,
+            resolved_grant_expires_at_ms,
         )?;
 
     // Also compute canonical allow id cleanly if caller inspected it before dispatch

@@ -100,6 +100,7 @@ export interface AcpCorePepServiceShape {
     | undefined;
   readonly mediatePermissionRequest?: (input: {
     readonly threadId: string;
+    readonly subagentId?: string | undefined;
     readonly cwd: string | null;
     readonly projectId?: string | undefined;
     readonly permissionMode?: "manual" | "auto" | "skip" | undefined;
@@ -122,6 +123,7 @@ export interface AcpCorePepServiceShape {
   >;
   readonly resolvePermissionApproval?: (input: {
     readonly threadId: string;
+    readonly subagentId?: string | undefined;
     readonly decision: ProviderApprovalDecision;
     readonly pendingProposal: AcpPendingPermissionProposal;
     readonly approvedGrantId?: string | undefined;
@@ -146,6 +148,11 @@ export interface AcpCorePepServiceShape {
     readonly effectClass?: string | undefined;
     readonly outcome: "completed" | "failed" | "interrupted" | "cancelled";
   }) => Effect.Effect<void>;
+  readonly registerSessionInvalidator?: (input: {
+    readonly providerSessionId: string;
+    readonly threadId?: string | undefined;
+    readonly closeSession: (detail: string) => Effect.Effect<void>;
+  }) => Effect.Effect<() => void>;
 }
 
 export class AcpCorePepService extends Context.Service<AcpCorePepService, AcpCorePepServiceShape>()(
@@ -163,6 +170,7 @@ export function unknownRecord(value: unknown): Record<string, unknown> | undefin
 function resolveAcpPermissionPath(path: string, cwd: string | null): string | undefined {
   const trimmed = path.trim();
   if (trimmed.length === 0) return undefined;
+  if (NodePath.sep === "\\" && /^[A-Za-z]:(?![\\/])/u.test(trimmed)) return undefined;
   if (NodePath.isAbsolute(trimmed)) return trimmed;
   if (cwd === null || cwd.trim().length === 0) return undefined;
   return `${cwd}${cwd.endsWith(NodePath.sep) ? "" : NodePath.sep}${trimmed}`;
@@ -178,35 +186,71 @@ function acpPathIsWithinRoot(path: string, root: string): boolean {
   );
 }
 
-// Canonicalize existing ancestors for symlink-aware checks of new paths; fail closed on errors.
+// Canonicalize existing ancestors left-to-right for symlink/reparse-aware checks; fail closed on errors.
 function acpCanonicalPathForContainment(path: string): string | undefined {
-  // realpath must resolve symlinks before ..; lexical normalization can hide traversal.
-  let candidate = path;
-  const missingSuffix: Array<string> = [];
+  // realpath must resolve symlinks/junctions before ..; lexical normalization can hide traversal.
+  if (!NodePath.isAbsolute(path)) return undefined;
+  const parsed = NodePath.parse(path);
+  if (parsed.root.length === 0) return undefined;
 
-  while (true) {
-    try {
-      return NodePath.resolve(NodeFS.realpathSync.native(candidate), ...missingSuffix);
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
-        return undefined;
-      }
-    }
-
-    try {
-      NodeFS.lstatSync(candidate);
-      return undefined;
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
-        return undefined;
-      }
-    }
-
-    const parent = NodePath.dirname(candidate);
-    if (parent === candidate) return undefined;
-    missingSuffix.unshift(NodePath.basename(candidate));
-    candidate = parent;
+  let current: string;
+  try {
+    current = NodeFS.realpathSync.native(parsed.root);
+  } catch {
+    return undefined;
   }
+
+  // On POSIX, backslashes are valid filename bytes rather than directory separators.
+  const segmentSplitter = NodePath.sep === "\\" ? /[\\/]+/u : /\/+/u;
+  const segments = path
+    .slice(parsed.root.length)
+    .split(segmentSplitter)
+    .filter((segment) => segment.length > 0 && segment !== ".");
+  let inMissingTail = false;
+
+  for (const segment of segments) {
+    if (segment === "..") {
+      current = NodePath.dirname(current);
+      if (inMissingTail) {
+        try {
+          current = NodeFS.realpathSync.native(current);
+          inMissingTail = false;
+        } catch (cause) {
+          if ((cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+            return undefined;
+          }
+        }
+      }
+      continue;
+    }
+
+    const nextCandidate = NodePath.join(current, segment);
+    if (inMissingTail) {
+      current = nextCandidate;
+      continue;
+    }
+
+    try {
+      current = NodeFS.realpathSync.native(nextCandidate);
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+        return undefined;
+      }
+      try {
+        NodeFS.lstatSync(nextCandidate);
+        // Existing entry whose target is missing (dangling symlink/junction): fail closed.
+        return undefined;
+      } catch (lstatCause) {
+        if ((lstatCause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+          return undefined;
+        }
+      }
+      inMissingTail = true;
+      current = nextCandidate;
+    }
+  }
+
+  return current;
 }
 
 interface AcpPolicyOperation {
@@ -243,10 +287,8 @@ function acpWorkspaceWriteAllowsMutation(
   sandboxPolicy: Record<string, unknown>,
   locations: AcpPolicyOperation["locations"],
 ): boolean {
-  const cwd =
-    typeof runtimePolicy.cwd === "string" && runtimePolicy.cwd.trim().length > 0
-      ? (resolveAcpPermissionPath(runtimePolicy.cwd, process.cwd()) ?? null)
-      : null;
+  const rawCwd = typeof runtimePolicy.cwd === "string" ? runtimePolicy.cwd.trim() : "";
+  const cwd = rawCwd.length > 0 && NodePath.isAbsolute(rawCwd) ? rawCwd : null;
   const roots: Array<string> = [];
   if (cwd !== null) {
     const canonicalCwd = acpCanonicalPathForContainment(cwd);

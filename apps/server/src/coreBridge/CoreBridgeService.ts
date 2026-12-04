@@ -4,6 +4,10 @@ import type {
   CoreApprovalStatus,
   CoreApprovalSubmitInput,
   CoreApprovalSubmitResult,
+  CoreGrantListRequest,
+  CoreGrantListResponse,
+  CoreGrantRevokeRequest,
+  CoreGrantRevokeResult,
   CoreInboxSnapshot,
   CoreInboxSnapshotRequest,
   CoreModeSetRequest,
@@ -40,6 +44,7 @@ import {
   type CorePolicySetResult,
   type CoreReconciledDispatchOutcome,
 } from "./CoreBridgeSession.ts";
+import { propagateFencingEpochBump } from "../security/GrantLifecycle.ts";
 import { defaultCoreDataRoot } from "./openCoreRuntime.ts";
 
 export type CoreBridgeStartupStatus = {
@@ -114,6 +119,12 @@ export interface CoreBridgeServiceShape {
   readonly submitApproval: (
     input: CoreApprovalSubmitInput,
   ) => Effect.Effect<CoreApprovalSubmitResult, CoreBridgeError>;
+  readonly listGrants: (
+    input?: CoreGrantListRequest,
+  ) => Effect.Effect<CoreGrantListResponse, CoreBridgeError>;
+  readonly revokeGrant: (
+    input: CoreGrantRevokeRequest,
+  ) => Effect.Effect<Omit<CoreGrantRevokeResult, "restartedSessionIds">, CoreBridgeError>;
   readonly getCoreMode: Effect.Effect<CoreModeStatus, CoreBridgeError>;
   readonly setCoreMode: (
     input: CoreModeSetRequest,
@@ -282,32 +293,40 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
             });
           }),
         ),
-        restartAndReconcile: semaphore.withPermits(1)(
-          Effect.tryPromise({
-            try: async () => {
-              available = false;
-              startupFailure = null;
-              await session.restart();
-              available = true;
-              const open = await session.openDispatches(undefined);
-              if (open.length > 0) {
-                await session.reconcileEffects({ mode: "process_loss" });
-              }
-              bootOpenDispatchesSnapshot = open;
-              await session.verifyLedger();
-              return {
-                fencingEpoch: session.fencingEpoch,
-                reconciledCount: open.length,
-              } satisfies CoreBridgeRecoveryStatus;
-            },
-            catch: (cause) => {
-              available = false;
-              const err = toCoreError("restartAndReconcile", cause);
-              startupFailure = err;
-              return err;
-            },
-          }),
-        ),
+        restartAndReconcile: Effect.gen(function* () {
+          const status = yield* semaphore.withPermits(1)(
+            Effect.tryPromise({
+              try: async () => {
+                available = false;
+                startupFailure = null;
+                await session.restart();
+                available = true;
+                const open = await session.openDispatches(undefined);
+                if (open.length > 0) {
+                  await session.reconcileEffects({ mode: "process_loss" });
+                }
+                bootOpenDispatchesSnapshot = open;
+                await session.verifyLedger();
+                return {
+                  fencingEpoch: session.fencingEpoch,
+                  reconciledCount: open.length,
+                } satisfies CoreBridgeRecoveryStatus;
+              },
+              catch: (cause) => {
+                available = false;
+                const err = toCoreError("restartAndReconcile", cause);
+                startupFailure = err;
+                return err;
+              },
+            }),
+          );
+          // Propagate cache eviction & session restarts outside the bridge semaphore to avoid reentry deadlocks during finalizers.
+          yield* propagateFencingEpochBump({
+            newFencingEpoch: status.fencingEpoch ?? 0,
+            reason: "Trusted Core restarted with bumped fencing_epoch",
+          });
+          return status;
+        }),
         health: runWithSession("health", (live) => live.health()),
         version: runWithSession("version", (live) => live.version()),
         setProjectPolicy: (input) =>
@@ -343,6 +362,8 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
           runWithSession("prepareApproval", (live) => live.prepareApproval(input)),
         submitApproval: (input) =>
           runWithSession("submitApproval", (live) => live.submitApproval(input)),
+        listGrants: (input) => runWithSession("listGrants", (live) => live.listGrants(input)),
+        revokeGrant: (input) => runWithSession("revokeGrant", (live) => live.revokeGrant(input)),
         getCoreMode: runWithSession("getCoreMode", (live) => live.getCoreMode()),
         setCoreMode: (input) => runWithSession("setCoreMode", (live) => live.setCoreMode(input)),
         reconcileProcessLossBarrier: semaphore.withPermits(1)(
@@ -411,6 +432,8 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
       approvalStatus: unavailable,
       prepareApproval: unavailableCall,
       submitApproval: unavailableCall,
+      listGrants: unavailableCall,
+      revokeGrant: unavailableCall,
       getCoreMode: unavailable,
       setCoreMode: unavailableCall,
       reconcileProcessLossBarrier: unavailable,

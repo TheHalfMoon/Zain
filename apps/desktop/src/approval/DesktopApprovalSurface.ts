@@ -115,6 +115,7 @@ function extractCommonApprovalFields(request: DesktopApprovalCeremonyRequest) {
     ...(request.decision !== undefined ? { decision: request.decision } : {}),
     ...(request.scope !== undefined ? { scope: request.scope } : {}),
     ...(request.ttlMs !== undefined ? { ttlMs: request.ttlMs } : {}),
+    ...(request.grantTtlMs !== undefined ? { grantTtlMs: request.grantTtlMs } : {}),
     ...(request.targetLevel !== undefined ? { targetLevel: request.targetLevel } : {}),
     ...(request.credentialKind !== undefined ? { credentialKind: request.credentialKind } : {}),
     ...(request.credentialId !== undefined ? { credentialId: request.credentialId } : {}),

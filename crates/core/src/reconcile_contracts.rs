@@ -20,6 +20,19 @@ pub struct ReconciliationEvaluation {
     pub contract_class: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReconcileMutationControls {
+    pub skip_quiescence_check: bool,
+    pub map_remote_old_to_not_applied: bool,
+}
+
+impl ReconcileMutationControls {
+    pub const STRICT: Self = Self {
+        skip_quiescence_check: false,
+        map_remote_old_to_not_applied: false,
+    };
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ReconcileBypassFlags {
     pub(crate) skip_quiescence_check: bool,
@@ -106,6 +119,26 @@ pub fn evaluate_reconciliation_contract(
         evidence,
         requested_content_obs,
         ReconcileBypassFlags::default(),
+    )
+}
+
+pub fn evaluate_reconciliation_contract_with_controls(
+    effect_class: &str,
+    replay_class: ReplayClass,
+    evidence: &ReconcileObservationEvidenceWire,
+    requested_content_obs: ContentObservation,
+    controls: ReconcileMutationControls,
+) -> ReconciliationEvaluation {
+    evaluate_reconciliation_contract_impl(
+        effect_class,
+        replay_class,
+        evidence,
+        requested_content_obs,
+        ReconcileBypassFlags {
+            skip_quiescence_check: controls.skip_quiescence_check,
+            map_remote_old_to_not_applied: controls.map_remote_old_to_not_applied,
+            ..Default::default()
+        },
     )
 }
 

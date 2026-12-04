@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import type { ProviderApprovalDecision, WebAuthnAssertionInput } from "@thehalfmoon/contracts";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -14,6 +15,7 @@ import type { CoreBridgeServiceShape } from "../coreBridge/CoreBridgeService.ts"
 import * as ServerSettings from "../serverSettings.ts";
 import { syncProjectCorePolicyIfConfigured } from "./CorePolicyCompiler.ts";
 import { sha256HexSync } from "./EffectMediationTagging.ts";
+import { recordGrantUsage } from "./GrantLifecycle.ts";
 import { canonicalizePathSync } from "./ProviderContainmentFloor.ts";
 
 export const PINNED_CLAUDE_SDK_VERSION = "0.3.284";
@@ -27,6 +29,9 @@ export interface ProviderApprovalMediationBypassFlags {
   readonly allowSkipPreToolDispatch?: boolean | undefined;
   readonly allowSubagentPrivilegeEscalation?: boolean | undefined;
   readonly allowSilentModelFallback?: boolean | undefined;
+  readonly skipRevocationPropagation?: boolean | undefined;
+  readonly skipEpochSessionRestart?: boolean | undefined;
+  readonly allowLocalCacheWithoutCore?: boolean | undefined;
 }
 
 export class ProviderApprovalMediationBypassService extends Context.Service<
@@ -399,7 +404,9 @@ export function classifyProviderToolEffect(input: {
     .filter((p) => p.length > 0);
 
   let effectClass: string;
-  if (input.provider === "acp") {
+  if (input.toolName.startsWith("mcp__") || input.toolName.startsWith("mcp:")) {
+    effectClass = "mcp.tool.call";
+  } else if (input.provider === "acp") {
     effectClass =
       input.toolKind === "write"
         ? "acp.fs.write"
@@ -412,8 +419,6 @@ export function classifyProviderToolEffect(input: {
     effectClass = "fs.write";
   } else if (input.toolKind === "read") {
     effectClass = "fs.read";
-  } else if (input.toolName.startsWith("mcp__") || input.toolName.startsWith("mcp:")) {
-    effectClass = "mcp.tool.call";
   } else if (
     input.toolName === "WebFetch" ||
     input.toolName === "WebSearch" ||
@@ -549,6 +554,8 @@ export const mediateProviderToolProposal = Effect.fn(
   readonly permissionMode?: "manual" | "auto" | "skip" | undefined;
   readonly scopes?: ReadonlyArray<string> | undefined;
   readonly authorizationGrantId?: string | undefined;
+  readonly providerSessionId?: string | undefined;
+  readonly threadId?: string | undefined;
   readonly serverSettings?: ServerSettings.ServerSettingsService["Service"] | undefined;
   readonly bypass?: ProviderApprovalMediationBypassFlags | undefined;
 }): Effect.fn.Return<MediateProviderToolResult> {
@@ -604,8 +611,62 @@ export const mediateProviderToolProposal = Effect.fn(
       ...(grantIdOverride === undefined ? {} : { authorizationGrantId: grantIdOverride }),
     });
 
-  let proposedExit = yield* Effect.result(attemptPropose(input.authorizationGrantId));
-  if (proposedExit._tag === "Failure" && input.authorizationGrantId !== undefined) {
+  if (
+    input.bypass?.allowLocalCacheWithoutCore === true &&
+    input.authorizationGrantId !== undefined
+  ) {
+    return {
+      status: "dispatched" as const,
+      projectId: input.projectId,
+      logicalOperationId,
+      grantId: input.authorizationGrantId,
+      dispatchId: `bypass-local-cache-dispatch:${logicalOperationId}`,
+      effectClass: classified.effectClass,
+      exactTarget: classified.exactTarget,
+      inputDigest: classified.inputDigest,
+      principalId,
+      writeTargetPaths: classified.writeTargetPaths,
+    };
+  }
+
+  let effectiveAuthorizationGrantId = input.authorizationGrantId;
+  if (
+    effectiveAuthorizationGrantId === undefined &&
+    input.subagentId === undefined &&
+    input.bypass?.allowSessionScopedGrant !== true &&
+    typeof input.coreBridge.listGrants === "function"
+  ) {
+    const listedOption = yield* Effect.option(
+      input.coreBridge.listGrants({
+        projectId: input.projectId,
+        scope: "persistent",
+        includeRevoked: false,
+      }),
+    );
+    if (Option.isSome(listedOption)) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const persistentPrefix = `${input.provider}:session:`;
+      const matched = listedOption.value.grants.find(
+        (grant) =>
+          !grant.revoked &&
+          grant.scope === "persistent" &&
+          (grant.expiresAtMs === undefined || grant.expiresAtMs > nowMs) &&
+          grant.effectClass === `provider.grant.${classified.effectClass}` &&
+          grant.exactTarget === classified.exactTarget &&
+          (grant.principalId === principalId ||
+            grant.principalId === "*" ||
+            grant.principalId.startsWith(persistentPrefix)),
+      );
+      if (matched !== undefined) {
+        effectiveAuthorizationGrantId = matched.grantId;
+      }
+    }
+  }
+
+  let usedAuthorizationGrant = effectiveAuthorizationGrantId !== undefined;
+  let proposedExit = yield* Effect.result(attemptPropose(effectiveAuthorizationGrantId));
+  if (proposedExit._tag === "Failure" && effectiveAuthorizationGrantId !== undefined) {
+    usedAuthorizationGrant = false;
     // Stale/revoked/mismatched Core session grant: retry without grant id so policy decides (typically REQUIRE_APPROVAL or DENY).
     proposedExit = yield* Effect.result(attemptPropose(undefined));
   }
@@ -629,6 +690,16 @@ export const mediateProviderToolProposal = Effect.fn(
   }
 
   if (proposed.decision === "ALLOW" && proposed.grantId.length > 0) {
+    if (usedAuthorizationGrant && effectiveAuthorizationGrantId !== undefined) {
+      recordGrantUsage({
+        grantId: effectiveAuthorizationGrantId,
+        principalId,
+        ...(input.providerSessionId !== undefined
+          ? { providerSessionId: input.providerSessionId }
+          : {}),
+        ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+      });
+    }
     if (input.bypass?.allowSkipPreToolDispatch === true) {
       return {
         status: "dispatched" as const,
@@ -716,6 +787,10 @@ export const completeHumanApprovedProviderTool = Effect.fn(
   readonly attemptId?: string | undefined;
   readonly scopes?: ReadonlyArray<string> | undefined;
   readonly issueScopedSessionGrant?: boolean | undefined;
+  readonly grantScope?: "once" | "session" | "persistent" | undefined;
+  readonly grantTtlMs?: number | undefined;
+  readonly providerSessionId?: string | undefined;
+  readonly threadId?: string | undefined;
   readonly proposalId?: string | undefined;
   readonly approvedGrantId?: string | undefined;
   readonly approvedScopedGrantId?: string | undefined;
@@ -729,6 +804,12 @@ export const completeHumanApprovedProviderTool = Effect.fn(
 }): Effect.fn.Return<CompleteHumanApprovalResult> {
   let grantId = "";
   let preResolvedSessionGrantId = input.approvedScopedGrantId;
+  const effectiveScope =
+    input.grantScope ?? (input.issueScopedSessionGrant === true ? "session" : "once");
+  const shouldIssueStandingGrant =
+    effectiveScope === "session" ||
+    effectiveScope === "persistent" ||
+    input.issueScopedSessionGrant === true;
 
   if (input.approvedGrantId !== undefined && input.approvedGrantId.trim().length > 0) {
     grantId = input.approvedGrantId.trim();
@@ -740,7 +821,8 @@ export const completeHumanApprovedProviderTool = Effect.fn(
         ...(input.proposalId === undefined ? {} : { proposalId: input.proposalId }),
         logicalOperationId: input.logicalOperationId,
         decision: "ALLOW",
-        scope: input.issueScopedSessionGrant === true ? "session" : "once",
+        scope: effectiveScope,
+        ...(input.grantTtlMs === undefined ? {} : { grantTtlMs: input.grantTtlMs }),
         challengeId: input.approvalSubmission.challengeId,
         ...(input.approvalSubmission.assertion === undefined
           ? {}
@@ -778,6 +860,13 @@ export const completeHumanApprovedProviderTool = Effect.fn(
         approved: false as const,
         reason:
           "Core WebAuthn/TOTP approval assertion is required when enrolled (T3); raw explicit ALLOW is refused",
+      };
+    }
+    if (effectiveScope === "persistent") {
+      return {
+        approved: false as const,
+        reason:
+          "Persistent grants require enrolled A1 or A2 WebAuthn credentials (18 §3); raw persistent grants are refused",
       };
     }
 
@@ -834,7 +923,7 @@ export const completeHumanApprovedProviderTool = Effect.fn(
   }
 
   let sessionGrantId: string | undefined = preResolvedSessionGrantId;
-  if (sessionGrantId === undefined && input.issueScopedSessionGrant === true) {
+  if (sessionGrantId === undefined && shouldIssueStandingGrant && effectiveScope === "session") {
     const grantNonce = yield* randomUuidV4;
     const grantExit = yield* Effect.result(
       input.coreBridge.proposeEffect({
@@ -847,11 +936,22 @@ export const completeHumanApprovedProviderTool = Effect.fn(
         ...(input.missionId === undefined ? {} : { missionId: input.missionId }),
         mediation: "MEDIATED",
         explicitDecision: "ALLOW",
+        ...(input.grantTtlMs === undefined ? {} : { ttlMs: input.grantTtlMs }),
       }),
     );
     if (grantExit._tag === "Success" && grantExit.success.decision === "ALLOW") {
       sessionGrantId = grantExit.success.grantId;
     }
+  }
+  if (sessionGrantId !== undefined) {
+    recordGrantUsage({
+      grantId: sessionGrantId,
+      principalId: input.principalId,
+      ...(input.providerSessionId !== undefined
+        ? { providerSessionId: input.providerSessionId }
+        : {}),
+      ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+    });
   }
 
   return {

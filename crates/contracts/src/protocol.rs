@@ -455,6 +455,7 @@ pub enum Capability {
     CoreModeManage,
     LedgerAnchor,
     InboxQuery,
+    GrantManage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1615,6 +1616,8 @@ pub struct ApprovalRequestPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_ttl_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_kind: Option<String>,
@@ -1755,6 +1758,72 @@ pub struct HealthObservationEventPayload {
     pub status: HealthStatus,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantListRequestPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_revoked: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantSummaryWire {
+    pub grant_id: String,
+    pub logical_operation_id: String,
+    pub project_id: String,
+    pub effect_class: String,
+    pub exact_target: String,
+    pub principal_id: String,
+    pub mission_id: String,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_level: Option<String>,
+    pub fencing_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+    pub dispatched_count: u64,
+    pub consumed_child_count: u64,
+    pub revoked: bool,
+    pub created_seq: u64,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantListResponsePayload {
+    #[serde(default)]
+    pub grants: Vec<GrantSummaryWire>,
+    pub fencing_epoch: u64,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantRevokeRequestPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantRevokeResponsePayload {
+    #[serde(default)]
+    pub revoked_grants: Vec<GrantSummaryWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_hash: Option<String>,
+    pub fencing_epoch: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum RequestEnvelope {
@@ -1790,6 +1859,10 @@ pub enum RequestEnvelope {
     ApprovalOp(RequestFields<ApprovalRequestPayload>),
     #[serde(rename = "core.mode")]
     CoreModeOp(RequestFields<CoreModeRequestPayload>),
+    #[serde(rename = "grant.list")]
+    GrantList(RequestFields<GrantListRequestPayload>),
+    #[serde(rename = "grant.revoke")]
+    GrantRevoke(RequestFields<GrantRevokeRequestPayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1828,6 +1901,10 @@ pub enum ResponseEnvelope {
     ApprovalOp(ResponseFields<ApprovalResponsePayload>),
     #[serde(rename = "core.mode")]
     CoreModeOp(ResponseFields<CoreModeResponsePayload>),
+    #[serde(rename = "grant.list")]
+    GrantList(ResponseFields<GrantListResponsePayload>),
+    #[serde(rename = "grant.revoke")]
+    GrantRevoke(ResponseFields<GrantRevokeResponsePayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

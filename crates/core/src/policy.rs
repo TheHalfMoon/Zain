@@ -491,17 +491,43 @@ fn is_protected_profile_descendant(target: &str) -> bool {
 }
 
 pub fn evaluate_policy(policy: &ProjectPolicy, input: &PolicyEvalInput<'_>) -> PolicyDecision {
-    evaluate_policy_impl(policy, input, false, false)
+    evaluate_policy_with_floor_flags(policy, input, false, false, false)
 }
 
+pub fn evaluate_policy_for_mutation_test(
+    policy: &ProjectPolicy,
+    input: &PolicyEvalInput<'_>,
+    skip_data_root_floor: bool,
+) -> PolicyDecision {
+    evaluate_policy_with_floor_flags(policy, input, false, false, skip_data_root_floor)
+}
+
+#[cfg(test)]
 pub(crate) fn evaluate_policy_impl(
     policy: &ProjectPolicy,
     input: &PolicyEvalInput<'_>,
     skip_browser_floor: bool,
     skip_protected_path_floor: bool,
 ) -> PolicyDecision {
+    evaluate_policy_with_floor_flags(
+        policy,
+        input,
+        skip_browser_floor,
+        skip_protected_path_floor,
+        false,
+    )
+}
+
+fn evaluate_policy_with_floor_flags(
+    policy: &ProjectPolicy,
+    input: &PolicyEvalInput<'_>,
+    skip_browser_floor: bool,
+    skip_protected_path_floor: bool,
+    skip_data_root_floor: bool,
+) -> PolicyDecision {
     // 1. Unconditional safety floor: protected data-root, protected system/synced roots, & browser hard blocks.
-    if targets_data_root(input.exact_target, input.scopes, input.data_root) {
+    if !skip_data_root_floor && targets_data_root(input.exact_target, input.scopes, input.data_root)
+    {
         return PolicyDecision::Deny {
             reason: "data_root_deny_floor".to_string(),
             rule_id: Some("floor:data_root".to_string()),

@@ -12,6 +12,7 @@ import {
   addCustomPermissionRule,
   buildCorePermissionModePatch,
   CORE_PERMISSION_MODE_OPTIONS,
+  formatPersistentGrantDetails,
   getBuiltinToolRuleEffect,
   listCustomPermissionRules,
   managedCorePermissionModeDenial,
@@ -241,5 +242,33 @@ describe("PermissionSettingsSection logic", () => {
       resolveStrictestMaxRuntimeMode([undefined, autoCeilingPolicy, autoAcceptCeilingPolicy]),
     ).toBe("auto-accept-edits");
     expect(resolveStrictestMaxRuntimeMode([undefined, autoCeilingPolicy])).toBe("auto");
+  });
+
+  it("formats standing persistent grant summaries cleanly", () => {
+    const formatted = formatPersistentGrantDetails(
+      {
+        grantId: "grant-pers-1",
+        logicalOperationId: "op-pers-1",
+        projectId: "proj-1",
+        effectClass: "provider.grant.shell.exec",
+        exactTarget: "cargo test",
+        principalId: "claude:session:s1",
+        missionId: "m1",
+        scope: "persistent",
+        approvalLevel: "A2",
+        fencingEpoch: 2,
+        expiresAtMs: 2_000_000,
+        dispatchedCount: 1,
+        consumedChildCount: 2,
+        revoked: false,
+        createdSeq: 12,
+      },
+      1_000_000,
+    );
+    expect(formatted.title).toBe("shell.exec: cargo test");
+    expect(formatted.subtitle).toContain("Level A2");
+    expect(formatted.subtitle).toContain("claude:session:s1");
+    expect(formatted.subtitle).toContain("Uses 3");
+    expect(formatted.subtitle).not.toContain("—");
   });
 });

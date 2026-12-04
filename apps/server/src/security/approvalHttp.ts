@@ -6,6 +6,10 @@ import {
   CoreApprovalStatusSchema,
   CoreApprovalSubmitRequestSchema,
   CoreApprovalSubmitResultSchema,
+  CoreGrantListRequestSchema,
+  CoreGrantListResponseSchema,
+  CoreGrantRevokeRequestSchema,
+  CoreGrantRevokeResultSchema,
   CoreInboxSnapshotRequestSchema,
   CoreInboxSnapshotSchema,
   CoreModeSetRequestSchema,
@@ -25,7 +29,10 @@ import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
 import { CoreBridgeError, type CoreBridgeFailureReason } from "../coreBridge/CoreBridge.ts";
 import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
 import { authenticateRawRouteWithScope } from "../http.ts";
+import { ProviderSessionManagerV2 } from "../orchestration-v2/ProviderSessionManager.ts";
 import { requestUrl } from "../requestUrl.ts";
+import { propagateFencingEpochBump, propagateGrantRevocation } from "./GrantLifecycle.ts";
+import { ProviderApprovalMediationBypassService } from "./ProviderApprovalMediation.ts";
 
 const ApprovalErrorResponseSchema = Schema.Struct({
   error: Schema.Struct({
@@ -50,6 +57,10 @@ const decodeCoreModeSetJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(CoreModeSetRequestSchema),
 );
 const decodeInboxRequest = Schema.decodeUnknownEffect(CoreInboxSnapshotRequestSchema);
+const decodeGrantListRequest = Schema.decodeUnknownEffect(CoreGrantListRequestSchema);
+const decodeGrantRevokeJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(CoreGrantRevokeRequestSchema),
+);
 const decodeLedgerVerifyJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(LedgerVerifyRequestSchema),
 );
@@ -62,6 +73,12 @@ const encodeChallengeBundle = Schema.encodeSync(
   Schema.fromJsonString(CoreApprovalChallengeBundleSchema),
 );
 const encodeSubmitResult = Schema.encodeSync(Schema.fromJsonString(CoreApprovalSubmitResultSchema));
+const encodeGrantListResponse = Schema.encodeSync(
+  Schema.fromJsonString(CoreGrantListResponseSchema),
+);
+const encodeGrantRevokeResult = Schema.encodeSync(
+  Schema.fromJsonString(CoreGrantRevokeResultSchema),
+);
 const encodeCoreModeStatus = Schema.encodeSync(Schema.fromJsonString(CoreModeStatusSchema));
 const encodeInboxSnapshot = Schema.encodeSync(Schema.fromJsonString(CoreInboxSnapshotSchema));
 const encodeLedgerVerifyReport = Schema.encodeSync(Schema.fromJsonString(LedgerVerifyReportSchema));
@@ -188,6 +205,30 @@ export const layerApprovalSubmitRoute = HttpRouter.add(
       const input = yield* decodeSubmitPayload(raw);
       const bridge = yield* CoreBridgeService;
       const result = yield* bridge.submitApproval(input);
+      if (
+        result.newFencingEpoch !== undefined ||
+        input.op === "recover" ||
+        input.op === "credential_remove" ||
+        input.op === "credential_replace"
+      ) {
+        const maybeSessionManager = yield* Effect.serviceOption(ProviderSessionManagerV2);
+        const maybeBypass = yield* Effect.serviceOption(ProviderApprovalMediationBypassService);
+        yield* propagateFencingEpochBump({
+          newFencingEpoch: result.newFencingEpoch ?? 0,
+          reason: `approval.${input.op}`,
+          ...(Option.isSome(maybeSessionManager)
+            ? {
+                releaseManagerSessions: (req) =>
+                  maybeSessionManager.value
+                    .releaseMatchingSessions(req)
+                    .pipe(Effect.orElseSucceed(() => [])),
+              }
+            : {}),
+          ...(Option.isSome(maybeBypass) && maybeBypass.value.skipEpochSessionRestart === true
+            ? { bypassSkipSessionRestart: true }
+            : {}),
+        });
+      }
       return jsonResponse(encodeSubmitResult(result));
     }),
   ),
@@ -292,6 +333,75 @@ export const layerLedgerAnchorRoute = HttpRouter.add(
   ),
 );
 
+export const layerGrantsListRoute = HttpRouter.add(
+  "GET",
+  "/api/core/grants",
+  makeApprovalRoute(
+    AuthOrchestrationReadScope,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const parsedUrl = requestUrl(request);
+      const searchParams = Option.isSome(parsedUrl)
+        ? parsedUrl.value.searchParams
+        : new URLSearchParams();
+      const rawProjectId = searchParams.get("projectId");
+      const rawScope = searchParams.get("scope");
+      const rawIncludeRevoked = searchParams.get("includeRevoked");
+      const queryPayload = yield* decodeGrantListRequest({
+        ...(rawProjectId !== null && rawProjectId.trim().length > 0
+          ? { projectId: rawProjectId.trim() }
+          : {}),
+        ...(rawScope !== null && rawScope.trim().length > 0 ? { scope: rawScope.trim() } : {}),
+        ...(rawIncludeRevoked === "true"
+          ? { includeRevoked: true }
+          : rawIncludeRevoked === "false"
+            ? { includeRevoked: false }
+            : {}),
+      });
+      const bridge = yield* CoreBridgeService;
+      const response = yield* bridge.listGrants(queryPayload);
+      return jsonResponse(encodeGrantListResponse(response));
+    }),
+  ),
+);
+
+export const layerGrantsRevokeRoute = HttpRouter.add(
+  "POST",
+  "/api/core/grants/revoke",
+  makeApprovalRoute(
+    AuthOrchestrationOperateScope,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const bodyText = yield* request.text;
+      const input = bodyText.trim().length > 0 ? yield* decodeGrantRevokeJson(bodyText) : {};
+      const bridge = yield* CoreBridgeService;
+      const revoked = yield* bridge.revokeGrant(input);
+      const maybeSessionManager = yield* Effect.serviceOption(ProviderSessionManagerV2);
+      const maybeBypass = yield* Effect.serviceOption(ProviderApprovalMediationBypassService);
+      const restartedSessionIds = yield* propagateGrantRevocation({
+        revokedGrants: revoked.revokedGrants,
+        ...(Option.isSome(maybeSessionManager)
+          ? {
+              releaseManagerSessions: (req) =>
+                maybeSessionManager.value
+                  .releaseMatchingSessions(req)
+                  .pipe(Effect.orElseSucceed(() => [])),
+            }
+          : {}),
+        ...(Option.isSome(maybeBypass) && maybeBypass.value.skipRevocationPropagation === true
+          ? { bypassSkipPropagation: true }
+          : {}),
+      });
+      return jsonResponse(
+        encodeGrantRevokeResult({
+          ...revoked,
+          restartedSessionIds,
+        }),
+      );
+    }),
+  ),
+);
+
 export const layer = Layer.mergeAll(
   layerApprovalStatusRoute,
   layerApprovalPrepareRoute,
@@ -301,4 +411,6 @@ export const layer = Layer.mergeAll(
   layerCoreInboxGetRoute,
   layerLedgerVerifyRoute,
   layerLedgerAnchorRoute,
+  layerGrantsListRoute,
+  layerGrantsRevokeRoute,
 );

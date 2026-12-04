@@ -1,5 +1,6 @@
 import {
   BUILTIN_PERMISSION_TOOLS,
+  type CoreGrantSummary,
   type CorePermissionMode,
   isCorePermissionModeAbove,
   managedRuntimeModeCeilingMessage,
@@ -223,4 +224,32 @@ export function removePermissionRule(
   ruleId: string,
 ): Array<PermissionToolRule> {
   return rules.filter((rule) => rule.id !== ruleId);
+}
+
+export function formatPersistentGrantDetails(
+  grant: CoreGrantSummary,
+  nowMs = Date.now(),
+): {
+  readonly title: string;
+  readonly subtitle: string;
+} {
+  const effectLabel = grant.effectClass.startsWith("provider.grant.")
+    ? grant.effectClass.slice("provider.grant.".length)
+    : grant.effectClass;
+  const expiryText =
+    grant.expiresAtMs === undefined
+      ? "No expiry"
+      : grant.expiresAtMs <= nowMs
+        ? "Expired"
+        : `Expires ${new Date(grant.expiresAtMs).toISOString()}`;
+  const parts = [
+    `Level ${grant.approvalLevel ?? "A2"}`,
+    grant.principalId,
+    expiryText,
+    `Uses ${grant.dispatchedCount + grant.consumedChildCount}`,
+  ];
+  return {
+    title: `${effectLabel}: ${grant.exactTarget}`,
+    subtitle: parts.join(" · "),
+  };
 }

@@ -136,6 +136,7 @@ pub struct StoredApprovalChallenge {
     pub fencing_epoch: u64,
     pub expires_at_ms: u64,
     pub consumed_seq: Option<u64>,
+    pub grant_ttl_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -453,7 +454,8 @@ CREATE TABLE IF NOT EXISTS ledger_approval_challenges (
   fencing_epoch INTEGER NOT NULL,
   expires_at_ms INTEGER NOT NULL,
   consumed_seq INTEGER,
-  failed_attempts INTEGER NOT NULL DEFAULT 0
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  grant_ttl_ms INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS core_local_anchors (
@@ -547,7 +549,8 @@ CREATE TABLE IF NOT EXISTS ledger_approval_challenges (
   fencing_epoch INTEGER NOT NULL,
   expires_at_ms INTEGER NOT NULL,
   consumed_seq INTEGER,
-  failed_attempts INTEGER NOT NULL DEFAULT 0
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  grant_ttl_ms INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS core_local_anchors (
@@ -1014,6 +1017,111 @@ impl LedgerStore {
         query_grant(&self.conn, "WHERE grant_id = ?1", grant_id)
     }
 
+    pub fn list_grants_with_level(
+        &self,
+        project_id: Option<&str>,
+        include_revoked: bool,
+    ) -> Result<Vec<(StoredGrant, Option<String>)>, LedgerStoreError> {
+        let mut out = Vec::new();
+        let filter_revoked = if include_revoked { "" } else { "AND g.revoked = 0" };
+        let sql = if project_id.is_some() {
+            format!(
+                "
+                SELECT g.grant_id, g.logical_operation_id, g.project_id, g.effect_class, g.exact_target,
+                       g.input_digest, g.principal, g.principal_id, g.mission_id, g.mediation, g.decision,
+                       g.explicit_decision, g.replay_class, g.policy_reason, g.scopes_json, g.secret_handles_json,
+                       g.created_seq, g.created_hash, g.fencing_epoch, g.expires_at_ms, g.dispatched_count,
+                       g.revoked, g.consumed_child_count, e.payload_json
+                FROM ledger_grants g
+                LEFT JOIN ledger_events e ON e.seq = g.created_seq
+                WHERE g.project_id = ?1 {filter_revoked}
+                ORDER BY g.created_seq DESC, g.grant_id ASC
+                "
+            )
+        } else {
+            format!(
+                "
+                SELECT g.grant_id, g.logical_operation_id, g.project_id, g.effect_class, g.exact_target,
+                       g.input_digest, g.principal, g.principal_id, g.mission_id, g.mediation, g.decision,
+                       g.explicit_decision, g.replay_class, g.policy_reason, g.scopes_json, g.secret_handles_json,
+                       g.created_seq, g.created_hash, g.fencing_epoch, g.expires_at_ms, g.dispatched_count,
+                       g.revoked, g.consumed_child_count, e.payload_json
+                FROM ledger_grants g
+                LEFT JOIN ledger_events e ON e.seq = g.created_seq
+                WHERE (?1 = 1 OR g.revoked = 0)
+                ORDER BY g.created_seq DESC, g.grant_id ASC
+                "
+            )
+        };
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mapper = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(StoredGrant, Option<String>)> {
+            let grant = row_to_stored_grant(row)?;
+            let payload_raw: Option<String> = row.get(23)?;
+            let approval_level = payload_raw.and_then(|raw| {
+                serde_json::from_str::<serde_json::Value>(&raw)
+                    .ok()
+                    .and_then(|val| {
+                        val.get("approval_level")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                    })
+            });
+            Ok((grant, approval_level))
+        };
+        let rows = if let Some(pid) = project_id {
+            stmt.query_map([pid], mapper)?
+        } else {
+            stmt.query_map([i64::from(include_revoked)], mapper)?
+        };
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_active_child_grant_ids_by_parents(
+        &self,
+        parent_ids: &[String],
+    ) -> Result<Vec<String>, LedgerStoreError> {
+        if parent_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "
+            SELECT g.grant_id, e.payload_json
+            FROM ledger_grants g
+            JOIN ledger_events e ON e.seq = g.created_seq
+            WHERE g.revoked = 0
+              AND g.decision = 'ALLOW'
+              AND e.payload_json LIKE '%authorization_grant_id%'
+            ",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut edges: Vec<(String, String)> = Vec::new();
+        for row in rows {
+            let (child_id, payload_raw) = row?;
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&payload_raw)
+                && let Some(parent) = val.get("authorization_grant_id").and_then(|v| v.as_str())
+            {
+                edges.push((child_id, parent.to_string()));
+            }
+        }
+        let mut descendants = std::collections::BTreeSet::new();
+        let mut frontier: std::collections::BTreeSet<String> = parent_ids.iter().cloned().collect();
+        while !frontier.is_empty() {
+            let mut next_frontier = std::collections::BTreeSet::new();
+            for (child_id, parent_id) in &edges {
+                if frontier.contains(parent_id) && descendants.insert(child_id.clone()) {
+                    next_frontier.insert(child_id.clone());
+                }
+            }
+            frontier = next_frontier;
+        }
+        Ok(descendants.into_iter().collect())
+    }
+
     pub fn is_seq_tombstoned(&self, target_seq: u64) -> Result<bool, LedgerStoreError> {
         let hit: Option<i64> = self
             .conn
@@ -1362,7 +1470,7 @@ impl LedgerStore {
                        logical_operation_id, effect_class, exact_target, input_digest,
                        decision, scope, principal, mission_id, display_text,
                        display_text_digest, approval_level, target_level,
-                       fencing_epoch, expires_at_ms, consumed_seq
+                       fencing_epoch, expires_at_ms, consumed_seq, grant_ttl_ms
                 FROM ledger_approval_challenges
                 WHERE challenge_id = ?1
                 ",
@@ -1389,6 +1497,7 @@ impl LedgerStore {
                         fencing_epoch: row.get::<_, i64>(17)? as u64,
                         expires_at_ms: row.get::<_, i64>(18)? as u64,
                         consumed_seq: row.get::<_, Option<i64>>(19)?.map(|v| v as u64),
+                        grant_ttl_ms: row.get::<_, Option<i64>>(20)?.map(|v| v as u64),
                     })
                 },
             )
@@ -1878,6 +1987,12 @@ fn ensure_grants_extra_columns(conn: &Connection) -> Result<(), LedgerStoreError
             [],
         )?;
     }
+    if !chal_cols.is_empty() && !chal_cols.contains("grant_ttl_ms") {
+        conn.execute(
+            "ALTER TABLE ledger_approval_challenges ADD COLUMN grant_ttl_ms INTEGER",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -1898,6 +2013,34 @@ fn row_to_approval_credential(
     })
 }
 
+fn row_to_stored_grant(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredGrant> {
+    Ok(StoredGrant {
+        grant_id: row.get(0)?,
+        logical_operation_id: row.get(1)?,
+        project_id: row.get(2)?,
+        effect_class: row.get(3)?,
+        exact_target: row.get(4)?,
+        input_digest: row.get(5)?,
+        principal: row.get(6)?,
+        principal_id: row.get(7)?,
+        mission_id: row.get(8)?,
+        mediation: row.get(9)?,
+        decision: row.get(10)?,
+        explicit_decision: row.get(11)?,
+        replay_class: row.get(12)?,
+        policy_reason: row.get(13)?,
+        scopes_json: row.get(14)?,
+        secret_handles_json: row.get(15)?,
+        created_seq: row.get::<_, i64>(16)? as u64,
+        created_hash: row.get(17)?,
+        fencing_epoch: row.get::<_, i64>(18)? as u64,
+        expires_at_ms: row.get::<_, Option<i64>>(19)?.map(|v| v as u64),
+        dispatched_count: row.get::<_, i64>(20)? as u64,
+        revoked: row.get::<_, i64>(21)? != 0,
+        consumed_child_count: row.get::<_, i64>(22)? as u64,
+    })
+}
+
 fn query_grant(
     conn: &Connection,
     where_clause: &str,
@@ -1914,35 +2057,9 @@ fn query_grant(
         {where_clause}
         "
     );
-    conn.query_row(&sql, [param], |row| {
-        Ok(StoredGrant {
-            grant_id: row.get(0)?,
-            logical_operation_id: row.get(1)?,
-            project_id: row.get(2)?,
-            effect_class: row.get(3)?,
-            exact_target: row.get(4)?,
-            input_digest: row.get(5)?,
-            principal: row.get(6)?,
-            principal_id: row.get(7)?,
-            mission_id: row.get(8)?,
-            mediation: row.get(9)?,
-            decision: row.get(10)?,
-            explicit_decision: row.get(11)?,
-            replay_class: row.get(12)?,
-            policy_reason: row.get(13)?,
-            scopes_json: row.get(14)?,
-            secret_handles_json: row.get(15)?,
-            created_seq: row.get::<_, i64>(16)? as u64,
-            created_hash: row.get(17)?,
-            fencing_epoch: row.get::<_, i64>(18)? as u64,
-            expires_at_ms: row.get::<_, Option<i64>>(19)?.map(|v| v as u64),
-            dispatched_count: row.get::<_, i64>(20)? as u64,
-            revoked: row.get::<_, i64>(21)? != 0,
-            consumed_child_count: row.get::<_, i64>(22)? as u64,
-        })
-    })
-    .optional()
-    .map_err(LedgerStoreError::from)
+    conn.query_row(&sql, [param], row_to_stored_grant)
+        .optional()
+        .map_err(LedgerStoreError::from)
 }
 
 fn row_to_dispatch(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredDispatch> {
@@ -2731,8 +2848,8 @@ fn apply_projection_event_tx(
                   logical_operation_id, effect_class, exact_target, input_digest,
                   decision, scope, principal, mission_id, display_text,
                   display_text_digest, approval_level, target_level,
-                  fencing_epoch, expires_at_ms, consumed_seq
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, NULL)
+                  fencing_epoch, expires_at_ms, consumed_seq, grant_ttl_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, NULL, ?20)
                 ON CONFLICT(challenge_id) DO NOTHING
                 ",
                 rusqlite::params![
@@ -2755,6 +2872,7 @@ fn apply_projection_event_tx(
                     value.get("target_level").and_then(|v| v.as_str()),
                     fencing_epoch as i64,
                     expires_at_ms as i64,
+                    value.get("grant_ttl_ms").and_then(|v| v.as_u64()).map(|v| v as i64),
                 ],
             )?;
         }
@@ -2916,6 +3034,16 @@ fn apply_projection_event_tx(
         "core.mode" => {
             consume_challenge_if_present(tx, &value, seq)?;
             update_used_credential_sign_count_from_json(tx, &value)?;
+        }
+        "grant.revoked" => {
+            if let Some(ids) = value.get("revoked_grant_ids").and_then(|v| v.as_array()) {
+                for id in ids.iter().filter_map(|v| v.as_str()) {
+                    tx.execute(
+                        "UPDATE ledger_grants SET revoked = 1 WHERE grant_id = ?1",
+                        [id],
+                    )?;
+                }
+            }
         }
         _ => {}
     }

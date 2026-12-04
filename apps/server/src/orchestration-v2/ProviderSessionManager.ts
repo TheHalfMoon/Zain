@@ -51,6 +51,7 @@ import {
   isCoreBridgeMediationEnforced,
 } from "../coreBridge/CoreBridgeService.ts";
 import { CoreSeamBypassService, sha256Hex } from "../coreBridge/CoreSeamMediation.ts";
+import { registerManagerGrantSessionReleaser } from "../security/GrantLifecycle.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EventSink from "./EventSink.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
@@ -185,6 +186,12 @@ export interface ProviderSessionManagerV2Shape {
   readonly closeInstance: (
     instanceId: ProviderInstanceId,
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
+  readonly releaseMatchingSessions: (input: {
+    readonly providerSessionIds?: ReadonlyArray<ProviderSessionId> | undefined;
+    readonly threadIds?: ReadonlyArray<ThreadId> | undefined;
+    readonly allSessions?: boolean | undefined;
+    readonly detail: string;
+  }) => Effect.Effect<ReadonlyArray<ProviderSessionId>, ProviderSessionManagerV2Error>;
   readonly release: (input: {
     readonly providerSessionId: ProviderSessionId;
     readonly reason: ProviderSessionReleaseReason;
@@ -2186,14 +2193,74 @@ export const layerWithOptions = (
           { concurrency: "unbounded", discard: true },
         );
       });
+      const releaseMatchingSessionsImpl: ProviderSessionManagerV2Shape["releaseMatchingSessions"] =
+        Effect.fn("ProviderSessionManager.releaseMatchingSessions")(
+          function* (matchInput) {
+            const targetSessionIds = new Set(matchInput.providerSessionIds ?? []);
+            const targetThreadIds = new Set(matchInput.threadIds ?? []);
+            const active = [...(yield* Ref.get(sessions)).values()].filter((entry) => {
+              if (matchInput.allSessions === true) {
+                return true;
+              }
+              if (targetSessionIds.has(entry.runtime.providerSessionId)) {
+                return true;
+              }
+              for (const threadId of entry.attachedThreadIds) {
+                if (targetThreadIds.has(threadId)) {
+                  return true;
+                }
+              }
+              return false;
+            });
+            const outcomes = yield* Effect.forEach(
+              active,
+              (entry) =>
+                releaseEntry({
+                  providerSessionId: entry.runtime.providerSessionId,
+                  reason: "manual_shutdown",
+                  detail: matchInput.detail,
+                }).pipe(Effect.as(entry.runtime.providerSessionId), Effect.exit),
+              { concurrency: "unbounded" },
+            );
+            const firstFailure = outcomes.find(Exit.isFailure);
+            if (firstFailure !== undefined && Exit.isFailure(firstFailure)) {
+              return yield* Effect.failCause(firstFailure.cause);
+            }
+            const releasedIds: Array<ProviderSessionId> = [];
+            for (const outcome of outcomes) {
+              if (Exit.isSuccess(outcome)) {
+                releasedIds.push(outcome.value);
+              }
+            }
+            return releasedIds;
+          },
+          (effect, matchInput) =>
+            effect.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderSessionCloseError({
+                    providerSessionId:
+                      matchInput.providerSessionIds?.[0] ??
+                      ProviderSessionId.make("provider-session:grant-revocation"),
+                    cause,
+                  }),
+              ),
+            ),
+        );
+      const unregisterGrantReleaser = registerManagerGrantSessionReleaser((req) =>
+        releaseMatchingSessionsImpl(req).pipe(Effect.orElseSucceed(() => [])),
+      );
+
       yield* Effect.addFinalizer(() =>
-        shutdown.pipe(
+        Effect.sync(unregisterGrantReleaser).pipe(
+          Effect.andThen(shutdown),
           Effect.ensuring(closeScopeWithin(sessionScopes, { reason: "server_shutdown" })),
         ),
       );
 
       return ProviderSessionManagerV2.of({
         shutdown,
+        releaseMatchingSessions: releaseMatchingSessionsImpl,
         open: (input) =>
           sessionOpen.withLock(
             input.providerSessionId,

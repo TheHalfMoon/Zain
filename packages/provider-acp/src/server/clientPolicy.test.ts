@@ -4,7 +4,10 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import type * as EffectAcpSchema from "effect-acp/compat";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
@@ -134,8 +137,22 @@ describe("acpPermissionDisposition", () => {
       });
       const outsideFile = path.join(outside, "existing.ts");
       yield* fileSystem.writeFileString(outsideFile, "outside");
-      yield* fileSystem.symlink(outsideFile, path.join(workspace, "linked-file.ts"));
-      yield* fileSystem.symlink(outside, path.join(workspace, "linked-directory"));
+      let hasFileSymlink = false;
+      yield* Effect.sync(() => {
+        try {
+          NodeFS.symlinkSync(outsideFile, path.join(workspace, "linked-file.ts"), "file");
+          hasFileSymlink = true;
+        } catch (err) {
+          if (!(err instanceof Error && "code" in err && err.code === "EPERM")) {
+            throw err;
+          }
+        }
+        NodeFS.symlinkSync(
+          outside,
+          path.join(workspace, "linked-directory"),
+          HostProcess.Platform.defaultValue() === "win32" ? "junction" : "dir",
+        );
+      });
 
       const realPolicy: AcpRuntimePolicy = {
         runtimeMode: "full-access",
@@ -151,7 +168,9 @@ describe("acpPermissionDisposition", () => {
       assert.equal(
         acpPermissionDisposition(
           realPolicy,
-          permissionRequest("edit", [{ path: "linked-file.ts" }]),
+          permissionRequest("edit", [
+            { path: hasFileSymlink ? "linked-file.ts" : "linked-directory/existing.ts" },
+          ]),
         ),
         "deny",
       );
@@ -187,7 +206,13 @@ describe("acpPermissionDisposition", () => {
       const workspaceLink = path.join(workspaceLinkParent, "workspace-link");
       yield* fileSystem.makeDirectory(path.join(workspace, "src"), { recursive: true });
       yield* fileSystem.writeFileString(path.join(workspace, "src", "existing.ts"), "existing");
-      yield* fileSystem.symlink(workspace, workspaceLink);
+      yield* Effect.sync(() =>
+        NodeFS.symlinkSync(
+          workspace,
+          workspaceLink,
+          HostProcess.Platform.defaultValue() === "win32" ? "junction" : "dir",
+        ),
+      );
 
       const realPolicy: AcpRuntimePolicy = {
         runtimeMode: "full-access",
@@ -217,6 +242,59 @@ describe("acpPermissionDisposition", () => {
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+  it("denies drive-relative paths and ignores POSIX backslashes as separators", () => {
+    const posixMode = HostProcess.Platform.defaultValue() !== "win32";
+    if (posixMode) {
+      const posixRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zain-acp-posix-"));
+      try {
+        const posixPolicy: AcpRuntimePolicy = {
+          ...policy,
+          cwd: posixRoot,
+          sandboxPolicy: {
+            type: "workspaceWrite",
+            writableRoots: [],
+            networkAccess: false,
+          },
+        };
+        assert.equal(
+          acpPermissionDisposition(
+            posixPolicy,
+            permissionRequest("edit", [{ path: "sub\\..\\..\\inside.ts" }]),
+          ),
+          "allow",
+        );
+        assert.equal(
+          acpPermissionDisposition(
+            posixPolicy,
+            permissionRequest("edit", [{ path: "sub/../../outside.ts" }]),
+          ),
+          "deny",
+        );
+      } finally {
+        NodeFS.rmSync(posixRoot, { recursive: true, force: true });
+      }
+    } else {
+      assert.equal(
+        acpPermissionDisposition(policy, permissionRequest("edit", [{ path: "C:relative.ts" }])),
+        "deny",
+      );
+      assert.equal(
+        acpPermissionDisposition(
+          {
+            ...policy,
+            cwd: "relative-cwd",
+            sandboxPolicy: {
+              type: "workspaceWrite",
+              writableRoots: [],
+              networkAccess: false,
+            },
+          },
+          permissionRequest("edit", [{ path: "src/index.ts" }]),
+        ),
+        "deny",
+      );
+    }
+  });
 });
 
 describe("acpMcpToolApprovalElicitationDisposition", () => {

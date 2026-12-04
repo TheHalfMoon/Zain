@@ -11,6 +11,11 @@ import type {
   CoreApprovalStatus,
   CoreApprovalSubmitInput,
   CoreApprovalSubmitResult,
+  CoreGrantListRequest,
+  CoreGrantListResponse,
+  CoreGrantRevokeRequest,
+  CoreGrantRevokeResult,
+  CoreGrantSummary,
   CoreInboxExpiredItem,
   CoreInboxOutcomeRecord,
   CoreInboxPendingApproval,
@@ -970,6 +975,7 @@ export class CoreBridgeSession {
       ...(decision !== undefined ? { decision } : {}),
       ...(input.scope !== undefined ? { scope: input.scope } : {}),
       ...(input.ttlMs !== undefined ? { ttl_ms: input.ttlMs } : {}),
+      ...(input.grantTtlMs !== undefined ? { grant_ttl_ms: input.grantTtlMs } : {}),
       ...(input.targetLevel !== undefined ? { target_level: input.targetLevel } : {}),
       ...(input.credentialKind !== undefined ? { credential_kind: input.credentialKind } : {}),
       ...(input.credentialId !== undefined ? { credential_id: input.credentialId } : {}),
@@ -1017,6 +1023,7 @@ export class CoreBridgeSession {
       ...(input.decision !== undefined ? { decision: input.decision } : {}),
       ...(input.scope !== undefined ? { scope: input.scope } : {}),
       ...(input.ttlMs !== undefined ? { ttl_ms: input.ttlMs } : {}),
+      ...(input.grantTtlMs !== undefined ? { grant_ttl_ms: input.grantTtlMs } : {}),
       ...(input.targetLevel !== undefined ? { target_level: input.targetLevel } : {}),
       ...(input.credentialKind !== undefined ? { credential_kind: input.credentialKind } : {}),
       ...(input.credentialId !== undefined ? { credential_id: input.credentialId } : {}),
@@ -1071,6 +1078,45 @@ export class CoreBridgeSession {
         : {}),
       ...(typeof p.otpauth_uri === "string" ? { otpauthUri: p.otpauth_uri } : {}),
       ...(typeof p.new_fencing_epoch === "number" ? { newFencingEpoch: p.new_fencing_epoch } : {}),
+      ...(typeof p.ledger_seq === "number" ? { ledgerSeq: p.ledger_seq } : {}),
+      ...(typeof p.ledger_hash === "string" ? { ledgerHash: p.ledger_hash } : {}),
+    };
+  }
+
+  async listGrants(input: CoreGrantListRequest = {}): Promise<CoreGrantListResponse> {
+    const frame = await this.#request("grant.list", {
+      ...(input.projectId !== undefined ? { project_id: input.projectId } : {}),
+      ...(input.scope !== undefined ? { scope: input.scope } : {}),
+      ...(input.includeRevoked !== undefined ? { include_revoked: input.includeRevoked } : {}),
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "grant.list response missing payload");
+    }
+    const p = frame.payload;
+    const rawGrants = Array.isArray(p.grants) ? p.grants : [];
+    return {
+      grants: rawGrants.map((entry) => decodeGrantSummary(entry, "grant.list")),
+      fencingEpoch: readNumber(p, "fencing_epoch", "grant.list"),
+    };
+  }
+
+  async revokeGrant(
+    input: CoreGrantRevokeRequest,
+  ): Promise<Omit<CoreGrantRevokeResult, "restartedSessionIds">> {
+    const frame = await this.#request("grant.revoke", {
+      ...(input.projectId !== undefined ? { project_id: input.projectId } : {}),
+      ...(input.grantId !== undefined ? { grant_id: input.grantId } : {}),
+      ...(input.principalId !== undefined ? { principal_id: input.principalId } : {}),
+      ...(input.reason !== undefined ? { reason: input.reason } : {}),
+    });
+    if (!isRecord(frame.payload)) {
+      throw new CoreBridgeError("malformed_response", "grant.revoke response missing payload");
+    }
+    const p = frame.payload;
+    const rawRevoked = Array.isArray(p.revoked_grants) ? p.revoked_grants : [];
+    return {
+      revokedGrants: rawRevoked.map((entry) => decodeGrantSummary(entry, "grant.revoke")),
+      fencingEpoch: readNumber(p, "fencing_epoch", "grant.revoke"),
       ...(typeof p.ledger_seq === "number" ? { ledgerSeq: p.ledger_seq } : {}),
       ...(typeof p.ledger_hash === "string" ? { ledgerHash: p.ledger_hash } : {}),
     };
@@ -1671,5 +1717,30 @@ const decodeCoreInboxSnapshot = (p: Record<string, unknown>): CoreInboxSnapshot 
     unknownOutcomes,
     expiredItems,
     recentOutcomes,
+  };
+};
+
+const decodeGrantSummary = (value: unknown, ctx: string): CoreGrantSummary => {
+  if (!isRecord(value)) {
+    throw new CoreBridgeError("malformed_response", `${ctx} grant summary entry invalid`);
+  }
+  return {
+    grantId: readString(value, "grant_id", ctx),
+    logicalOperationId: readString(value, "logical_operation_id", ctx),
+    projectId: readString(value, "project_id", ctx),
+    effectClass: readString(value, "effect_class", ctx),
+    exactTarget: readString(value, "exact_target", ctx),
+    principalId: readString(value, "principal_id", ctx),
+    missionId: readString(value, "mission_id", ctx),
+    scope: readString(value, "scope", ctx),
+    ...(typeof value.approval_level === "string"
+      ? { approvalLevel: value.approval_level as ApprovalLevel }
+      : {}),
+    fencingEpoch: readNumber(value, "fencing_epoch", ctx),
+    ...(typeof value.expires_at_ms === "number" ? { expiresAtMs: value.expires_at_ms } : {}),
+    dispatchedCount: readNumber(value, "dispatched_count", ctx),
+    consumedChildCount: readNumber(value, "consumed_child_count", ctx),
+    revoked: Boolean(value.revoked),
+    createdSeq: readNumber(value, "created_seq", ctx),
   };
 };

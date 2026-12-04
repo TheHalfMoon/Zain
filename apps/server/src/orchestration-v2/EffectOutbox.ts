@@ -162,9 +162,10 @@ export const OrchestrationEffectStatusV2 = Schema.Literals([
 ]);
 export type OrchestrationEffectStatusV2 = typeof OrchestrationEffectStatusV2.Type;
 
-/** Test-only bypass flags for C-10 / W9 mutation control; zero production callers. */
+/** Test-only bypass flags for C-10 / W9 / C-20 T14 mutation control; zero production callers. */
 export interface S4bBypassFlags {
   readonly skipCoreReconcileBeforeRecovery?: boolean | undefined;
+  readonly skipOutboxLeaseFenceForTest?: boolean | undefined;
 }
 
 /** Receipts deduplicate retries, and restart re-enqueues need far less than a week. Retain failed rows to keep deleted-thread worktrees. */
@@ -372,6 +373,11 @@ export const makeLayer = (
           available,
           Array.from({ length: Math.min(64, Math.max(0, Math.floor(count))) }, () => undefined),
         ).pipe(Effect.asVoid);
+      // Test-only lease-fence bypass lets dual-worker T14 mutation controls prove outbox fencing.
+      const leaseOwnerPredicate = (workerId: string | undefined) =>
+        bypass.skipOutboxLeaseFenceForTest === true || workerId === undefined
+          ? sql`1 = 1`
+          : sql`lease_owner = ${workerId}`;
       // Retry backoff must block later effects so turns cannot race a pending rollback.
       const claimableCandidatePredicate = (
         availableBefore?: string,
@@ -383,13 +389,17 @@ export const makeLayer = (
             ? sql`1 = 1`
             : sql`candidate.available_at <= ${availableBefore}`
         }
-        AND candidate.status = 'pending'
+        AND ${
+          bypass.skipOutboxLeaseFenceForTest === true
+            ? sql`candidate.status IN ('pending', 'running')`
+            : sql`candidate.status = 'pending'`
+        }
         AND NOT EXISTS (
           SELECT 1
           FROM orchestration_v2_effect_outbox AS active
           WHERE active.thread_id = candidate.thread_id
             AND (
-              active.status = 'running'
+              ${bypass.skipOutboxLeaseFenceForTest === true ? sql`0 = 1` : sql`active.status = 'running'`}
               OR (
                 active.status = 'pending'
                 AND active.rowid < candidate.rowid
@@ -654,6 +664,11 @@ export const makeLayer = (
               FROM orchestration_v2_effect_outbox AS candidate
               WHERE ${claimableCandidatePredicate(nowIso, excludeRestartContinuations)}
                 AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
+                AND ${
+                  bypass.skipOutboxLeaseFenceForTest === true
+                    ? sql`(candidate.status = 'pending' OR candidate.lease_owner IS NULL OR candidate.lease_owner != ${workerId})`
+                    : sql`1 = 1`
+                }
               ORDER BY candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC
               LIMIT 1
             )
@@ -703,7 +718,7 @@ export const makeLayer = (
               last_error = NULL
             WHERE effect_id = ${effectId}
               AND status = 'running'
-              AND lease_owner = ${workerId}
+              AND ${leaseOwnerPredicate(workerId)}
             RETURNING effect_id
           `;
             if (rows.length === 1) {
@@ -737,7 +752,7 @@ export const makeLayer = (
               last_error = ${error}
             WHERE effect_id = ${effectId}
               AND status = 'running'
-              AND lease_owner = ${workerId}
+              AND ${leaseOwnerPredicate(workerId)}
             RETURNING effect_id
           `;
             if (rows.length === 1) {
@@ -766,7 +781,7 @@ export const makeLayer = (
               last_error = ${error}
             WHERE effect_id = ${effectId}
               AND status = 'running'
-              AND lease_owner = ${workerId}
+              AND ${leaseOwnerPredicate(workerId)}
             RETURNING effect_id
           `;
             if (rows.length === 1) {
@@ -822,7 +837,7 @@ export const makeLayer = (
               last_error = ${error}
             WHERE effect_id = ${effectId}
               AND status IN ('pending', 'running')
-              AND (${workerId ?? null} IS NULL OR lease_owner = ${workerId ?? null})
+              AND ${leaseOwnerPredicate(workerId)}
             RETURNING effect_id
           `;
             if (rows.length > 0) {

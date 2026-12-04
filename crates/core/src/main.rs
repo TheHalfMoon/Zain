@@ -122,6 +122,12 @@ fn outbound_envelope_meta(
             ::zain_contracts::ResponseEnvelope::CoreModeOp(f) => {
                 Some((f.protocol_version, f.principal, f.launch_id))
             }
+            ::zain_contracts::ResponseEnvelope::GrantList(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
+            ::zain_contracts::ResponseEnvelope::GrantRevoke(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
         },
         ::zain_contracts::ProtocolEnvelope::Event(event) => match event {
             ::zain_contracts::EventEnvelope::ObserveHealth(f) => {
@@ -208,6 +214,7 @@ fn core_state(
         ::zain_contracts::Capability::CoreModeManage,
         ::zain_contracts::Capability::LedgerAnchor,
         ::zain_contracts::Capability::InboxQuery,
+        ::zain_contracts::Capability::GrantManage,
     ])
     .expect("V2 capability set must remain within the frozen protocol budget");
     let profile = ::zain_core::CoreProfile::with_v2_capabilities(
@@ -285,6 +292,12 @@ fn request_header(
             (f.protocol_version, f.principal, f.launch_id, f.request_id)
         }
         ::zain_contracts::RequestEnvelope::CoreModeOp(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
+        ::zain_contracts::RequestEnvelope::GrantList(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
+        ::zain_contracts::RequestEnvelope::GrantRevoke(f) => {
             (f.protocol_version, f.principal, f.launch_id, f.request_id)
         }
     }
@@ -632,6 +645,38 @@ fn handle_external_request(
             .map_err(map_effect_err)?;
             Ok((
                 ::zain_contracts::ResponseEnvelope::CoreModeOp(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
+            ))
+        }
+        ::zain_core::PendingPayload::GrantList(payload) => {
+            let resp = ::zain_core::list_grants(store, fencing_epoch, payload)
+                .map_err(map_effect_err)?;
+            Ok((
+                ::zain_contracts::ResponseEnvelope::GrantList(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
+            ))
+        }
+        ::zain_core::PendingPayload::GrantRevoke(payload) => {
+            let resp = ::zain_core::revoke_grants(store, fencing_epoch, payload, principal_wire)
+                .map_err(map_effect_err)?;
+            Ok((
+                ::zain_contracts::ResponseEnvelope::GrantRevoke(
                     ::zain_contracts::ResponseFields {
                         protocol_version: pv,
                         principal,

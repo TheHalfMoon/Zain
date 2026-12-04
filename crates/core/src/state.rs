@@ -6,7 +6,8 @@ use zain_contracts::{
     CoreModeRequestPayload, CoreReqId, CoverageEvaluateRequestPayload,
     CoverageRecordContextRequestPayload, EffectDispatchRequestPayload, EffectProposeRequestPayload,
     EffectReconcileRequestPayload, EffectReportRequestPayload, EventEnvelope, EventFields,
-    FencingEpoch, HealthObservationEventPayload, HealthResponsePayload, HealthStatus,
+    FencingEpoch, GrantListRequestPayload, GrantRevokeRequestPayload, HealthObservationEventPayload,
+    HealthResponsePayload, HealthStatus,
     IdReplayError, IdReplayGuard, LedgerAnchorRequestPayload, LedgerExportRequestPayload,
     LedgerVerifyRequestPayload, ObserveHealthResponsePayload, OpenDispatchesRequestPayload,
     PolicySetRequestPayload, Principal, ProtocolVersion, RequestEnvelope, ResponseEnvelope,
@@ -94,6 +95,8 @@ enum OperationKind {
     CoverageEvaluate,
     ApprovalOp,
     CoreModeOp,
+    GrantList,
+    GrantRevoke,
 }
 
 impl OperationKind {
@@ -111,6 +114,8 @@ impl OperationKind {
                 | Self::CoverageEvaluate
                 | Self::ApprovalOp
                 | Self::CoreModeOp
+                | Self::GrantList
+                | Self::GrantRevoke
         )
     }
 
@@ -135,6 +140,8 @@ impl OperationKind {
                 | Self::CoverageEvaluate
                 | Self::ApprovalOp
                 | Self::CoreModeOp
+                | Self::GrantList
+                | Self::GrantRevoke
         )
     }
 }
@@ -156,6 +163,8 @@ pub enum PendingPayload {
     CoverageEvaluate(CoverageEvaluateRequestPayload),
     ApprovalOp(ApprovalRequestPayload),
     CoreModeOp(CoreModeRequestPayload),
+    GrantList(GrantListRequestPayload),
+    GrantRevoke(GrantRevokeRequestPayload),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -876,6 +885,22 @@ fn extract_request_parts(
             fields.request_id,
             OperationKind::CoreModeOp,
             PendingPayload::CoreModeOp(fields.payload),
+        ),
+        RequestEnvelope::GrantList(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::GrantList,
+            PendingPayload::GrantList(fields.payload),
+        ),
+        RequestEnvelope::GrantRevoke(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::GrantRevoke,
+            PendingPayload::GrantRevoke(fields.payload),
         ),
     }
 }

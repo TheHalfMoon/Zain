@@ -1,5 +1,6 @@
 import {
   BUILTIN_PERMISSION_TOOLS,
+  type CoreGrantSummary,
   type CorePermissionMode,
   DEFAULT_CORE_PERMISSION_MODE,
   isManagedSettingPath,
@@ -12,9 +13,11 @@ import { firstManagedDenial } from "../../state/managedPolicy";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { revokePersistentCoreGrant, usePersistentCoreGrants } from "./coreGrantsClient";
 import {
   addCustomPermissionRule,
   CORE_PERMISSION_MODE_OPTIONS,
+  formatPersistentGrantDetails,
   getBuiltinToolRuleEffect,
   listCustomPermissionRules,
   managedCorePermissionModeDenial,
@@ -79,6 +82,10 @@ export function PermissionSettingsSection() {
   const [scopeFilter, setScopeFilter] = useState("");
   const [customEffect, setCustomEffect] = useState<PermissionToolRuleEffect>("ask");
   const [customError, setCustomError] = useState<string | null>(null);
+  const { grants: persistentGrants, loadError } = usePersistentCoreGrants();
+  const [revokingGrantId, setRevokingGrantId] = useState<string | null>(null);
+  const [grantsError, setGrantsError] = useState<string | null>(null);
+  const displayedError = grantsError ?? loadError;
 
   const effectiveMode = resolveEffectiveCorePermissionMode(settings);
   const currentModeOption =
@@ -111,6 +118,22 @@ export function PermissionSettingsSection() {
     setEffectClassPrefix("");
     setTargetContains("");
     setScopeFilter("");
+  };
+
+  const handleRevokePersistentGrant = async (grant: CoreGrantSummary) => {
+    setRevokingGrantId(grant.grantId);
+    setGrantsError(null);
+    try {
+      await revokePersistentCoreGrant({
+        projectId: grant.projectId,
+        grantId: grant.grantId,
+        reason: "settings_revoke",
+      });
+    } catch (error) {
+      setGrantsError(error instanceof Error ? error.message : "Failed to revoke persistent grant.");
+    } finally {
+      setRevokingGrantId(null);
+    }
   };
 
   return (
@@ -360,6 +383,49 @@ export function PermissionSettingsSection() {
               ))}
             </ul>
           ) : null}
+        </div>
+      </SettingsRow>
+
+      <SettingsRow
+        title="Standing & persistent grants"
+        description="Hardware-verified persistent approvals (A1 or A2). Revoking immediately ends cached provider reuse and restarts active sessions on the next turn."
+      >
+        <div className="space-y-2">
+          {displayedError ? (
+            <p role="alert" className="text-xs text-destructive">
+              {displayedError}
+            </p>
+          ) : null}
+          {displayedError === null && persistentGrants.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No active persistent grants.</p>
+          ) : persistentGrants.length === 0 ? null : (
+            <ul className="divide-y divide-border/60 rounded-md border border-border/70">
+              {persistentGrants.map((grant) => {
+                const formatted = formatPersistentGrantDetails(grant);
+                return (
+                  <li
+                    key={grant.grantId}
+                    className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="truncate font-mono text-foreground">{formatted.title}</p>
+                      <p className="truncate text-muted-foreground">{formatted.subtitle}</p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={revokingGrantId === grant.grantId}
+                      aria-label={`Revoke persistent grant ${grant.grantId}`}
+                      onClick={() => void handleRevokePersistentGrant(grant)}
+                    >
+                      Revoke
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
       </SettingsRow>
     </SettingsSection>

@@ -85,9 +85,13 @@ describe("AcpClientTerminals", () => {
         environmentForSession: () => ({ T3_ACP_MCP_NODE: "mailbox-probe" }),
       });
       yield* Effect.addFinalizer(() => terminals.disposeAll);
+      const shellCommand =
+        HostProcess.Platform.defaultValue() === "win32"
+          ? `echo %T3_ACP_MCP_NODE%| "${process.execPath}" -e "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>process.stdout.write(s.trim().toUpperCase()))"`
+          : 'printf "%s\\n" "$T3_ACP_MCP_NODE" | tr a-z A-Z';
       const terminal = yield* terminals.create({
         sessionId: "devin",
-        command: 'printf "%s\\n" "$T3_ACP_MCP_NODE" | tr a-z A-Z',
+        command: shellCommand,
       });
       const exit = yield* terminals.waitForExit({ sessionId: "devin", ...terminal });
       const output = yield* terminals.output({ sessionId: "devin", ...terminal });
