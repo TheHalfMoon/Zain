@@ -52,6 +52,7 @@ export * from "./threadTitle.ts";
 export * from "./zainProjectFile.ts";
 export * from "./editor.ts";
 export * from "./editorCompletion.ts";
+export * from "./codeIndex.ts";
 export * from "./project.ts";
 export * from "./filesystem.ts";
 export * from "./agentSessions.ts";

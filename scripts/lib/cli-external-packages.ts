@@ -14,6 +14,9 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "utf-8-validate",
   // Loaded via createRequire in outboundHttp.ts on Node 26+ to pin fetch to HTTP/1.1.
   "undici",
+  // Loaded via createRequire with on-disk .wasm runtimes and grammars (Z-28).
+  "web-tree-sitter",
+  "@repomix/tree-sitter-wasms",
 ] as const;
 
 // Optional user-supplied SDKs kept unbundled at build time and excluded from staged server assets.

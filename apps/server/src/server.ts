@@ -34,6 +34,8 @@ import * as ModelRouteGate from "./modelGateway/ModelRouteGate.ts";
 import * as CodeReviewStore from "./persistence/CodeReviewStore.ts";
 import { CodeReviewBypassService } from "./review/CodeReviewBypassService.ts";
 import * as CodeReviewHttp from "./review/CodeReviewHttp.ts";
+import * as CodeIndexHttp from "./codeIndex/CodeIndexHttp.ts";
+import * as LocalCodeIndexService from "./codeIndex/LocalCodeIndexService.ts";
 import * as EditorCompletionHttp from "./modelGateway/EditorCompletionHttp.ts";
 import * as LocalEditorCompletionService from "./modelGateway/LocalEditorCompletionService.ts";
 import * as CodeReviewService from "./review/CodeReviewService.ts";
@@ -479,6 +481,8 @@ const layerKnownWorkspaces = KnownWorkspaces.layer.pipe(
   Layer.provide(layerGitVcsDriver),
 );
 
+const layerLocalCodeIndex = LocalCodeIndexService.layer.pipe(Layer.provide(layerKnownWorkspaces));
+
 const layerReview = ReviewService.layer.pipe(
   Layer.provideMerge(layerKnownWorkspaces),
   Layer.provideMerge(layerGitVcsDriver),
@@ -694,6 +698,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
 ).pipe(
   Layer.provideMerge(layerOrchestrationApplication),
+  Layer.provideMerge(layerLocalCodeIndex),
   Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
   Layer.provideMerge(Layer.merge(ProjectStore.layer, ThreadSearch.layer)),
   Layer.provideMerge(SecretResolver.layer),
@@ -833,6 +838,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerOtlpTracesProxyRoute,
     CoreApprovalHttp.layer,
     CodeReviewHttp.layer.pipe(Layer.provide(layerCodeReviewRuntime)),
+    CodeIndexHttp.layer,
     EditorCompletionHttp.layer.pipe(
       Layer.provide(LocalEditorCompletionService.layer.pipe(Layer.provide(layerKnownWorkspaces))),
     ),

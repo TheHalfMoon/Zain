@@ -6,10 +6,8 @@
  * latency tracking with GATE-PERF-07 (>600 ms p50) auto-disable, and request cancellation.
  */
 
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import * as NodeUtil from "node:util";
 
 import {
   GATE_PERF_07_P50_THRESHOLD_MS,
@@ -28,8 +26,23 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 
+import {
+  compileIgnoreFileMatcher,
+  filterGitIgnoredBatch,
+  isSensitiveRelativePath,
+  normalizeWorkspaceRelativePath,
+} from "../codeIndex/CodeIndexIgnorePolicy.ts";
+import {
+  makeCodeIndexProcessExecutor,
+  type CodeIndexProcessExecutor,
+} from "../codeIndex/CodeIndexProcessExecutor.ts";
+import {
+  LocalCodeIndexService,
+  type LocalCodeIndexServiceShape,
+} from "../codeIndex/LocalCodeIndexService.ts";
 import * as ServerConfig from "../config.ts";
 import { isWithinRoot, KnownWorkspaces } from "../workspace/KnownWorkspaces.ts";
 import { isFilesystemRoot } from "../worktreesDirectory.ts";
@@ -63,8 +76,6 @@ import {
   type LocalOpenAiCompatibleRoute,
   type ModelRouteRecord,
 } from "./ModelRouteRegistry.ts";
-
-const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
 
 const MAX_PREFIX_CHARS = 4_000;
 const MAX_SUFFIX_CHARS = 1_500;
@@ -108,6 +119,8 @@ export interface LocalEditorCompletionOptions {
   readonly defaultModel?: string;
   readonly localBindingCacheTtlMs?: number;
   readonly modelDiscoveryCacheTtlMs?: number;
+  readonly codeIndexService?: LocalCodeIndexServiceShape;
+  readonly processExecutor?: CodeIndexProcessExecutor;
   /** Test-only mutation-control switches for negative guard verification. */
   readonly bypassForTest?: {
     readonly disableRouteAuthGuard?: boolean;
@@ -133,204 +146,24 @@ export class LocalEditorCompletionService extends Context.Service<
   LocalEditorCompletionServiceShape
 >()("zain/modelGateway/LocalEditorCompletionService") {}
 
-const SENSITIVE_BASENAME_PATTERNS: ReadonlyArray<RegExp> = [
-  /^\.env(\..+)?$/i,
-  /\.(pem|key|pfx|p12|jks|keystore|kdbx)$/i,
-  /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
-  /^\.(npmrc|pypirc|netrc|git-credentials)$/i,
-  /^(credentials|secrets?)\.(json|ya?ml|toml|ini|txt)$/i,
-];
-
-const SENSITIVE_PATH_PATTERNS: ReadonlyArray<RegExp> = [
-  /(^|\/)\.git(\/|$)/i,
-  /(^|\/)\.ssh(\/|$)/i,
-  /(^|\/)\.aws\/credentials$/i,
-  /(^|\/)\.docker\/config\.json$/i,
-];
-
-function expandOptionalDoubleStarVariants(pattern: string): ReadonlyArray<string> {
-  const collapsed = pattern.replace(/\*{3,}/gu, "**").replace(/(?:\/\*\*)+(?=\/|$)/gu, "/**");
-  const parts = collapsed.split("/**/");
-  if (parts.length <= 1 || parts.length > 4) {
-    return [collapsed];
-  }
-  let acc: Array<string> = [parts[0]!];
-  for (let i = 1; i < parts.length; i += 1) {
-    const nextPart = parts[i]!;
-    const next: Array<string> = [];
-    for (const prefix of acc) {
-      next.push(`${prefix}/**/${nextPart}`);
-      next.push(`${prefix}/${nextPart}`);
-    }
-    acc = next;
-  }
-  return acc;
-}
-
-/**
- * Linear-time two-pointer glob matcher supporting `*`, `**`, and `?` without ReDoS backtracking.
- */
-function matchWildcardSegment(pattern: string, text: string, singleSegmentStar: boolean): boolean {
-  let pIdx = 0;
-  let tIdx = 0;
-  let starPatIdx = -1;
-  let starTextIdx = 0;
-  const pLower = pattern.toLowerCase();
-  const tLower = text.toLowerCase();
-
-  while (tIdx < tLower.length) {
-    const pCh = pLower[pIdx];
-    const tCh = tLower[tIdx]!;
-    if (pIdx < pLower.length && (pCh === tCh || (pCh === "?" && tCh !== "/"))) {
-      pIdx += 1;
-      tIdx += 1;
-    } else if (pIdx < pLower.length && pCh === "*") {
-      const isDoubleStar = pLower[pIdx + 1] === "*";
-      if (!isDoubleStar && singleSegmentStar && tCh === "/") {
-        if (starPatIdx !== -1 && (!singleSegmentStar || tLower[starTextIdx] !== "/")) {
-          pIdx = starPatIdx + 1;
-          starTextIdx += 1;
-          tIdx = starTextIdx;
-        } else {
-          return false;
-        }
-      } else {
-        starPatIdx = pIdx;
-        starTextIdx = tIdx;
-        pIdx += isDoubleStar ? 2 : 1;
-      }
-    } else if (starPatIdx !== -1) {
-      const starWasDouble = pLower[starPatIdx + 1] === "*";
-      if (!starWasDouble && singleSegmentStar && tLower[starTextIdx] === "/") {
-        return false;
-      }
-      pIdx = starPatIdx + (starWasDouble ? 2 : 1);
-      starTextIdx += 1;
-      tIdx = starTextIdx;
-    } else {
-      return false;
-    }
-  }
-
-  while (pIdx < pLower.length && pLower[pIdx] === "*") {
-    pIdx += 1;
-  }
-  return pIdx === pLower.length;
-}
-
-function compileIgnoreRule(rawLine: string): ((posixRelPath: string) => boolean) | null {
-  const line = rawLine.trim();
-  if (line.length === 0 || line.startsWith("#") || line.startsWith("!") || line.length > 256) {
-    return null;
-  }
-  const normalized = line
-    .replaceAll("\\", "/")
-    .replace(/\*{3,}/gu, "**")
-    .replace(/(?:\/\*\*)+(?=\/|$)/gu, "/**");
-  const dirOnly = normalized.endsWith("/");
-  const core = dirOnly ? normalized.slice(0, -1) : normalized;
-  const anchored = core.startsWith("/");
-  const cleaned = anchored ? core.slice(1) : core;
-  if (cleaned.length === 0) return null;
-
-  const hasSlash = anchored || cleaned.includes("/");
-  const cleanedVariants = expandOptionalDoubleStarVariants(cleaned);
-
-  return (posixRelPath: string) => {
-    const target = posixRelPath.replace(/^\/+/u, "");
-    if (!hasSlash) {
-      // Unanchored single-segment pattern (e.g. "ignored-dir/", "ignored-dir", "*.secret")
-      // matches root-level files/directories and arbitrarily nested occurrences.
-      for (const variant of cleanedVariants) {
-        if (matchWildcardSegment(variant, target, true)) return true;
-        if (matchWildcardSegment(`${variant}/**`, target, false)) return true;
-        if (!dirOnly && matchWildcardSegment(`**/${variant}`, target, false)) return true;
-        if (matchWildcardSegment(`**/${variant}/**`, target, false)) return true;
-      }
-      return false;
-    }
-    for (const variant of cleanedVariants) {
-      if (matchWildcardSegment(variant, target, false)) return true;
-      if (matchWildcardSegment(`${variant}/**`, target, false)) return true;
-    }
-    return false;
-  };
-}
-
-function matchesZainIgnore(cwd: string, posixRelPath: string): boolean {
-  const ignoreFile = NodePath.join(cwd, ".zainignore");
-  if (!NodeFS.existsSync(ignoreFile)) return false;
-  let content = "";
-  try {
-    content = NodeFS.readFileSync(ignoreFile, "utf8");
-  } catch {
-    return false;
-  }
-  const lines = content.split(/\r?\n/u).slice(0, 500);
-  for (const rawLine of lines) {
-    const matcher = compileIgnoreRule(rawLine);
-    if (matcher && matcher(posixRelPath)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-async function isGitIgnoredPath(cwd: string, posixRelPath: string): Promise<boolean> {
-  if (!cwd || !NodeFS.existsSync(cwd)) return false;
-  try {
-    await execFileAsync("git", ["-C", cwd, "check-ignore", "-q", "--", posixRelPath], {
-      timeout: 1_500,
-      windowsHide: true,
-    });
-    // Exit code 0 explicitly means ignored by git rules.
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function isSensitiveOrIgnoredEditorPath(
   relativePath: string,
   cwd?: string,
+  executor?: CodeIndexProcessExecutor,
 ): Promise<boolean> {
-  const rawTrimmed = relativePath.trim();
-  const slashReplaced = rawTrimmed.replaceAll("\\", "/");
-  if (
-    slashReplaced.length === 0 ||
-    slashReplaced.length > 1024 ||
-    /[\u0000-\u001f]/u.test(slashReplaced) ||
-    slashReplaced.startsWith("/") ||
-    slashReplaced.endsWith("/") ||
-    isNetworkPath(rawTrimmed) ||
-    /^[a-z]:/iu.test(slashReplaced)
-  ) {
-    return true;
-  }
-  const posix = NodePath.posix.normalize(slashReplaced);
-  if (
-    posix.length === 0 ||
-    posix === "." ||
-    posix === ".." ||
-    posix.startsWith("../") ||
-    posix.startsWith("/")
-  ) {
-    return true;
-  }
-  const segments = posix.split("/").filter((s) => s.length > 0);
-  if (segments.length === 0 || segments.includes("..")) {
-    return true;
-  }
-  const basename = segments[segments.length - 1] ?? "";
-  if (SENSITIVE_BASENAME_PATTERNS.some((pattern) => pattern.test(basename))) {
-    return true;
-  }
-  if (SENSITIVE_PATH_PATTERNS.some((pattern) => pattern.test(posix))) {
+  const posix = normalizeWorkspaceRelativePath(relativePath);
+  if (posix === null || isSensitiveRelativePath(posix)) {
     return true;
   }
   if (cwd && NodeFS.existsSync(cwd)) {
-    if (matchesZainIgnore(cwd, posix)) return true;
-    if (await isGitIgnoredPath(cwd, posix)) return true;
+    const matchesZainIgnore = compileIgnoreFileMatcher(NodePath.join(cwd, ".zainignore"));
+    if (matchesZainIgnore(posix)) return true;
+    const gitIgnored = await filterGitIgnoredBatch(
+      cwd,
+      [posix],
+      executor ?? makeCodeIndexProcessExecutor(),
+    );
+    if (gitIgnored.has(posix)) return true;
   }
   return false;
 }
@@ -728,7 +561,13 @@ export function createLocalEditorCompletionService(
       };
     }
 
-    if (await isSensitiveOrIgnoredEditorPath(input.relativePath, workspaceCheck.cwd)) {
+    if (
+      await isSensitiveOrIgnoredEditorPath(
+        input.relativePath,
+        workspaceCheck.cwd,
+        options.processExecutor,
+      )
+    ) {
       return {
         suggestion: "",
         skippedReason: "ignored_or_sensitive_path",
@@ -977,7 +816,13 @@ export function createLocalEditorCompletionService(
       });
     }
 
-    if (await isSensitiveOrIgnoredEditorPath(input.relativePath, workspaceCheck.cwd)) {
+    if (
+      await isSensitiveOrIgnoredEditorPath(
+        input.relativePath,
+        workspaceCheck.cwd,
+        options.processExecutor,
+      )
+    ) {
       throw new EditorCompletionError({
         code: "SENSITIVE_OR_IGNORED_PATH",
         detail: `Refused inline edit on sensitive or ignored file '${input.relativePath}'.`,
@@ -1055,6 +900,31 @@ export function createLocalEditorCompletionService(
     const cleanSuffix = sanitizePromptSegment(input.suffix, MAX_SUFFIX_CHARS, false);
     const cleanInstruction = sanitizePromptSegment(input.instruction.trim(), 1_000, false);
 
+    let relatedWorkspaceContext = "";
+    const normalizedRelPath = normalizeWorkspaceRelativePath(input.relativePath);
+    if (
+      workspaceCheck.cwd !== undefined &&
+      options.codeIndexService !== undefined &&
+      options.codeIndexService.hasBuiltIndex(workspaceCheck.cwd)
+    ) {
+      const ctxQuery = `${cleanInstruction}\n${cleanSelection.slice(0, 400)}`.trim();
+      if (ctxQuery.length > 0) {
+        const retrieved = await options.codeIndexService
+          .retrieveContext({
+            cwd: workspaceCheck.cwd,
+            query: ctxQuery,
+            ...(normalizedRelPath !== null ? { activeFilePath: normalizedRelPath } : {}),
+            routeId: route.id,
+            contextTokensBudget: 300,
+            maxChunks: 3,
+          })
+          .catch(() => null);
+        if (retrieved && retrieved.formattedPromptBlock.length > 0) {
+          relatedWorkspaceContext = `Related workspace symbols:\n${retrieved.formattedPromptBlock.slice(0, 1_200)}`;
+        }
+      }
+    }
+
     const trimmedBase = route.baseUrl.replace(/\/+$/u, "");
     const started = performance.now();
     let response: Response;
@@ -1078,6 +948,7 @@ export function createLocalEditorCompletionService(
               content: [
                 `File: ${input.relativePath} (${input.languageId})`,
                 `Instruction: ${cleanInstruction}`,
+                ...(relatedWorkspaceContext.length > 0 ? [relatedWorkspaceContext] : []),
                 `<PREFIX>\n${cleanPrefix}\n</PREFIX>`,
                 `<SELECTION>\n${cleanSelection}\n</SELECTION>`,
                 `<SUFFIX>\n${cleanSuffix}\n</SUFFIX>`,
@@ -1162,6 +1033,8 @@ export const layer = Layer.effect(
     const knownWorkspacesOpt = yield* Effect.serviceOption(KnownWorkspaces);
     const pathOpt = yield* Effect.serviceOption(Path.Path);
     const homeOpt = yield* Effect.serviceOption(HostProcess.HomeDirectory);
+    const spawnerOpt = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+    const codeIndexOpt = yield* Effect.serviceOption(LocalCodeIndexService);
     const services = yield* Effect.context<never>();
     const runWithContext = Effect.runPromiseWith(services);
 
@@ -1205,6 +1078,10 @@ export const layer = Layer.effect(
         ...(canUseServerCwdFallback && realServerCwd !== undefined
           ? { defaultCwd: realServerCwd }
           : {}),
+        ...(Option.isSome(codeIndexOpt) ? { codeIndexService: codeIndexOpt.value } : {}),
+        processExecutor: makeCodeIndexProcessExecutor(
+          Option.isSome(spawnerOpt) ? spawnerOpt.value : undefined,
+        ),
         assertAllowedWorkspace,
       }),
     );

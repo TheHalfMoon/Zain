@@ -27,6 +27,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
+import { LocalCodeIndexService } from "../codeIndex/LocalCodeIndexService.ts";
 import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
@@ -184,6 +185,7 @@ export const layer: Layer.Layer<
     const modelRouteGate = yield* ModelRouteGate.ModelRouteGate;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
     const capturedCoreBridge = yield* Effect.serviceOption(CoreBridgeService);
+    const capturedCodeIndex = yield* Effect.serviceOption(LocalCodeIndexService);
 
     const resolveRecreateBase = Effect.fn("ProviderTurnStartService.resolveRecreateBase")(
       function* (cwd: string) {
@@ -919,6 +921,25 @@ export const layer: Layer.Layer<
         restartCancelledWork.length === 0
           ? ""
           : restartCancelledBackgroundWorkNote(restartCancelledWork);
+      const turnWorkspaceCwd = resolvedRuntimePolicy.cwd;
+      const codeIndexContext =
+        Option.isSome(capturedCodeIndex) &&
+        !goalCommand &&
+        !noteContinuation &&
+        turnWorkspaceCwd !== null &&
+        message.text.trim().length > 0 &&
+        capturedCodeIndex.value.hasBuiltIndex(turnWorkspaceCwd)
+          ? yield* Effect.tryPromise(() =>
+              capturedCodeIndex.value.retrieveContext({
+                cwd: turnWorkspaceCwd,
+                query: message.text,
+                maxChunks: 5,
+              }),
+            ).pipe(
+              Effect.map((result) => result.formattedPromptBlock),
+              Effect.orElseSucceed(() => ""),
+            )
+          : "";
       const tokenCap = yield* handoffTokenCapConfig.pipe(
         Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
       );
@@ -1649,7 +1670,8 @@ export const layer: Layer.Layer<
             sideChatHandoff === undefined || compact || goalCommand
               ? ""
               : sideChatHandoff.summaryText;
-          const context = [delivery.context, sideChatContext, restartNote]
+          const activeCodeIndexContext = compact || goalCommand ? "" : codeIndexContext;
+          const context = [delivery.context, sideChatContext, activeCodeIndexContext, restartNote]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
@@ -1716,6 +1738,7 @@ export const layer: Layer.Layer<
         effectiveHandoffs.length === 0 &&
         retryHandoff.length === 0 &&
         sideChatHandoff === undefined &&
+        codeIndexContext === "" &&
         restartNote === "" &&
         !noteContinuation
           ? session

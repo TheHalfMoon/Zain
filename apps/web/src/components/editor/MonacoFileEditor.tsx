@@ -1,7 +1,8 @@
-import type { CodeReviewFinding, EnvironmentId } from "@thehalfmoon/contracts";
+import type { CodeIndexSymbol, CodeReviewFinding, EnvironmentId } from "@thehalfmoon/contracts";
 import * as monaco from "monaco-editor";
 import { useEffect, useRef, useState } from "react";
 
+import { fetchCodeIndexFileSymbols, notifyCodeIndexUpdate } from "./codeIndexClient";
 import { requestEditorFimCompletion } from "./editorCompletionClient";
 import type { MonacoLspBridge } from "./lspBridgeTypes";
 import { MonacoInlineEditBar } from "./MonacoInlineEditBar";
@@ -23,6 +24,43 @@ import { setProjectFileQueryData } from "../files/projectFilesQueryState";
 const ZAIN_REVIEW_MARKER_OWNER = "zain-code-review";
 const TEXT_ENCODER = new TextEncoder();
 const EMPTY_FINDINGS: ReadonlyArray<CodeReviewFinding> = [];
+const SYMBOL_INDEX_LANGUAGE_IDS = new Set([
+  "typescript",
+  "javascript",
+  "python",
+  "rust",
+  "go",
+  "csharp",
+]);
+
+function mapCodeIndexSymbolKind(kind: CodeIndexSymbol["kind"]): monaco.languages.SymbolKind {
+  switch (kind) {
+    case "function":
+      return monaco.languages.SymbolKind.Function;
+    case "method":
+      return monaco.languages.SymbolKind.Method;
+    case "class":
+      return monaco.languages.SymbolKind.Class;
+    case "interface":
+    case "trait":
+      return monaco.languages.SymbolKind.Interface;
+    case "type":
+      return monaco.languages.SymbolKind.TypeParameter;
+    case "enum":
+      return monaco.languages.SymbolKind.Enum;
+    case "struct":
+      return monaco.languages.SymbolKind.Struct;
+    case "impl":
+    case "namespace":
+      return monaco.languages.SymbolKind.Namespace;
+    case "module":
+      return monaco.languages.SymbolKind.Module;
+    case "constant":
+      return monaco.languages.SymbolKind.Constant;
+    case "variable":
+      return monaco.languages.SymbolKind.Variable;
+  }
+}
 
 export interface MonacoFileEditorHandle {
   applyTextEditForBenchmark(newText: string): void;
@@ -54,6 +92,7 @@ export interface MonacoFileEditorProps {
   readonly allowFimAboveThreshold?: boolean | undefined;
   readonly openInlineEditSignal?: number | undefined;
   readonly onPendingChange: (relativePath: string, pending: boolean) => void;
+  readonly onOpenWorkspaceSymbolSearch?: (() => void) | undefined;
   readonly onRequestLineComment?:
     | ((range: { startLine: number; endLine: number }) => void)
     | undefined;
@@ -200,6 +239,7 @@ export default function MonacoFileEditor({
   allowFimAboveThreshold = false,
   openInlineEditSignal = 0,
   onPendingChange,
+  onOpenWorkspaceSymbolSearch,
   onRequestLineComment,
   onEditorReadyForTest,
 }: MonacoFileEditorProps) {
@@ -234,6 +274,7 @@ export default function MonacoFileEditor({
     lspBridge,
     localFimEnabled,
     allowFimAboveThreshold,
+    onOpenWorkspaceSymbolSearch,
     onRequestLineComment,
     onEditorReadyForTest,
     saveTarget: { environmentId, cwd, relativePath },
@@ -251,6 +292,7 @@ export default function MonacoFileEditor({
       lspBridge,
       localFimEnabled,
       allowFimAboveThreshold,
+      onOpenWorkspaceSymbolSearch,
       onRequestLineComment,
       onEditorReadyForTest,
       saveTarget: { environmentId, cwd, relativePath },
@@ -266,6 +308,7 @@ export default function MonacoFileEditor({
     localFimEnabled,
     lspBridge,
     onEditorReadyForTest,
+    onOpenWorkspaceSymbolSearch,
     onRequestLineComment,
     relativePath,
     resolvedTheme,
@@ -348,8 +391,22 @@ export default function MonacoFileEditor({
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
       run: () => {
         if (latestStateRef.current.effectiveReadOnly) return;
-        flushFileSaveSession(latestStateRef.current.saveTarget);
+        const target = latestStateRef.current.saveTarget;
+        flushFileSaveSession(target);
         latestStateRef.current.lspBridge?.didSave(modelUri.toString());
+        void notifyCodeIndexUpdate({
+          cwd: target.cwd,
+          relativePaths: [target.relativePath],
+        }).catch(() => undefined);
+      },
+    });
+
+    const workspaceSymbolsAction = editor.addAction({
+      id: "zain.openWorkspaceSymbolSearch",
+      label: "Go to Symbol in Workspace",
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyT],
+      run: () => {
+        latestStateRef.current.onOpenWorkspaceSymbolSearch?.();
       },
     });
 
@@ -441,6 +498,55 @@ export default function MonacoFileEditor({
       },
     });
 
+    const documentSymbolDisposable = SYMBOL_INDEX_LANGUAGE_IDS.has(languageId)
+      ? monaco.languages.registerDocumentSymbolProvider(languageId, {
+          displayName: "Zain Tree-Sitter Index",
+          async provideDocumentSymbols(targetModel, token) {
+            if (
+              targetModel.uri.toString() !== modelUri.toString() ||
+              latestStateRef.current.largeFileOptimizations
+            ) {
+              return [];
+            }
+            const target = latestStateRef.current.saveTarget;
+            const abortController = new AbortController();
+            const cancelSub = token.onCancellationRequested(() => {
+              abortController.abort();
+            });
+            try {
+              const result = await fetchCodeIndexFileSymbols(
+                {
+                  cwd: target.cwd,
+                  relativePath: target.relativePath,
+                },
+                abortController.signal,
+              );
+              return result.symbols.map((sym) => {
+                const maxLine = targetModel.getLineCount();
+                const startLine = Math.max(1, Math.min(sym.startLine, maxLine));
+                const endLine = Math.max(startLine, Math.min(sym.endLine, maxLine));
+                const startColumn = Math.max(1, sym.startColumn);
+                const endColumn = Math.max(startColumn, sym.endColumn);
+                const range = new monaco.Range(startLine, startColumn, endLine, endColumn);
+                return {
+                  name: sym.name,
+                  detail: sym.signature,
+                  kind: mapCodeIndexSymbolKind(sym.kind),
+                  tags: [],
+                  range,
+                  selectionRange: range,
+                  ...(sym.containerName ? { containerName: sym.containerName } : {}),
+                };
+              });
+            } catch {
+              return [];
+            } finally {
+              cancelSub.dispose();
+            }
+          },
+        })
+      : null;
+
     initial.onEditorReadyForTest?.({
       applyTextEditForBenchmark(newText: string) {
         if (editor.getRawOptions().readOnly) return;
@@ -478,9 +584,11 @@ export default function MonacoFileEditor({
       setInlineEditTarget(null);
       activeFimAbortRef.current?.abort();
       activeFimAbortRef.current = null;
+      documentSymbolDisposable?.dispose();
       hoverDisposable.dispose();
       inlineEditAction.dispose();
       commentAction.dispose();
+      workspaceSymbolsAction.dispose();
       saveAction.dispose();
       contentSub.dispose();
       decorations.clear();

@@ -44,7 +44,14 @@ import {
   squashAtomCommandFailure,
 } from "@thehalfmoon/client-runtime/state/runtime";
 import { mediaFileReference } from "@thehalfmoon/client-runtime/media-reference";
-import { FolderTree, Globe2, SparklesIcon, Wand2Icon, WrapTextIcon } from "lucide-react";
+import {
+  FolderTree,
+  Globe2,
+  SearchIcon,
+  SparklesIcon,
+  Wand2Icon,
+  WrapTextIcon,
+} from "lucide-react";
 import { Code2, Eye, Table2 } from "lucide";
 import * as Schema from "effect/Schema";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -163,6 +170,11 @@ const MermaidFilePreview = lazy(() =>
   import("./MermaidFilePreview").then((module) => ({ default: module.MermaidFilePreview })),
 );
 const MonacoFileEditor = lazy(() => import("../editor/MonacoFileEditor"));
+const WorkspaceCodeIndexModal = lazy(() =>
+  import("../editor/WorkspaceCodeIndexModal").then((module) => ({
+    default: module.WorkspaceCodeIndexModal,
+  })),
+);
 
 const CodeEditorSurfaceSchema = Schema.Literals(["monaco", "diff-annotate"]);
 const CODE_EDITOR_SURFACE_STORAGE_KEY = "zain.codeEditorSurface";
@@ -1027,6 +1039,14 @@ export default function FilePreviewPanel({
   const editorTelemetry = useEditorCompletionTelemetry();
   const [inlineEditSignal, setInlineEditSignal] = useState(0);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
+  const [codeIndexModalOpen, setCodeIndexModalOpen] = useState(false);
+  const modalRevealSeqRef = useRef(0);
+  const [modalRevealOverride, setModalRevealOverride] = useState<{
+    readonly path: string;
+    readonly line: number;
+    readonly requestSeq: number;
+    readonly baseRevealRequestId: number;
+  } | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -1127,9 +1147,36 @@ export default function FilePreviewPanel({
   );
   const tableDelimiter =
     previewPath && attachment === undefined ? filePreviewDelimiter({ name: previewPath }) : null;
+  const activeModalReveal =
+    modalRevealOverride !== null &&
+    modalRevealOverride.path === relativePath &&
+    (revealLine === null || modalRevealOverride.baseRevealRequestId === revealRequestId)
+      ? modalRevealOverride
+      : null;
+  const effectiveRevealLine = activeModalReveal ? activeModalReveal.line : revealLine;
+  const effectiveRevealRequestId = activeModalReveal
+    ? -activeModalReveal.requestSeq
+    : revealRequestId;
+  const handleOpenPanelFile = (nextPath: string) => {
+    setModalRevealOverride(null);
+    onOpenFile(nextPath);
+  };
+  const handleSelectCodeIndexLocation = (nextPath: string, lineNumber: number) => {
+    modalRevealSeqRef.current += 1;
+    setModalRevealOverride({
+      path: nextPath,
+      line: Math.max(1, lineNumber),
+      requestSeq: modalRevealSeqRef.current,
+      baseRevealRequestId: revealRequestId,
+    });
+    setCodeIndexModalOpen(false);
+    if (nextPath !== relativePath) {
+      onOpenFile(nextPath);
+    }
+  };
   const revealHandled =
-    revealLine === null ||
-    (handledReveal?.path === relativePath && handledReveal.requestId === revealRequestId);
+    effectiveRevealLine === null ||
+    (handledReveal?.path === relativePath && handledReveal.requestId === effectiveRevealRequestId);
   const renderMarkdown = isMarkdown && renderMarkdownPreferred && revealHandled;
   const renderMermaid = isMermaid && renderMermaidPreferred && revealHandled;
   const renderBrowserFile = isPdf || (isHtml && renderBrowserFilePreferred && revealHandled);
@@ -1188,7 +1235,11 @@ export default function FilePreviewPanel({
       : relativePath && attachment === undefined
         ? resolvePathLinkTarget(relativePath, cwd)
         : null;
-  const onFilePostRender = useFileLineReveal(relativePath, revealLine, revealRequestId);
+  const onFilePostRender = useFileLineReveal(
+    relativePath,
+    effectiveRevealLine,
+    effectiveRevealRequestId,
+  );
   // Mounting the file read under the workspace mutation id refetches it after each mutation.
   useAtomMount(
     canReadFiles &&
@@ -1279,7 +1330,22 @@ export default function FilePreviewPanel({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+    <div
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+      onKeyDown={(event) => {
+        if (
+          !isHostFile &&
+          cwd.trim().length > 0 &&
+          (event.ctrlKey || event.metaKey) &&
+          !event.shiftKey &&
+          !event.altKey &&
+          event.key.toLowerCase() === "t"
+        ) {
+          event.preventDefault();
+          setCodeIndexModalOpen(true);
+        }
+      }}
+    >
       {breadcrumbPath !== null && breadcrumbTrail !== null ? (
         <div className={FILE_SURFACE_SUBHEADER_CLASS} data-surface-subheader>
           <ScrollArea
@@ -1295,7 +1361,7 @@ export default function FilePreviewPanel({
                 cwd={cwd}
                 environmentId={environmentId}
                 onNavigateFolder={navigateToFolder}
-                onOpenFile={onOpenFile}
+                onOpenFile={handleOpenPanelFile}
                 projectName={projectName}
                 relativePath={breadcrumbPath}
                 trail={breadcrumbTrail}
@@ -1325,7 +1391,7 @@ export default function FilePreviewPanel({
                 setRenderedPreferred(pressed);
                 setHandledReveal(
                   pressed && relativePath !== null
-                    ? { path: relativePath, requestId: revealRequestId }
+                    ? { path: relativePath, requestId: effectiveRevealRequestId }
                     : null,
                 );
               }}
@@ -1407,6 +1473,16 @@ export default function FilePreviewPanel({
           {canOpenInBrowser ? (
             <FileSurfaceAction label="Open file in preview browser" onPress={handleOpenInBrowser}>
               <Globe2 className="size-3.5" />
+            </FileSurfaceAction>
+          ) : null}
+          {!isHostFile && cwd.trim().length > 0 ? (
+            <FileSurfaceAction
+              label="Workspace symbols and code index (Ctrl+T)"
+              testId="workspace-code-index-open-button"
+              pressed={codeIndexModalOpen}
+              onPress={() => setCodeIndexModalOpen((current) => !current)}
+            >
+              <SearchIcon className="size-3.5" />
             </FileSurfaceAction>
           ) : null}
           {!isHostFile && previewPath !== null ? (
@@ -1509,8 +1585,8 @@ export default function FilePreviewPanel({
               name={relativePath}
               delimiter={renderTable ? tableDelimiter : null}
               workspaceMutationId={workspaceMutationId}
-              revealLine={revealLine}
-              revealRequestId={revealRequestId}
+              revealLine={effectiveRevealLine}
+              revealRequestId={effectiveRevealRequestId}
               wordWrap={wordWrap}
             />
           ) : relativePath &&
@@ -1604,10 +1680,13 @@ export default function FilePreviewPanel({
                     resolvedTheme={resolvedTheme}
                     wordWrap={wordWrap}
                     readOnly
-                    revealLine={revealLine}
-                    revealRequestId={revealRequestId}
+                    revealLine={effectiveRevealLine}
+                    revealRequestId={effectiveRevealRequestId}
                     findings={reviewFindings}
                     onPendingChange={onPendingChange}
+                    {...(!isHostFile && cwd.trim().length > 0
+                      ? { onOpenWorkspaceSymbolSearch: () => setCodeIndexModalOpen(true) }
+                      : {})}
                   />
                 </Suspense>
               ) : (
@@ -1630,13 +1709,16 @@ export default function FilePreviewPanel({
                   byteLength={file.data.byteLength}
                   resolvedTheme={resolvedTheme}
                   wordWrap={wordWrap}
-                  revealLine={revealLine}
-                  revealRequestId={revealRequestId}
+                  revealLine={effectiveRevealLine}
+                  revealRequestId={effectiveRevealRequestId}
                   findings={reviewFindings}
                   localFimEnabled={localFimEnabled}
                   allowFimAboveThreshold={allowFimAboveThreshold}
                   openInlineEditSignal={inlineEditSignal}
                   onPendingChange={onPendingChange}
+                  {...(!isHostFile && cwd.trim().length > 0
+                    ? { onOpenWorkspaceSymbolSearch: () => setCodeIndexModalOpen(true) }
+                    : {})}
                   onRequestLineComment={({ startLine, endLine }) => {
                     const currentText =
                       getOptimisticProjectFileQueryData(environmentId, cwd, relativePath)
@@ -1667,7 +1749,7 @@ export default function FilePreviewPanel({
                   composerDraftTarget={composerDraftTarget}
                   contents={file.data.contents}
                   resolvedTheme={resolvedTheme}
-                  revealRequestId={revealRequestId}
+                  revealRequestId={effectiveRevealRequestId}
                   wordWrap={wordWrap}
                   onPostRender={onFilePostRender}
                   onPendingChange={onPendingChange}
@@ -1689,8 +1771,8 @@ export default function FilePreviewPanel({
                   ? relativePath
                   : trailChildOf(hostFolderPath, breadcrumbTrail ?? hostFolderPath)
               }
-              selectedPathRevealId={revealRequestId}
-              onOpenFile={onOpenFile}
+              selectedPathRevealId={effectiveRevealRequestId}
+              onOpenFile={handleOpenPanelFile}
               workspaceMutationId={workspaceMutationId}
               {...(previewPath && !isMedia && !isPdf
                 ? {
@@ -1704,6 +1786,16 @@ export default function FilePreviewPanel({
           </FileExplorerPane>
         ) : null}
       </div>
+      {codeIndexModalOpen && !isHostFile && cwd.trim().length > 0 ? (
+        <Suspense fallback={null}>
+          <WorkspaceCodeIndexModal
+            cwd={cwd}
+            activeRelativePath={previewPath}
+            onSelectLocation={handleSelectCodeIndexLocation}
+            onClose={() => setCodeIndexModalOpen(false)}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

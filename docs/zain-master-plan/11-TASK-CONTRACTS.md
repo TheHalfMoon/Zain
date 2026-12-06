@@ -686,9 +686,9 @@ freeze applies to governance policy successors (v73+), not to planning documents
 | Evidence for completion | Timing CSV, network capture, ignore-rule test |
 | Security implications | Index must honour ignore rules so secrets in ignored files are not surfaced to models. |
 | Estimate · complexity · risk · tier · cost | 1.5–2.5 pw · M · MEDIUM · T2 · FREE |
-| Blockers | — |
+| Blockers | DONE promotion held on upstream deps F-17, Z-11 reaching DONE. |
 | Parallel group | R1-context |
-| Status | NOT_STARTED |
+| Status | IN_PROGRESS — docs/zain-master-plan/work/Z28_LOCAL_CODE_INDEX_2026-12-04.md and docs/zain-master-plan/work/REVIEW_WAVE2C10_Z28_2026-12-04.md: local ripgrep + tree-sitter symbol index across TS/JS/Py/Rust/Go/C# + trigram prefilter + agent/editor wiring + offline 50k GATE-CTX-01 benchmark (initial 41172.3ms; update median 261.3ms; text median 181.9ms; symbol median 27.95ms; 0 egress; 0 canary hits) + IRP-1 Round 2 PASS_WITH_ADVISORIES (0 P0/P1/P2). |
 | Reference | 06-MODELS-CONTEXT-AND-REVIEW.md §4 |
 
 ### Z-23 — Engineering execution report export (journey J20)

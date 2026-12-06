@@ -57,6 +57,7 @@
       // CLI archive and desktop sidecar stage them from this manifest.
       "ignoreDependencies": [
         "@effect/platform-node-shared",
+        "@repomix/tree-sitter-wasms",
         "@thehalfmoon/web",
         "@napi-rs/keyring",
         "ffi-rs",

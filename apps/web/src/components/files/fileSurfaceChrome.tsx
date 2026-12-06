@@ -62,6 +62,7 @@ export function FileSurfaceAction(props: {
   readonly label: string;
   readonly pressed?: boolean;
   readonly disabled?: boolean;
+  readonly testId?: string | undefined;
   readonly onPress: () => void;
   readonly children: ReactNode;
 }) {
@@ -77,6 +78,7 @@ export function FileSurfaceAction(props: {
               disabled={props.disabled ?? false}
               onClick={props.onPress}
               aria-label={props.label}
+              data-testid={props.testId}
               variant="ghost"
               size="icon-sm"
             >
@@ -89,6 +91,7 @@ export function FileSurfaceAction(props: {
               disabled={props.disabled ?? false}
               onPressedChange={props.onPress}
               aria-label={props.label}
+              data-testid={props.testId}
               variant="ghost"
               size="sm"
             >
