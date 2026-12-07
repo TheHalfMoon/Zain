@@ -39,6 +39,9 @@ pub enum ApiRequest {
         /// Opt in only when this client renders user_response tool calls.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_user_response: bool,
+        /// Per-launch bearer token required by authenticated engine daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auth_token: Option<String>,
     },
 
     /// List sessions visible to this client.
@@ -370,6 +373,23 @@ impl std::fmt::Debug for ApiRequest {
                 .field("env", &"[REDACTED]")
                 .finish();
         }
+        if let Self::Hello {
+            min_version,
+            max_version,
+            client,
+            supports_user_response,
+            auth_token,
+        } = self
+        {
+            return f
+                .debug_struct("Hello")
+                .field("min_version", min_version)
+                .field("max_version", max_version)
+                .field("client", client)
+                .field("supports_user_response", supports_user_response)
+                .field("auth_token", &auth_token.as_ref().map(|_| "[REDACTED]"))
+                .finish();
+        }
         match serde_json::to_value(self) {
             Ok(value) => std::fmt::Debug::fmt(&value, f),
             Err(_) => f.write_str("ApiRequest([unavailable])"),
@@ -392,5 +412,32 @@ mod session_env_tests {
         assert_eq!(serde_json::from_value::<ApiRequest>(json).unwrap(), request);
         assert!(!format!("{request:?}").contains("private-secret"));
         assert!(!format!("{request:?}").contains("TOKEN"));
+    }
+
+    #[test]
+    fn hello_auth_token_is_optional_on_wire_and_redacted_in_debug() {
+        let plain = ApiRequest::Hello {
+            min_version: 1,
+            max_version: 1,
+            client: "zain-test/0.1.0".into(),
+            supports_user_response: false,
+            auth_token: None,
+        };
+        let plain_wire = serde_json::to_value(&plain).unwrap();
+        assert!(plain_wire.get("auth_token").is_none());
+
+        let authed = ApiRequest::Hello {
+            min_version: 1,
+            max_version: 1,
+            client: "zain-test/0.1.0".into(),
+            supports_user_response: false,
+            auth_token: Some("super-secret-launch-token".into()),
+        };
+        let authed_wire = serde_json::to_value(&authed).unwrap();
+        assert_eq!(authed_wire["auth_token"], "super-secret-launch-token");
+        assert_eq!(serde_json::from_value::<ApiRequest>(authed_wire).unwrap(), authed);
+        let debug = format!("{authed:?}");
+        assert!(!debug.contains("super-secret-launch-token"));
+        assert!(debug.contains("[REDACTED]"));
     }
 }

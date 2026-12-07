@@ -1,9 +1,26 @@
-pub use tokio::net::UnixListener as Listener;
 pub use tokio::net::UnixStream as Stream;
 pub use tokio::net::unix::OwnedReadHalf as ReadHalf;
 pub use tokio::net::unix::OwnedWriteHalf as WriteHalf;
 
 pub use std::os::unix::net::UnixStream as SyncStream;
+
+/// Unix domain socket listener that enforces owner-only (`0o600`) socket file
+/// permissions immediately after binding.
+pub struct Listener(tokio::net::UnixListener);
+
+impl Listener {
+    pub fn bind<P: AsRef<std::path::Path>>(path: P) -> std::io::Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        let path_ref = path.as_ref();
+        let inner = tokio::net::UnixListener::bind(path_ref)?;
+        std::fs::set_permissions(path_ref, std::fs::Permissions::from_mode(0o600))?;
+        Ok(Self(inner))
+    }
+
+    pub async fn accept(&self) -> std::io::Result<(Stream, tokio::net::unix::SocketAddr)> {
+        self.0.accept().await
+    }
+}
 
 pub fn is_socket_path(path: &std::path::Path) -> bool {
     path.exists()

@@ -1,0 +1,179 @@
+// @effect-diagnostics nodeBuiltinImport:off - Unit tests for pure-Node native engine IPC client.
+import * as NodeCrypto from "node:crypto";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  DEFAULT_MAX_FRAME_BYTES,
+  NdjsonDecoder,
+  ZainEngineClient,
+  ZainEngineClientError,
+  encodeFrame,
+  transportEndpoint,
+  validateSocketPath,
+  type EngineTransport,
+  type ServerFrame,
+} from "./index.ts";
+
+class MockDuplexTransport implements EngineTransport {
+  private dataListeners = new Set<(chunk: Buffer | string) => void>();
+  private closeListeners = new Set<(error?: Error) => void>();
+  readonly sentFrames: unknown[] = [];
+  closed = false;
+
+  onSend?: (frame: Record<string, unknown>, pushServer: (ev: ServerFrame) => void) => void;
+
+  write(data: string): void {
+    const parsed = JSON.parse(data.trim()) as Record<string, unknown>;
+    this.sentFrames.push(parsed);
+    this.onSend?.(parsed, (ev) => {
+      const encoded = `${JSON.stringify(ev)}\n`;
+      for (const listener of this.dataListeners) {
+        listener(encoded);
+      }
+    });
+  }
+
+  pushRaw(chunk: Buffer | string): void {
+    for (const listener of this.dataListeners) {
+      listener(chunk);
+    }
+  }
+
+  onData(listener: (chunk: Buffer | string) => void): void {
+    this.dataListeners.add(listener);
+  }
+
+  onClose(listener: (error?: Error) => void): void {
+    this.closeListeners.add(listener);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const listener of this.closeListeners) {
+      listener();
+    }
+  }
+}
+
+describe("@thehalfmoon/native-engine-client", () => {
+  it("matches Rust zain-transport Windows named pipe golden hash vector", () => {
+    const winPath = String.raw`C:\Users\zain\AppData\Local\zain\run\zain-engine-api.sock`;
+    const forwardPath = "c:/Users/Zain/AppData/Local/Zain/run/zain-engine-api.sock";
+    const expectedHash = NodeCrypto.createHash("sha256")
+      .update("c:/users/zain/appdata/local/zain/run/zain-engine-api.sock")
+      .digest("hex")
+      .slice(0, 16);
+
+    const pipeA = transportEndpoint(winPath, "win32");
+    const pipeB = transportEndpoint(forwardPath, "win32");
+
+    expect(pipeA).toBe(`\\\\.\\pipe\\zain-engine-api-${expectedHash}`);
+    expect(pipeB).toBe(pipeA);
+    expect(transportEndpoint("...", "win32")).toMatch(/^\\\\\.\\pipe\\zain-[0-9a-f]{16}$/);
+    expect(transportEndpoint("/tmp/zain.sock", "linux")).toBe("/tmp/zain.sock");
+  });
+
+  it("rejects empty, NUL-byte, and parent-traversal socket paths", () => {
+    for (const bad of [
+      "",
+      "   ",
+      "bad\0path.sock",
+      "../escape.sock",
+      String.raw`C:\dir\..\x.sock`,
+    ]) {
+      expect(() => validateSocketPath(bad)).toThrowError(ZainEngineClientError);
+    }
+  });
+
+  it("decodes split UTF-8 chunks linearly and enforces maxFrameBytes ceiling", () => {
+    const decoder = new NdjsonDecoder(128);
+    const msg =
+      JSON.stringify({ v: 1, ev: "text_delta", session_id: "s1", text: "Hello 世界" }) + "\n";
+    const buf = Buffer.from(msg, "utf8");
+    const splitAt = buf.indexOf(0xe4) + 1;
+
+    expect(decoder.push(buf.subarray(0, splitAt))).toEqual([]);
+    const frames = decoder.push(buf.subarray(splitAt)) as ServerFrame[];
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({ ev: "text_delta", text: "Hello 世界" });
+
+    expect(() => decoder.push(Buffer.alloc(129, 0x61))).toThrowError(/frame_too_large/);
+    expect(() => encodeFrame({ data: "a".repeat(DEFAULT_MAX_FRAME_BYTES) })).toThrowError(
+      /frame_too_large/,
+    );
+  });
+
+  it("performs authenticated Hello handshake, correlates replies, and streams ToolCall events", async () => {
+    const transport = new MockDuplexTransport();
+    transport.onSend = (req, push) => {
+      const id = Number(req.id);
+      if (req.req === "hello") {
+        if (req.auth_token !== "token-123") {
+          push({ v: 1, reply_to: id, ev: "error", code: "invalid_request", message: "bad token" });
+          return;
+        }
+        push({
+          v: 1,
+          reply_to: id,
+          ev: "hello_ok",
+          version: 1,
+          server: "zain-engine/0.1.0",
+          capabilities: ["auth_token"],
+        });
+      } else if (req.req === "ping") {
+        push({ v: 1, reply_to: id, ev: "pong" });
+      } else if (req.req === "create_session") {
+        push({
+          v: 1,
+          reply_to: id,
+          ev: "attached",
+          session: { session_id: "sess-1", status: "idle" },
+        });
+      } else if (req.req === "send_message") {
+        push({ v: 1, reply_to: id, ev: "ok" });
+        push({
+          v: 1,
+          ev: "tool_call",
+          session_id: "sess-1",
+          call_id: "call-1",
+          name: "fs_read",
+          input: { path: "README.md" },
+        });
+      } else if (req.req === "tool_result") {
+        push({ v: 1, reply_to: id, ev: "ok" });
+        push({ v: 1, ev: "turn_done", session_id: "sess-1" });
+      }
+    };
+
+    // Wrong token fails closed.
+    await expect(
+      ZainEngineClient.connect({
+        transport: (() => {
+          const bad = new MockDuplexTransport();
+          bad.onSend = transport.onSend;
+          return bad;
+        })(),
+        authToken: "wrong",
+      }),
+    ).rejects.toMatchObject({ code: "handshake_failed" });
+
+    // Correct token succeeds.
+    const client = await ZainEngineClient.connect({
+      transport,
+      authToken: "token-123",
+    });
+    expect(client.server).toBe("zain-engine/0.1.0");
+    await client.ping();
+    const session = await client.createSession();
+    expect(session.session_id).toBe("sess-1");
+
+    const seen: ServerFrame[] = [];
+    client.onEvent((ev) => seen.push(ev));
+    await client.sendMessage("sess-1", "/tool fs_read {}");
+    await client.sendToolResult({ sessionId: "sess-1", callId: "call-1", output: "ok" });
+
+    expect(seen.map((e) => e.ev)).toEqual(["tool_call", "turn_done"]);
+    client.close();
+  });
+});

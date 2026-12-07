@@ -66,10 +66,11 @@ pub struct Listener {
 impl Listener {
     pub fn bind(path: &Path) -> io::Result<Self> {
         let pipe_name = pipe_name_for_path(path)?;
-        match ServerOptions::new()
+        let mut options = ServerOptions::new();
+        options
             .first_pipe_instance(true)
-            .create(&pipe_name)
-        {
+            .reject_remote_clients(true);
+        match options.create(&pipe_name) {
             Ok(server) => Ok(Self {
                 pipe_name,
                 current_server: server,
@@ -79,7 +80,11 @@ impl Listener {
                     == Some(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32) =>
             {
                 std::thread::sleep(std::time::Duration::from_millis(200));
-                let server = ServerOptions::new().create(&pipe_name)?;
+                let mut retry_options = ServerOptions::new();
+                retry_options
+                    .first_pipe_instance(true)
+                    .reject_remote_clients(true);
+                let server = retry_options.create(&pipe_name)?;
                 Ok(Self {
                     pipe_name,
                     current_server: server,
@@ -92,9 +97,11 @@ impl Listener {
     pub async fn accept(&mut self) -> io::Result<(Stream, PipeAddr)> {
         self.current_server.connect().await?;
 
+        let mut next_options = ServerOptions::new();
+        next_options.reject_remote_clients(true);
         let connected = std::mem::replace(
             &mut self.current_server,
-            ServerOptions::new().create(&self.pipe_name)?,
+            next_options.create(&self.pipe_name)?,
         );
 
         Ok((Stream::Server(connected), PipeAddr))

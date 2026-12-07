@@ -1,0 +1,38 @@
+[package]
+name = "zain-engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Headless Zain native multi-session agent engine daemon (host-mediated tools, zero direct OS mutations)."
+
+[lints]
+workspace = true
+
+[lib]
+name = "zain_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zain-engine"
+path = "src/main.rs"
+
+[dependencies]
+getrandom = "=0.4.3"
+hex = "0.4"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+sha2 = "=0.10.9"
+tokio = { version = "1", features = ["full"] }
+zain-agent-runtime = { path = "../zain-agent-runtime" }
+zain-command-risk = { path = "../zain-command-risk" }
+zain-compaction = { path = "../zain-compaction" }
+zain-harness-api = { path = "../zain-harness-api" }
+zain-message-types = { path = "../zain-message-types" }
+zain-plan = { path = "../zain-plan" }
+zain-session-types = { path = "../zain-session-types" }
+zain-swarm = { path = "../zain-swarm" }
+zain-transport = { path = "../zain-transport" }
+zain-usage-types = { path = "../zain-usage-types" }
+
+[dev-dependencies]
+tempfile = "3"

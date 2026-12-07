@@ -21,6 +21,7 @@ members = [
   "crates/engine/zain-tool-core",
   "crates/engine/zain-transport",
   "crates/engine/zain-harness-api",
+  "crates/engine/zain-engine",
 ]
 
 [workspace.lints.rust]

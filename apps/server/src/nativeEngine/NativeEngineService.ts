@@ -1,0 +1,793 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - NativeEngineService launches zain-engine via ProcessHost (zero node:child_process) and mediates all tools via DeskGateHost + CoreBridgeService.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import {
+  DeskGateError,
+  DeskGateHost,
+  type DeskGateCaller,
+  type DeskGateEffectAuth,
+  type DeskGateReceipt,
+} from "@thehalfmoon/deskgate";
+import {
+  ZainEngineClient,
+  transportEndpoint,
+  waitForEndpointReady,
+  type HistoryMessage,
+  type ServerFrame,
+  type SessionInfo,
+} from "@thehalfmoon/native-engine-client";
+import * as HostProcess from "@thehalfmoon/shared/HostProcess";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+
+import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
+import { ProcessHost, type ContainedProcessHandle } from "../process/ProcessHost.ts";
+import { recordGrantUsage, registerAdapterGrantInvalidator } from "../security/GrantLifecycle.ts";
+import { resolveZainEnginePath, ZainEnginePathError } from "./resolveZainEnginePath.ts";
+
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+export type NativeEngineErrorCode =
+  | "engine_missing"
+  | "spawn_failed"
+  | "handshake_failed"
+  | "core_unavailable"
+  | "core_denied"
+  | "stale_epoch"
+  | "protocol_error"
+  | "timeout";
+
+export class NativeEngineError extends Error {
+  readonly code: NativeEngineErrorCode;
+  override readonly cause?: unknown;
+
+  constructor(code: NativeEngineErrorCode, message: string, cause?: unknown) {
+    super(message);
+    this.name = "NativeEngineError";
+    this.code = code;
+    this.cause = cause;
+  }
+}
+
+export interface MediatedToolExecutionRecord {
+  readonly callId: string;
+  readonly name: string;
+  readonly output: string;
+  readonly error?: string | undefined;
+  readonly advisoryRisk?: unknown;
+  readonly receipt?: DeskGateReceipt | undefined;
+}
+
+export interface NativeEngineTurnResult {
+  readonly sessionId: string;
+  readonly text: string;
+  readonly toolExecutions: ReadonlyArray<MediatedToolExecutionRecord>;
+  readonly stoppedReason?: string | undefined;
+}
+
+export interface NativeEngineSendTurnInput {
+  readonly caller: DeskGateCaller;
+  readonly sessionId: string;
+  readonly content: string;
+  readonly auth?: DeskGateEffectAuth | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly toolTimeoutMs?: number | undefined;
+  readonly onBeforeToolExecute?: (() => Effect.Effect<void>) | undefined;
+}
+
+export interface NativeEngineDirectEffectInput {
+  readonly caller: DeskGateCaller;
+  readonly effectClass: "fs.write" | "process.spawn";
+  readonly target: string;
+  readonly content?: string | undefined;
+  readonly command?: string | undefined;
+  readonly auth?: DeskGateEffectAuth | undefined;
+}
+
+export interface NativeEngineServiceShape {
+  readonly endpoint: string;
+  readonly socketPath: string;
+  readonly serverVersion: string;
+  readonly isReady: Effect.Effect<boolean>;
+  readonly ping: Effect.Effect<void, NativeEngineError>;
+  readonly createSession: (options?: {
+    readonly workingDir?: string;
+    readonly systemPrompt?: string;
+  }) => Effect.Effect<SessionInfo, NativeEngineError>;
+  readonly listSessions: (options?: {
+    readonly includeArchived?: boolean;
+    readonly limit?: number;
+  }) => Effect.Effect<ReadonlyArray<SessionInfo>, NativeEngineError>;
+  readonly getHistory: (
+    sessionId: string,
+  ) => Effect.Effect<ReadonlyArray<HistoryMessage>, NativeEngineError>;
+  readonly sendTurn: (
+    input: NativeEngineSendTurnInput,
+  ) => Effect.Effect<NativeEngineTurnResult, NativeEngineError>;
+  readonly cancelSession: (sessionId: string) => Effect.Effect<void, NativeEngineError>;
+  /** Fail-closed Core mediation helper proving direct engine mutations cannot bypass Core. */
+  readonly dispatchDirectEngineEffect: (
+    input: NativeEngineDirectEffectInput,
+  ) => Effect.Effect<{ readonly receipt: DeskGateReceipt }, NativeEngineError>;
+}
+
+interface ActiveTurnState {
+  readonly sessionId: string;
+  stale: boolean;
+  staleReason?: string | undefined;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function buildSafeEngineChildEnv(
+  hostEnv: NodeJS.ProcessEnv,
+  authToken: string,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(hostEnv)) {
+    if (typeof v === "string") {
+      out[k] = v;
+    }
+  }
+  out.ZAIN_ENGINE_AUTH_TOKEN = authToken;
+  return out;
+}
+
+export class NativeEngineService extends Context.Service<
+  NativeEngineService,
+  NativeEngineServiceShape
+>()("zain/nativeEngine/NativeEngineService") {
+  static readonly layer = Layer.effect(
+    NativeEngineService,
+    Effect.gen(function* () {
+      const processHost = yield* ProcessHost;
+      const coreBridge = yield* CoreBridgeService;
+      const deskGate = yield* DeskGateHost;
+      const env = yield* HostProcess.Environment;
+      const platform = yield* HostProcess.Platform;
+      const runtimeServices = yield* Effect.context<never>();
+      const runPromise = Effect.runPromiseWith(runtimeServices);
+      const runFork = Effect.runForkWith(runtimeServices);
+
+      const enginePath = yield* Effect.try({
+        try: () => resolveZainEnginePath({ env, platform }),
+        catch: (err) => {
+          const msg =
+            err instanceof ZainEnginePathError
+              ? err.message
+              : `failed to resolve zain-engine executable: ${String(err)}`;
+          return new NativeEngineError("engine_missing", msg, err);
+        },
+      });
+
+      const authToken = NodeCrypto.randomBytes(32).toString("hex");
+      const runDir = NodePath.join(coreBridge.dataRoot, "run");
+      NodeFS.mkdirSync(runDir, { recursive: true, mode: 0o700 });
+      const socketPath = NodePath.join(
+        runDir,
+        `zain-engine-${process.pid}-${NodeCrypto.randomBytes(6).toString("hex")}.sock`,
+      );
+      const endpoint = transportEndpoint(socketPath, platform);
+      const childEnv = buildSafeEngineChildEnv(env, authToken);
+
+      let closed = false;
+      let stdoutTail = "";
+      let readyLineSeen = false;
+
+      const handle: ContainedProcessHandle = yield* processHost
+        .spawnContained({
+          program: enginePath,
+          args: ["--socket", socketPath, "--stdin-watchdog"],
+          cwd: NodeOS.tmpdir(),
+          env: childEnv,
+          streamEvents: true,
+          onStdout: (chunk) => {
+            stdoutTail += chunk.toString("utf8");
+            const lines = stdoutTail.split(/\r?\n/u);
+            stdoutTail = lines.pop() ?? "";
+            for (const line of lines) {
+              if (line.trim().length > 0 && line.includes('"ready":true')) {
+                readyLineSeen = true;
+              }
+            }
+          },
+        })
+        .pipe(
+          Effect.mapError(
+            (err) =>
+              new NativeEngineError(
+                "spawn_failed",
+                `ProcessHost failed to spawn contained zain-engine: ${err.message}`,
+                err,
+              ),
+          ),
+        );
+
+      const cleanupProcessAndSocket = async (connectedClient: ZainEngineClient | null) => {
+        closed = true;
+        try {
+          connectedClient?.close();
+        } catch {
+          // Best-effort client close.
+        }
+        try {
+          await runPromise(handle.writeStdin(Buffer.alloc(0), true).pipe(Effect.ignore));
+        } catch {
+          // Best-effort stdin EOF to trigger --stdin-watchdog.
+        }
+        try {
+          await runPromise(
+            handle
+              .wait(400)
+              .pipe(
+                Effect.andThen(handle.terminate.pipe(Effect.ignore)),
+                Effect.andThen(handle.close.pipe(Effect.ignore)),
+                Effect.ignore,
+              ),
+          );
+        } catch {
+          // Best-effort containment shutdown.
+        }
+        if (platform !== "win32") {
+          try {
+            NodeFS.rmSync(socketPath, { force: true });
+          } catch {
+            // Ignore socket cleanup failure.
+          }
+        }
+      };
+
+      const client: ZainEngineClient = yield* Effect.tryPromise({
+        try: () =>
+          waitForEndpointReady(socketPath, { platform, timeoutMs: 8_000, retryDelayMs: 10 }),
+        catch: (err) =>
+          new NativeEngineError(
+            "spawn_failed",
+            `zain-engine listener did not become ready (${readyLineSeen ? "ready-line" : "no-ready-line"}): ${String(err)}`,
+            err,
+          ),
+      }).pipe(
+        Effect.andThen(
+          Effect.tryPromise({
+            try: () =>
+              ZainEngineClient.connect({
+                socketPath,
+                platform,
+                authToken,
+                clientName: "zain-server/0.1.0",
+                requestTimeoutMs: 15_000,
+              }),
+            catch: (err) =>
+              new NativeEngineError(
+                "handshake_failed",
+                `failed to authenticate to zain-engine at ${endpoint}: ${String(err)}`,
+                err,
+              ),
+          }),
+        ),
+        Effect.tapError(() => Effect.promise(() => cleanupProcessAndSocket(null))),
+      );
+
+      const activeTurns = new Map<string, ActiveTurnState>();
+      const grantedSessionIdsByGrantId = new Map<string, Set<string>>();
+
+      const invalidateSessions = (sessionIds: ReadonlySet<string> | null, reason: string) => {
+        for (const [sessionId, turn] of activeTurns.entries()) {
+          if (sessionIds !== null && !sessionIds.has(sessionId)) {
+            continue;
+          }
+          turn.stale = true;
+          turn.staleReason = reason;
+          runFork(Effect.tryPromise(() => client.cancel(sessionId)).pipe(Effect.ignore));
+        }
+      };
+
+      const invalidateAllTurns = (reason: string) => {
+        invalidateSessions(null, reason);
+      };
+
+      const unregisterGrantInvalidator = registerAdapterGrantInvalidator({
+        id: `native-engine:${process.pid}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+        provider: "native-engine",
+        principalPrefixes: ["native-engine:"],
+        evictGrant: (grantId) => {
+          const affected = grantedSessionIdsByGrantId.get(grantId);
+          if (!affected || affected.size === 0) {
+            return false;
+          }
+          grantedSessionIdsByGrantId.delete(grantId);
+          invalidateSessions(affected, `grant_revoked:${grantId}`);
+          return true;
+        },
+        evictAllScopedGrants: () => {
+          grantedSessionIdsByGrantId.clear();
+          invalidateAllTurns("fencing_epoch_or_grant_invalidated");
+        },
+        restartStandaloneSession: (detail) =>
+          Effect.sync(() => {
+            invalidateAllTurns(detail);
+          }),
+      });
+
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(async () => {
+          unregisterGrantInvalidator();
+          await cleanupProcessAndSocket(client);
+        }),
+      );
+
+      const executeMediatedToolCall = Effect.fn("NativeEngineService.executeMediatedToolCall")(
+        function* (input: {
+          readonly caller: DeskGateCaller;
+          readonly turn: ActiveTurnState;
+          readonly startEpoch: number | null;
+          readonly mediationEnforced: boolean;
+          readonly callId: string;
+          readonly name: string;
+          readonly rawArgs: Record<string, unknown>;
+          readonly auth?: DeskGateEffectAuth | undefined;
+          readonly toolTimeoutMs: number;
+          readonly onBeforeToolExecute?: (() => Effect.Effect<void>) | undefined;
+        }): Effect.fn.Return<MediatedToolExecutionRecord, NativeEngineError> {
+          if (input.onBeforeToolExecute !== undefined) {
+            yield* input.onBeforeToolExecute();
+          }
+
+          const advisoryRisk = input.rawArgs._zain_advisory_risk;
+          const sanitizedArgs: Record<string, unknown> = { ...input.rawArgs };
+          delete sanitizedArgs._zain_advisory_risk;
+
+          const checkEpochValid = Effect.gen(function* () {
+            if (input.turn.stale) {
+              return yield* Effect.fail(
+                new NativeEngineError(
+                  "stale_epoch",
+                  input.turn.staleReason ?? "fencing_epoch invalidated mid-turn",
+                ),
+              );
+            }
+            const currentEpoch = yield* coreBridge.fencingEpoch;
+            if (
+              input.mediationEnforced &&
+              (currentEpoch === null ||
+                input.startEpoch === null ||
+                currentEpoch !== input.startEpoch)
+            ) {
+              return yield* Effect.fail(
+                new NativeEngineError(
+                  "stale_epoch",
+                  `fencing_epoch mismatch (start=${String(input.startEpoch)}, current=${String(currentEpoch)})`,
+                ),
+              );
+            }
+          });
+
+          const epochCheckBefore = yield* Effect.result(checkEpochValid);
+          if (epochCheckBefore._tag === "Failure") {
+            yield* Effect.tryPromise(() =>
+              client.sendToolResult({
+                sessionId: input.turn.sessionId,
+                callId: input.callId,
+                output: "",
+                error: epochCheckBefore.failure.message,
+              }),
+            ).pipe(Effect.ignore);
+            return yield* Effect.fail(epochCheckBefore.failure);
+          }
+
+          const authFields: DeskGateEffectAuth = input.auth ?? {};
+
+          let output = "";
+          let toolError: string | undefined;
+          let receipt: DeskGateReceipt | undefined;
+
+          const runDeskGate = Effect.gen(function* () {
+            switch (input.name) {
+              case "fs_read":
+              case "read_file": {
+                const pathVal = sanitizedArgs.path;
+                if (typeof pathVal !== "string" || pathVal.trim().length === 0) {
+                  return yield* new DeskGateError({
+                    code: "invalid_argument",
+                    message: "fs_read requires non-empty string 'path'",
+                  });
+                }
+                const res = yield* deskGate.readFileBytes(input.caller, {
+                  path: pathVal,
+                  ...authFields,
+                });
+                receipt = res.receipt;
+                return Buffer.from(res.bytes).toString("utf8");
+              }
+              case "fs_write":
+              case "write_file": {
+                const pathVal = sanitizedArgs.path;
+                const contentVal = sanitizedArgs.content;
+                const modeVal = sanitizedArgs.mode === "append" ? "append" : "rewrite";
+                if (typeof pathVal !== "string" || typeof contentVal !== "string") {
+                  return yield* new DeskGateError({
+                    code: "invalid_argument",
+                    message: "fs_write requires string 'path' and 'content'",
+                  });
+                }
+                const res = yield* deskGate.writeFileText(input.caller, {
+                  path: pathVal,
+                  content: contentVal,
+                  mode: modeVal,
+                  effectClass: "fs.write",
+                  ...authFields,
+                });
+                receipt = res.receipt;
+                return encodeUnknownJson({
+                  resolvedPath: res.resolvedPath,
+                  bytesWritten: res.bytesWritten,
+                });
+              }
+              case "fs_list":
+              case "list_directory": {
+                const pathVal = typeof sanitizedArgs.path === "string" ? sanitizedArgs.path : ".";
+                const res = yield* deskGate.listDirectory(input.caller, {
+                  path: pathVal,
+                  ...authFields,
+                });
+                receipt = res.receipt;
+                return encodeUnknownJson(res.entries);
+              }
+              case "exec":
+              case "shell":
+              case "start_process": {
+                const commandVal = sanitizedArgs.command;
+                if (typeof commandVal !== "string" || commandVal.trim().length === 0) {
+                  return yield* new DeskGateError({
+                    code: "invalid_argument",
+                    message: "exec requires non-empty string 'command'",
+                  });
+                }
+                // Advisory risk from zain-command-risk is logged/returned strictly as telemetry
+                // and NEVER loosens CorePolicyCompiler, MANDATORY_CRITICAL_SCOPES, or caller.runtimeMode.
+                const res = yield* deskGate.startProcess(input.caller, {
+                  command: commandVal,
+                  timeoutMs: input.toolTimeoutMs,
+                  ...(typeof sanitizedArgs.cwd === "string" ? { cwd: sanitizedArgs.cwd } : {}),
+                  ...authFields,
+                });
+                receipt = res.receipt;
+                return encodeUnknownJson({
+                  sessionId: res.sessionId,
+                  pid: res.pid,
+                  state: res.state,
+                  exitCode: res.exitCode,
+                  output: res.output,
+                });
+              }
+              default:
+                return yield* new DeskGateError({
+                  code: "core_denied",
+                  message: `denied unknown/unmediated engine tool '${input.name}' (fail-closed)`,
+                });
+            }
+          });
+
+          const outcome = yield* Effect.result(runDeskGate);
+
+          const epochCheckAfter = yield* Effect.result(checkEpochValid);
+          if (epochCheckAfter._tag === "Failure") {
+            yield* Effect.tryPromise(() =>
+              client.sendToolResult({
+                sessionId: input.turn.sessionId,
+                callId: input.callId,
+                output: "",
+                error: epochCheckAfter.failure.message,
+              }),
+            ).pipe(Effect.ignore);
+            return yield* Effect.fail(epochCheckAfter.failure);
+          }
+
+          if (outcome._tag === "Success") {
+            output = outcome.success;
+          } else {
+            const err = outcome.failure;
+            toolError = `${err.code}: ${err.message}`;
+          }
+
+          if (receipt?.decision === "ALLOW" && receipt.grantId) {
+            let sessionsForGrant = grantedSessionIdsByGrantId.get(receipt.grantId);
+            if (!sessionsForGrant) {
+              sessionsForGrant = new Set<string>();
+              grantedSessionIdsByGrantId.set(receipt.grantId, sessionsForGrant);
+            }
+            sessionsForGrant.add(input.turn.sessionId);
+            recordGrantUsage({
+              grantId: receipt.grantId,
+              principalId: input.caller.principalId,
+              providerSessionId: input.turn.sessionId,
+            });
+          }
+
+          yield* Effect.tryPromise({
+            try: () =>
+              client.sendToolResult({
+                sessionId: input.turn.sessionId,
+                callId: input.callId,
+                output,
+                ...(toolError !== undefined ? { error: toolError } : {}),
+              }),
+            catch: (err) =>
+              new NativeEngineError(
+                "protocol_error",
+                `failed to report ToolResult to zain-engine: ${String(err)}`,
+                err,
+              ),
+          });
+
+          return {
+            callId: input.callId,
+            name: input.name,
+            output,
+            ...(toolError !== undefined ? { error: toolError } : {}),
+            ...(advisoryRisk !== undefined ? { advisoryRisk } : {}),
+            ...(receipt !== undefined ? { receipt } : {}),
+          };
+        },
+      );
+
+      const createSession = Effect.fn("NativeEngineService.createSession")(
+        (options?: { readonly workingDir?: string; readonly systemPrompt?: string }) =>
+          Effect.tryPromise({
+            try: () => client.createSession(options),
+            catch: (err) =>
+              new NativeEngineError("protocol_error", `createSession failed: ${String(err)}`, err),
+          }),
+      );
+
+      const listSessions = Effect.fn("NativeEngineService.listSessions")(
+        (options?: { readonly includeArchived?: boolean; readonly limit?: number }) =>
+          Effect.tryPromise({
+            try: () => client.listSessions(options),
+            catch: (err) =>
+              new NativeEngineError("protocol_error", `listSessions failed: ${String(err)}`, err),
+          }),
+      );
+
+      const getHistory = Effect.fn("NativeEngineService.getHistory")((sessionId: string) =>
+        Effect.tryPromise({
+          try: () => client.getHistory(sessionId),
+          catch: (err) =>
+            new NativeEngineError("protocol_error", `getHistory failed: ${String(err)}`, err),
+        }),
+      );
+
+      const cancelSession = Effect.fn("NativeEngineService.cancelSession")((sessionId: string) =>
+        Effect.tryPromise({
+          try: () => client.cancel(sessionId),
+          catch: (err) =>
+            new NativeEngineError("protocol_error", `cancel failed: ${String(err)}`, err),
+        }),
+      );
+
+      const sendTurn = Effect.fn("NativeEngineService.sendTurn")(function* (
+        input: NativeEngineSendTurnInput,
+      ) {
+        const mediationEnforced = yield* coreBridge.isMediationEnforced;
+        const startEpoch = yield* coreBridge.fencingEpoch;
+        if (mediationEnforced && startEpoch === null) {
+          return yield* Effect.fail(
+            new NativeEngineError(
+              "core_unavailable",
+              "Trusted Core fencing_epoch is required before starting engine turn",
+            ),
+          );
+        }
+
+        if (activeTurns.has(input.sessionId)) {
+          return yield* Effect.fail(
+            new NativeEngineError(
+              "protocol_error",
+              `concurrent sendTurn rejected for session ${input.sessionId}`,
+            ),
+          );
+        }
+
+        const turnState: ActiveTurnState = {
+          sessionId: input.sessionId,
+          stale: false,
+        };
+        activeTurns.set(input.sessionId, turnState);
+
+        const toolExecutions: MediatedToolExecutionRecord[] = [];
+        let accumulatedText = "";
+        let stoppedReason: string | undefined;
+
+        return yield* Effect.tryPromise({
+          try: () =>
+            new Promise<NativeEngineTurnResult>((resolve, reject) => {
+              let settled = false;
+              let inFlightTools: Promise<void> = Promise.resolve();
+              const timeoutMs = input.timeoutMs ?? 20_000;
+              const timer = setTimeout(() => {
+                turnState.stale = true;
+                turnState.staleReason = `turn timeout after ${timeoutMs}ms`;
+                void client.cancel(input.sessionId).catch(() => {});
+                finishErr(
+                  new NativeEngineError("timeout", `engine turn timed out after ${timeoutMs}ms`),
+                );
+              }, timeoutMs);
+
+              const finishOk = (val: NativeEngineTurnResult) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                unsubscribe();
+                unsubscribeClose();
+                resolve(val);
+              };
+
+              const finishErr = (err: Error) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                unsubscribe();
+                unsubscribeClose();
+                reject(err);
+              };
+
+              const unsubscribeClose = client.onClose((err) => {
+                finishErr(
+                  new NativeEngineError(
+                    "protocol_error",
+                    `engine connection closed during turn: ${String(err ?? "eof")}`,
+                  ),
+                );
+              });
+
+              const unsubscribe = client.onEvent((frame: ServerFrame) => {
+                if (!("session_id" in frame) || frame.session_id !== input.sessionId) {
+                  return;
+                }
+                if (frame.ev === "text_delta") {
+                  accumulatedText += frame.text;
+                } else if (frame.ev === "turn_stopped") {
+                  stoppedReason = frame.reason;
+                } else if (frame.ev === "tool_call") {
+                  const rawArgs = isPlainRecord(frame.input) ? frame.input : {};
+                  inFlightTools = inFlightTools
+                    .then(() => {
+                      if (settled || turnState.stale) {
+                        return undefined;
+                      }
+                      return runPromise(
+                        executeMediatedToolCall({
+                          caller: input.caller,
+                          turn: turnState,
+                          startEpoch,
+                          mediationEnforced,
+                          callId: frame.call_id,
+                          name: frame.name,
+                          rawArgs,
+                          auth: input.auth,
+                          toolTimeoutMs: input.toolTimeoutMs ?? 5_000,
+                          onBeforeToolExecute: input.onBeforeToolExecute,
+                        }),
+                      );
+                    })
+                    .then((record) => {
+                      if (record !== undefined) {
+                        toolExecutions.push(record);
+                      }
+                    })
+                    .catch((err) => {
+                      finishErr(
+                        err instanceof Error
+                          ? err
+                          : new NativeEngineError("stale_epoch", String(err), err),
+                      );
+                    });
+                } else if (frame.ev === "turn_done") {
+                  void inFlightTools.then(() => {
+                    if (turnState.stale) {
+                      finishErr(
+                        new NativeEngineError(
+                          "stale_epoch",
+                          turnState.staleReason ?? "fencing_epoch invalidated during turn",
+                        ),
+                      );
+                      return;
+                    }
+                    finishOk({
+                      sessionId: input.sessionId,
+                      text: accumulatedText,
+                      toolExecutions,
+                      ...(stoppedReason !== undefined ? { stoppedReason } : {}),
+                    });
+                  });
+                }
+              });
+
+              void client.sendMessage(input.sessionId, input.content).catch((err) => {
+                finishErr(
+                  new NativeEngineError(
+                    "protocol_error",
+                    `sendMessage failed: ${String(err)}`,
+                    err,
+                  ),
+                );
+              });
+            }),
+          catch: (err) =>
+            err instanceof NativeEngineError
+              ? err
+              : new NativeEngineError("protocol_error", String(err), err),
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (activeTurns.get(input.sessionId) === turnState) {
+                activeTurns.delete(input.sessionId);
+              }
+            }),
+          ),
+        );
+      });
+
+      const dispatchDirectEngineEffect = Effect.fn(
+        "NativeEngineService.dispatchDirectEngineEffect",
+      )(function* (input: NativeEngineDirectEffectInput) {
+        if (input.effectClass === "fs.write") {
+          const res = yield* deskGate
+            .writeFileText(input.caller, {
+              path: input.target,
+              content: input.content ?? "",
+              mode: "rewrite",
+              effectClass: "fs.write",
+              ...input.auth,
+            })
+            .pipe(
+              Effect.mapError((err) => {
+                const code: NativeEngineErrorCode =
+                  err.code === "core_unavailable" ? "core_unavailable" : "core_denied";
+                return new NativeEngineError(code, err.message, err);
+              }),
+            );
+          return { receipt: res.receipt };
+        }
+        const res = yield* deskGate
+          .startProcess(input.caller, {
+            command: input.command ?? input.target,
+            timeoutMs: 5_000,
+            ...input.auth,
+          })
+          .pipe(
+            Effect.mapError((err) => {
+              const code: NativeEngineErrorCode =
+                err.code === "core_unavailable" ? "core_unavailable" : "core_denied";
+              return new NativeEngineError(code, err.message, err);
+            }),
+          );
+        return { receipt: res.receipt };
+      });
+
+      return {
+        endpoint,
+        socketPath,
+        serverVersion: client.server,
+        isReady: Effect.sync(() => !closed),
+        ping: Effect.tryPromise({
+          try: () => client.ping(),
+          catch: (err) =>
+            new NativeEngineError("protocol_error", `ping failed: ${String(err)}`, err),
+        }),
+        createSession,
+        listSessions,
+        getHistory,
+        sendTurn,
+        cancelSession,
+        dispatchDirectEngineEffect,
+      };
+    }),
+  );
+}
