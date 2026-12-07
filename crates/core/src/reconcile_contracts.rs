@@ -65,7 +65,7 @@ fn is_fresh_remote(ev: &ReconcileObservationEvidenceWire, bypass: ReconcileBypas
 fn canonical_contract_class(effect_class: &str) -> &'static str {
     if matches!(effect_class, "fs.write" | "fs.edit" | "acp.fs.write") {
         "fs.write"
-    } else if matches!(effect_class, "fs.move" | "fs.delete") {
+    } else if matches!(effect_class, "fs.move" | "fs.delete" | "fs.mkdir") {
         "fs.move_or_delete"
     } else if matches!(effect_class, "git.commit" | "git.ref.update") {
         "git.local_ref"

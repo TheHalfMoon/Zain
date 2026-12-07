@@ -12,7 +12,9 @@ import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { FsGate, FsGateError, FsGateTestQuotaService } from "./FsGate.ts";
 import { ProcessHost } from "../process/ProcessHost.ts";
 
+const releaseCorePath = "D:\\zain-build\\cargo-target\\release\\zain-core.exe";
 const debugCorePath = "D:\\zain-build\\cargo-target\\debug\\zain-core.exe";
+const coreBinaryPath = NodeFS.existsSync(releaseCorePath) ? releaseCorePath : debugCorePath;
 const hostPlatform = HostProcess.Platform.defaultValue();
 
 const provideFsGate = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
@@ -27,7 +29,7 @@ const provideFsGate = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
   );
   return effect.pipe(
     Effect.provide(fullLayer),
-    Effect.provideService(HostProcess.Environment, { ZAIN_CORE_PATH: debugCorePath }),
+    Effect.provideService(HostProcess.Environment, { ZAIN_CORE_PATH: coreBinaryPath }),
     Effect.provideService(HostProcess.Platform, hostPlatform),
   );
 };
@@ -37,7 +39,7 @@ describe("fsGate/FsGate", () => {
     "enforces object-authority CRUD, junction isolation, hardlink guards, and name checks",
     () =>
       Effect.gen(function* () {
-        if (!NodeFS.existsSync(debugCorePath)) {
+        if (!NodeFS.existsSync(coreBinaryPath)) {
           return;
         }
         const base = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zain-fsg-ts-"));
@@ -127,6 +129,30 @@ describe("fsGate/FsGate", () => {
 
               yield* fsGate.deleteFile(rootDir, "nested/moved.txt", movedId);
               expect(yield* fsGate.stat(rootDir, "nested/moved.txt")).toBeNull();
+
+              const dirObj = yield* fsGate.createDirectory(rootDir, "dg/sub");
+              expect(dirObj.linkCount).toBeGreaterThanOrEqual(1);
+              yield* fsGate.writeAtomic(rootDir, "dg/sub/a.txt", "alpha");
+              yield* fsGate.writeAtomic(rootDir, "dg/sub/b.txt", "beta");
+
+              const metaFile = yield* fsGate.statMetadata(rootDir, "dg/sub/a.txt");
+              expect(metaFile?.isFile).toBe(true);
+              expect(metaFile?.sizeBytes).toBe(5);
+              expect(metaFile?.modifiedEpochMs).not.toBeNull();
+
+              const dirEntries = yield* fsGate.listDirectory(rootDir, "dg/sub");
+              expect(dirEntries.map((entry) => entry.name)).toEqual(["a.txt", "b.txt"]);
+              expect(dirEntries.every((entry) => entry.isFile && !entry.isReparsePoint)).toBe(true);
+
+              const batch = yield* fsGate.batchReadBytes(rootDir, [
+                "dg/sub/a.txt",
+                "dg/sub/b.txt",
+                "dg/sub/missing.txt",
+              ]);
+              expect(batch).toHaveLength(3);
+              expect(batch[0]?.ok === true && batch[0].bytes.toString("utf8")).toBe("alpha");
+              expect(batch[1]?.ok === true && batch[1].bytes.toString("utf8")).toBe("beta");
+              expect(batch[2]?.ok).toBe(false);
             }),
           );
         } finally {

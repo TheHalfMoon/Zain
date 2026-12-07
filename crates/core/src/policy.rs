@@ -479,6 +479,35 @@ fn is_bare_protected_system_or_profile_root(exact_target: &str) -> bool {
     false
 }
 
+fn is_system_binary_exec_target(effect_class: &str, exact_target: &str) -> bool {
+    if !matches!(effect_class, "process.spawn" | "shell.exec" | "terminal.create") {
+        return false;
+    }
+    let normalized = lexical_normalize_path(exact_target);
+    let trimmed = normalized.trim_end_matches('/');
+    let bytes = trimmed.as_bytes();
+    if !(bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'/')
+    {
+        return false;
+    }
+    let rel = &trimmed[3..];
+    let under_system_program_root = rel.starts_with("windows/")
+        || rel.starts_with("program files/")
+        || rel.starts_with("program files (x86)/");
+    if !under_system_program_root {
+        return false;
+    }
+    let file_name = rel.rsplit('/').next().unwrap_or("");
+    !file_name.is_empty()
+        && (file_name.ends_with(".exe")
+            || file_name.ends_with(".com")
+            || file_name.ends_with(".bat")
+            || file_name.ends_with(".cmd"))
+}
+
 /// Returns true when `target` is a descendant under Desktop/Documents/Downloads.
 fn is_protected_profile_descendant(target: &str) -> bool {
     let normalized = lexical_normalize_path(target);
@@ -499,8 +528,79 @@ fn is_protected_profile_descendant(target: &str) -> bool {
         && matches!(posix_segs[2], "desktop" | "documents" | "downloads")
 }
 
+fn matches_sensitive_user_candidate(candidate: &str) -> bool {
+    let raw_lower = candidate.replace('\\', "/").to_ascii_lowercase();
+    let normalized = lexical_normalize_path(candidate);
+    for normalized_or_raw in [raw_lower.as_str(), normalized.as_str()] {
+        let trimmed = normalized_or_raw.trim().trim_end_matches('/');
+        if trimmed.contains("/.ssh/")
+            || trimmed.ends_with("/.ssh")
+            || trimmed.starts_with(".ssh/")
+            || trimmed == ".ssh"
+            || trimmed.contains("/.gnupg/")
+            || trimmed.ends_with("/.gnupg")
+            || trimmed.starts_with(".gnupg/")
+            || trimmed == ".gnupg"
+            || trimmed.contains("/.aws/credentials")
+            || trimmed.contains("/.aws/config")
+            || trimmed.contains("/.kube/config")
+            || trimmed.contains("/.docker/config.json")
+            || trimmed.contains("/.git-credentials")
+            || trimmed.ends_with("/.npmrc")
+            || trimmed.contains("/.npmrc/")
+            || trimmed.ends_with("/.netrc")
+            || trimmed.ends_with("/.pypirc")
+        {
+            return true;
+        }
+        for token in trimmed.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '|' | '&' | '=')) {
+            let tok = token.trim_end_matches('/');
+            if tok.contains("/.ssh/")
+                || tok.ends_with("/.ssh")
+                || tok.starts_with(".ssh/")
+                || tok == ".ssh"
+                || tok.contains("/.gnupg/")
+                || tok.ends_with("/.gnupg")
+                || tok.starts_with(".gnupg/")
+                || tok == ".gnupg"
+                || tok.contains("/.aws/credentials")
+                || tok.ends_with("/.aws/config")
+                || tok.ends_with("/.kube/config")
+                || tok.ends_with("/.docker/config.json")
+                || tok.ends_with("/.git-credentials")
+                || tok.ends_with("/.npmrc")
+                || tok.ends_with("/.netrc")
+                || tok.ends_with("/.pypirc")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn json_contains_sensitive_user_path(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::String(s) => matches_sensitive_user_candidate(s),
+        serde_json::Value::Array(arr) => arr.iter().any(json_contains_sensitive_user_path),
+        serde_json::Value::Object(obj) => obj.values().any(json_contains_sensitive_user_path),
+        _ => false,
+    }
+}
+
+/// Returns true when `target` names a sensitive user credential/key path (`DG-N13`).
+pub fn is_sensitive_user_path(exact_target: &str) -> bool {
+    if exact_target.trim_start().starts_with('{')
+        && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(exact_target)
+        && json_contains_sensitive_user_path(&parsed)
+    {
+        return true;
+    }
+    matches_sensitive_user_candidate(exact_target)
+}
+
 pub fn evaluate_policy(policy: &ProjectPolicy, input: &PolicyEvalInput<'_>) -> PolicyDecision {
-    evaluate_policy_all_flags(policy, input, false, false, false, false)
+    evaluate_policy_all_flags(policy, input, false, false, false, false, false)
 }
 
 pub fn evaluate_policy_for_mutation_test(
@@ -508,7 +608,7 @@ pub fn evaluate_policy_for_mutation_test(
     input: &PolicyEvalInput<'_>,
     skip_data_root_floor: bool,
 ) -> PolicyDecision {
-    evaluate_policy_all_flags(policy, input, false, false, skip_data_root_floor, false)
+    evaluate_policy_all_flags(policy, input, false, false, skip_data_root_floor, false, false)
 }
 
 pub fn evaluate_policy_for_reviewer_mutation_test(
@@ -523,6 +623,23 @@ pub fn evaluate_policy_for_reviewer_mutation_test(
         false,
         false,
         skip_reviewer_readonly_floor,
+        false,
+    )
+}
+
+pub fn evaluate_policy_for_sensitive_path_mutation_test(
+    policy: &ProjectPolicy,
+    input: &PolicyEvalInput<'_>,
+    skip_sensitive_path_floor: bool,
+) -> PolicyDecision {
+    evaluate_policy_all_flags(
+        policy,
+        input,
+        false,
+        false,
+        false,
+        false,
+        skip_sensitive_path_floor,
     )
 }
 
@@ -540,6 +657,7 @@ pub(crate) fn evaluate_policy_impl(
         skip_protected_path_floor,
         false,
         false,
+        false,
     )
 }
 
@@ -555,6 +673,7 @@ pub(crate) fn evaluate_policy_with_reviewer_floor_flag(
         false,
         false,
         skip_reviewer_readonly_floor,
+        false,
     )
 }
 
@@ -565,6 +684,7 @@ fn evaluate_policy_all_flags(
     skip_protected_path_floor: bool,
     skip_data_root_floor: bool,
     skip_reviewer_readonly_floor: bool,
+    skip_sensitive_path_floor: bool,
 ) -> PolicyDecision {
     // 1. Unconditional safety floor: reviewer read-only, data-root, protected roots, & browser hard blocks.
     if !skip_reviewer_readonly_floor
@@ -593,7 +713,8 @@ fn evaluate_policy_all_flags(
             s == "protected_path"
                 || s == "sibling_workspace"
                 || s == "direct_worktree_folder_delete"
-        }) || is_bare_protected_system_or_profile_root(input.exact_target)
+        }) || (!is_system_binary_exec_target(input.effect_class, input.exact_target)
+            && is_bare_protected_system_or_profile_root(input.exact_target))
             || (is_out_of_worktree && is_protected_profile_descendant(input.exact_target))
         {
             return PolicyDecision::Deny {
@@ -622,10 +743,15 @@ fn evaluate_policy_all_flags(
         };
     }
 
+    let is_initial_terminal_input = input.effect_class == "process.spawn"
+        && input.scopes.iter().any(|s| s == "initial_terminal_input");
+
     // 2. Deny-overrides: a matching Blocked rule denies in EVERY mode (including Skip).
     for rule in &policy.rules {
         if rule.effect == RuleEffect::Blocked
-            && rule.matches(input.effect_class, input.exact_target, input.scopes)
+            && (rule.matches(input.effect_class, input.exact_target, input.scopes)
+                || (is_initial_terminal_input
+                    && rule.matches("terminal.input", input.exact_target, input.scopes)))
         {
             return PolicyDecision::Deny {
                 reason: format!("blocked by rule `{}`", rule.id),
@@ -664,6 +790,19 @@ fn evaluate_policy_all_flags(
         };
     }
 
+    // 4b. Sensitive user path approval floor (DG-N13): any access (including reads & process spawns)
+    // targeting `~/.ssh`, `~/.gnupg`, etc. always requires explicit human approval even in Auto or Skip modes.
+    if !skip_sensitive_path_floor && is_sensitive_user_path(input.exact_target) {
+        if input.explicit_decision == Some(ExplicitDecision::Allow) {
+            return PolicyDecision::Allow {
+                reason: "explicit_allow_for_sensitive_user_path".to_string(),
+            };
+        }
+        return PolicyDecision::RequireApproval {
+            reason: "sensitive_user_path_requires_approval".to_string(),
+        };
+    }
+
     // 5. Explicit human allow (when no Blocked rule matched above).
     if input.explicit_decision == Some(ExplicitDecision::Allow) {
         return PolicyDecision::Allow {
@@ -686,7 +825,9 @@ fn evaluate_policy_all_flags(
     // 6. Per-tool Ask rules take precedence over Allow rules / permissive modes.
     for rule in &policy.rules {
         if rule.effect == RuleEffect::Ask
-            && rule.matches(input.effect_class, input.exact_target, input.scopes)
+            && (rule.matches(input.effect_class, input.exact_target, input.scopes)
+                || (is_initial_terminal_input
+                    && rule.matches("terminal.input", input.exact_target, input.scopes)))
         {
             return PolicyDecision::RequireApproval {
                 reason: format!("ask by rule `{}`", rule.id),
@@ -754,7 +895,10 @@ fn evaluate_policy_all_flags(
             reason: "mode_skip".to_string(),
         },
         PermissionMode::Auto => {
-            if matches!(input.effect_class, "acp.fs.write" | "fs.write" | "fs.edit") {
+            if matches!(
+                input.effect_class,
+                "acp.fs.write" | "fs.write" | "fs.edit" | "fs.create" | "fs.mkdir" | "fs.move"
+            ) {
                 PolicyDecision::Allow {
                     reason: "mode_auto_workspace_write".to_string(),
                 }
@@ -1067,6 +1211,228 @@ mod tests {
         };
         assert!(matches!(
             evaluate_policy(&policy, &in_worktree_documents),
+            PolicyDecision::Allow { .. }
+        ));
+    }
+
+    #[test]
+    fn dgn13_sensitive_user_paths_require_approval_with_mutation_control() {
+        let mut policy =
+            ProjectPolicy::default_for_project("proj-dgn13", PermissionMode::Skip);
+        policy.has_explicit_store_entry = true;
+
+        for sensitive_target in [
+            r"C:\Users\alice\.ssh\authorized_keys",
+            "/home/alice/.ssh/id_ed25519",
+            r"C:\Users\alice\.aws\credentials",
+            "/home/alice/.gnupg/secring.gpg",
+            "/home/alice/.npmrc",
+        ] {
+            let input = PolicyEvalInput {
+                protocol_version: ProtocolVersion::V2,
+                effect_class: "fs.write",
+                exact_target: sensitive_target,
+                scopes: &[],
+                requested_mode: Some(PermissionMode::Skip),
+                explicit_decision: None,
+                data_root: None,
+            };
+            assert!(
+                matches!(
+                    evaluate_policy(&policy, &input),
+                    PolicyDecision::RequireApproval { .. }
+                ),
+                "DG-N13: sensitive target `{sensitive_target}` must require approval even in Skip mode"
+            );
+
+            // Mutation control: disabling the sensitive path floor exposes auto-allow in Skip mode.
+            assert!(
+                matches!(
+                    evaluate_policy_for_sensitive_path_mutation_test(&policy, &input, true),
+                    PolicyDecision::Allow { .. }
+                ),
+                "DG-N13 mutation control: removing sensitive path floor exposes Allow"
+            );
+
+            // Explicit human approval allows when no Blocked rule exists.
+            let approved = PolicyEvalInput {
+                explicit_decision: Some(ExplicitDecision::Allow),
+                ..input
+            };
+            assert!(matches!(
+                evaluate_policy(&policy, &approved),
+                PolicyDecision::Allow { .. }
+            ));
+            // DG-N13 also covers fs.read (with empty scopes) and JSON exact_target payloads (e.g. process.spawn cwd).
+            for (effect_class, target) in [
+                ("fs.read", sensitive_target),
+                (
+                    "process.spawn",
+                    r#"{"shell":"pwsh.exe","command":"ls","cwd":"C:/Users/alice/.ssh"}"#,
+                ),
+                (
+                    "process.spawn",
+                    r#"{"shell":"bash","command":"cat ~/.ssh/id_ed25519","cwd":"/tmp"}"#,
+                ),
+            ] {
+                let extra_input = PolicyEvalInput {
+                    effect_class,
+                    exact_target: target,
+                    ..input
+                };
+                assert!(
+                    matches!(
+                        evaluate_policy(&policy, &extra_input),
+                        PolicyDecision::RequireApproval { .. }
+                    ),
+                    "DG-N13: `{effect_class}` targeting `{target}` must require approval in Skip mode"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn windows_system_shell_exec_allowed_while_fs_mutations_remain_denied() {
+        let mut policy = ProjectPolicy::default_for_project("proj-shell-exec", PermissionMode::Skip);
+        policy.has_explicit_store_entry = true;
+
+        for shell_exe in [
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+        ] {
+            let spawn_input = PolicyEvalInput {
+                protocol_version: ProtocolVersion::V2,
+                effect_class: "process.spawn",
+                exact_target: shell_exe,
+                scopes: &[],
+                requested_mode: Some(PermissionMode::Skip),
+                explicit_decision: None,
+                data_root: None,
+            };
+            assert!(
+                !matches!(
+                    evaluate_policy(&policy, &spawn_input),
+                    PolicyDecision::Deny {
+                        rule_id: Some(ref rule_id),
+                        ..
+                    } if rule_id == "floor:protected_path"
+                ),
+                "process.spawn on `{shell_exe}` should not trigger floor:protected_path"
+            );
+
+            for fs_class in ["fs.delete", "fs.write"] {
+                let fs_input = PolicyEvalInput {
+                    effect_class: fs_class,
+                    ..spawn_input
+                };
+                assert!(
+                    matches!(
+                        evaluate_policy(&policy, &fs_input),
+                        PolicyDecision::Deny {
+                            rule_id: Some(ref rule_id),
+                            ..
+                        } if rule_id == "floor:protected_path"
+                    ),
+                    "`{fs_class}` on `{shell_exe}` must remain denied by floor:protected_path"
+                );
+            }
+        }
+
+        for denied_spawn in [
+            (r"C:\Windows", &[][..]),
+            (r"C:\Users\Developer", &[][..]),
+            (r"C:\Windows\System32\cmd.exe", &["protected_path"][..]),
+        ] {
+            let scopes: Vec<String> = denied_spawn.1.iter().map(|s| (*s).to_string()).collect();
+            let denied_input = PolicyEvalInput {
+                protocol_version: ProtocolVersion::V2,
+                effect_class: "process.spawn",
+                exact_target: denied_spawn.0,
+                scopes: &scopes,
+                requested_mode: Some(PermissionMode::Skip),
+                explicit_decision: Some(ExplicitDecision::Allow),
+                data_root: None,
+            };
+            assert!(
+                matches!(
+                    evaluate_policy(&policy, &denied_input),
+                    PolicyDecision::Deny {
+                        rule_id: Some(ref rule_id),
+                        ..
+                    } if rule_id == "floor:protected_path"
+                ),
+                "denied spawn `{}` must remain blocked by floor:protected_path",
+                denied_spawn.0
+            );
+        }
+    }
+
+    #[test]
+    fn initial_terminal_input_enforces_terminal_input_blocked_and_ask_rules() {
+        let mut policy =
+            ProjectPolicy::default_for_project("proj-init-term-input", PermissionMode::Skip);
+        policy.has_explicit_store_entry = true;
+        policy.rules = vec![
+            PolicyRule {
+                id: "block-term-input-danger".to_string(),
+                effect_class_prefix: "terminal.input".to_string(),
+                target_contains: Some("danger".to_string()),
+                scope: None,
+                effect: RuleEffect::Blocked,
+            },
+            PolicyRule {
+                id: "ask-term-input-review".to_string(),
+                effect_class_prefix: "terminal.input".to_string(),
+                target_contains: Some("review-me".to_string()),
+                scope: None,
+                effect: RuleEffect::Ask,
+            },
+        ];
+
+        let blocked_spawn = PolicyEvalInput {
+            protocol_version: ProtocolVersion::V2,
+            effect_class: "process.spawn",
+            exact_target: r#"{"shell":"pwsh.exe","command":"danger rm","cwd":"/tmp"}"#,
+            scopes: &["initial_terminal_input".to_string()],
+            requested_mode: Some(PermissionMode::Skip),
+            explicit_decision: Some(ExplicitDecision::Allow),
+            data_root: None,
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &blocked_spawn),
+            PolicyDecision::Deny {
+                rule_id: Some(ref id),
+                ..
+            } if id == "block-term-input-danger"
+        ));
+
+        let ask_spawn = PolicyEvalInput {
+            exact_target: r#"{"shell":"pwsh.exe","command":"review-me","cwd":"/tmp"}"#,
+            explicit_decision: None,
+            ..blocked_spawn
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &ask_spawn),
+            PolicyDecision::RequireApproval { .. }
+        ));
+
+        let ask_approved = PolicyEvalInput {
+            explicit_decision: Some(ExplicitDecision::Allow),
+            ..ask_spawn
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &ask_approved),
+            PolicyDecision::Allow { .. }
+        ));
+
+        // process.spawn without initial_terminal_input is not matched by terminal.input rules.
+        let bare_spawn = PolicyEvalInput {
+            scopes: &[],
+            ..blocked_spawn
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &bare_spawn),
             PolicyDecision::Allow { .. }
         ));
     }

@@ -287,6 +287,7 @@ export interface ShellCandidate {
 interface TerminalStartInput {
   readonly cwd: string;
   readonly worktreePath?: string | null;
+  readonly shell?: string | null;
   readonly cols: number;
   readonly rows: number;
 }
@@ -296,6 +297,7 @@ interface TerminalSessionState {
   terminalId: string;
   cwd: string;
   worktreePath: string | null;
+  requestedShell: string | null;
   status: TerminalSessionStatus;
   pid: number | null;
   history: BoundedTerminalHistory;
@@ -2436,32 +2438,74 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         : session.cwd;
     let coreMediationDenied = false;
     const attempt = yield* Effect.result(
-      coreEnforced
-        ? mediateServerEffect({
-            capturedCoreBridge: effectiveCoreBridge,
-            capturedEventStore,
-            capturedProjectStore,
-            capturedProjectionStore,
-            projectId: spawnProjectId,
-            cwd: session.cwd,
-            threadId: session.threadId,
-            streamId: session.threadId,
-            operationPrefix: "s8-process-spawn",
-            effectClass: "process.spawn",
-            exactTarget: launch.command,
-            inputPayload: `${session.threadId}:${session.terminalId}:${launch.command} ${launch.args.join(" ")}`,
-            opaqueNever: true,
-            mapMediationError: (reason, cause) => {
+      coreEnforced && Option.isSome(authority) && authority.value.kind === "core-mediated"
+        ? Effect.gen(function* () {
+            const mediated = authority.value;
+            if (mediated.kind !== "core-mediated" || mediated.effectClass !== "process.spawn") {
               coreMediationDenied = true;
-              return new PtyAdapter.PtySpawnError({
+              return yield* new PtyAdapter.PtySpawnError({
                 adapter: "terminal-manager",
                 attemptedShells: [formatShellCandidate(candidate)],
-                cause: cause ?? new Error(reason),
+                cause: new Error(
+                  "Invalid core-mediated authority for process.spawn: effectClass mismatch",
+                ),
               });
-            },
-            run: () => options.ptyAdapter.spawn(spawnInput),
+            }
+            const open = yield* effectiveCoreBridge.value.openDispatches(mediated.projectId).pipe(
+              Effect.mapError((err) => {
+                coreMediationDenied = true;
+                return new PtyAdapter.PtySpawnError({
+                  adapter: "terminal-manager",
+                  attemptedShells: [formatShellCandidate(candidate)],
+                  cause: err,
+                });
+              }),
+            );
+            const matched = open.find(
+              (d) =>
+                d.dispatchId === mediated.dispatchId &&
+                d.grantId === mediated.grantId &&
+                d.projectId === mediated.projectId &&
+                d.effectClass === "process.spawn",
+            );
+            if (!matched) {
+              coreMediationDenied = true;
+              return yield* new PtyAdapter.PtySpawnError({
+                adapter: "terminal-manager",
+                attemptedShells: [formatShellCandidate(candidate)],
+                cause: new Error(
+                  `Core open dispatch verification failed for process.spawn dispatch '${mediated.dispatchId}'`,
+                ),
+              });
+            }
+            return yield* options.ptyAdapter.spawn(spawnInput);
           })
-        : options.ptyAdapter.spawn(spawnInput),
+        : coreEnforced
+          ? mediateServerEffect({
+              capturedCoreBridge: effectiveCoreBridge,
+              capturedEventStore,
+              capturedProjectStore,
+              capturedProjectionStore,
+              projectId: spawnProjectId,
+              cwd: session.cwd,
+              threadId: session.threadId,
+              streamId: session.threadId,
+              operationPrefix: "s8-process-spawn",
+              effectClass: "process.spawn",
+              exactTarget: launch.command,
+              inputPayload: `${session.threadId}:${session.terminalId}:${launch.command} ${launch.args.join(" ")}`,
+              opaqueNever: true,
+              mapMediationError: (reason, cause) => {
+                coreMediationDenied = true;
+                return new PtyAdapter.PtySpawnError({
+                  adapter: "terminal-manager",
+                  attemptedShells: [formatShellCandidate(candidate)],
+                  cause: cause ?? new Error(reason),
+                });
+              },
+              run: () => options.ptyAdapter.spawn(spawnInput),
+            })
+          : options.ptyAdapter.spawn(spawnInput),
     );
 
     if (attempt._tag === "Success") {
@@ -2530,7 +2574,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       increment(terminalSessionsTotal, { lifecycle: eventType }).pipe(
         Effect.andThen(
           Effect.gen(function* () {
-            const shellCandidates = resolveShellCandidates(shellResolver, platform, baseEnv);
+            const shellCandidates =
+              session.requestedShell !== null && session.requestedShell.length > 0
+                ? [{ shell: session.requestedShell, args: [] }]
+                : resolveShellCandidates(shellResolver, platform, baseEnv);
             const terminalEnv = createTerminalSpawnEnv(
               baseEnv,
               session.runtimeEnv,
@@ -2939,11 +2986,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       );
       const cols = input.cols ?? DEFAULT_OPEN_COLS;
       const rows = input.rows ?? DEFAULT_OPEN_ROWS;
+      const requestedShell = input.shell?.trim() ? input.shell.trim() : null;
       const session: TerminalSessionState = {
         threadId: input.threadId,
         terminalId,
         cwd: input.cwd,
         worktreePath: input.worktreePath ?? null,
+        requestedShell,
         status: "starting",
         pid: null,
         history,
@@ -2981,6 +3030,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         {
           cwd: input.cwd,
           ...(input.worktreePath !== undefined ? { worktreePath: input.worktreePath } : {}),
+          ...(requestedShell !== null ? { shell: requestedShell } : {}),
           cols,
           rows,
         },
@@ -2997,15 +3047,22 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     const runtimeEnvChanged = !Equal.equals(currentRuntimeEnv, nextRuntimeEnv);
     const nextWorktreePath =
       input.worktreePath !== undefined ? (input.worktreePath ?? null) : liveSession.worktreePath;
+    const nextRequestedShell = input.shell?.trim()
+      ? input.shell.trim()
+      : input.shell !== undefined
+        ? null
+        : liveSession.requestedShell;
     const launchContextChanged =
       liveSession.cwd !== input.cwd ||
       runtimeEnvChanged ||
-      liveSession.worktreePath !== nextWorktreePath;
+      liveSession.worktreePath !== nextWorktreePath ||
+      liveSession.requestedShell !== nextRequestedShell;
 
     if (launchContextChanged) {
       yield* stopProcess(liveSession);
       liveSession.cwd = input.cwd;
       liveSession.worktreePath = nextWorktreePath;
+      liveSession.requestedShell = nextRequestedShell;
       liveSession.runtimeEnv = nextRuntimeEnv;
       liveSession.history.clear();
       liveSession.pendingHistoryControlSequence = "";
@@ -3468,6 +3525,42 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             cause: new Error(`PH-05 blocked terminal escape channel: ${escapeRisk}`),
           });
         }
+      }
+      if (coreEnforced && authority.value.kind === "core-mediated") {
+        const mediated = authority.value;
+        const open = yield* effectiveCoreBridge.value.openDispatches(mediated.projectId).pipe(
+          Effect.mapError(
+            (err) =>
+              new TerminalWriteError({
+                threadId: input.threadId,
+                terminalId,
+                terminalPid: process.pid,
+                cause: err,
+              }),
+          ),
+        );
+        const matched = open.find(
+          (d) =>
+            d.dispatchId === mediated.dispatchId &&
+            d.grantId === mediated.grantId &&
+            d.projectId === mediated.projectId &&
+            ((mediated.effectClass === "terminal.input" && d.effectClass === "terminal.input") ||
+              (mediated.effectClass === "process.spawn" &&
+                d.effectClass === "process.spawn" &&
+                mediated.initialCommand === true)),
+        );
+        if (!matched) {
+          return yield* new TerminalWriteError({
+            threadId: input.threadId,
+            terminalId,
+            terminalPid: process.pid,
+            cause: new Error(
+              `Core open dispatch verification failed for terminal write dispatch '${mediated.dispatchId}'`,
+            ),
+          });
+        }
+        yield* performWrite();
+        return;
       }
       const writeProjectId =
         authority.value.kind === "outside-mcp"

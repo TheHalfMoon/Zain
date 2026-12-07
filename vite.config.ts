@@ -394,6 +394,143 @@ export default defineConfig({
         },
       },
       {
+        files: ["packages/deskgate/src/**"],
+        rules: {
+          "eslint/no-restricted-imports": [
+            "error",
+            {
+              paths: [
+                ...RESTRICTED_IMPORT_PATHS,
+                {
+                  name: "child_process",
+                  message: "DG-N10: DeskGate must route spawns through DeskGateHost/Server.",
+                },
+                {
+                  name: "node:child_process",
+                  message: "DG-N10: DeskGate must route spawns through DeskGateHost/Server.",
+                },
+                {
+                  name: "node-pty",
+                  message: "DG-N10: DeskGate cannot import node-pty directly.",
+                },
+                {
+                  name: "fs",
+                  message: "DG-N10: DeskGate must route fs through DeskGateHost/Core fs-gate.",
+                },
+                {
+                  name: "node:fs",
+                  message: "DG-N10: DeskGate must route fs through DeskGateHost/Core fs-gate.",
+                },
+                {
+                  name: "fs/promises",
+                  message: "DG-N10: DeskGate must route fs through DeskGateHost/Core fs-gate.",
+                },
+                {
+                  name: "node:fs/promises",
+                  message: "DG-N10: DeskGate must route fs through DeskGateHost/Core fs-gate.",
+                },
+                {
+                  name: "net",
+                  message: "DG-N10/DG-N11: DeskGate cannot open network sockets.",
+                },
+                {
+                  name: "node:net",
+                  message: "DG-N10/DG-N11: DeskGate cannot open network sockets.",
+                },
+                {
+                  name: "http",
+                  message: "DG-N10/DG-N11: DeskGate cannot open HTTP clients or servers.",
+                },
+                {
+                  name: "node:http",
+                  message: "DG-N10/DG-N11: DeskGate cannot open HTTP clients or servers.",
+                },
+                {
+                  name: "https",
+                  message: "DG-N10/DG-N11: DeskGate cannot open HTTPS clients or servers.",
+                },
+                {
+                  name: "node:https",
+                  message: "DG-N10/DG-N11: DeskGate cannot open HTTPS clients or servers.",
+                },
+                {
+                  name: "undici",
+                  message: "DG-N10/DG-N11: DeskGate cannot import undici.",
+                },
+                {
+                  name: "dns",
+                  message: "DG-N10/DG-N11: DeskGate cannot import dns.",
+                },
+                {
+                  name: "node:dns",
+                  message: "DG-N10/DG-N11: DeskGate cannot import node:dns.",
+                },
+                {
+                  name: "dgram",
+                  message: "DG-N10/DG-N11: DeskGate cannot import dgram.",
+                },
+                {
+                  name: "node:dgram",
+                  message: "DG-N10/DG-N11: DeskGate cannot import node:dgram.",
+                },
+                {
+                  name: "tls",
+                  message: "DG-N10/DG-N11: DeskGate cannot import tls.",
+                },
+                {
+                  name: "node:tls",
+                  message: "DG-N10/DG-N11: DeskGate cannot import node:tls.",
+                },
+                {
+                  name: "http2",
+                  message: "DG-N10/DG-N11: DeskGate cannot import http2.",
+                },
+                {
+                  name: "node:http2",
+                  message: "DG-N10/DG-N11: DeskGate cannot import node:http2.",
+                },
+                {
+                  name: "worker_threads",
+                  message: "DG-N10/DG-N11: DeskGate cannot import worker_threads.",
+                },
+                {
+                  name: "node:worker_threads",
+                  message: "DG-N10/DG-N11: DeskGate cannot import node:worker_threads.",
+                },
+                {
+                  name: "cluster",
+                  message: "DG-N10/DG-N11: DeskGate cannot import cluster.",
+                },
+                {
+                  name: "node:cluster",
+                  message: "DG-N10/DG-N11: DeskGate cannot import node:cluster.",
+                },
+                {
+                  name: "ws",
+                  message: "DG-N10/DG-N11: DeskGate cannot import ws.",
+                },
+                {
+                  name: "axios",
+                  message: "DG-N10/DG-N11: DeskGate cannot import axios.",
+                },
+                {
+                  name: "got",
+                  message: "DG-N10/DG-N11: DeskGate cannot import got.",
+                },
+                {
+                  name: "node-fetch",
+                  message: "DG-N10/DG-N11: DeskGate cannot import node-fetch.",
+                },
+                {
+                  name: "@supabase/supabase-js",
+                  message: "DG-N10/DG-N11: Third-party DeskGate relay client is excluded.",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
         files: ["apps/server/src/**", "packages/source-control-*/src/server/**"],
         rules: {
           "eslint/no-restricted-imports": [

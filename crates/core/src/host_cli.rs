@@ -149,6 +149,98 @@ fn execute_fs_gate_op(root: &FsGateRoot, req: &Value) -> Result<Value, (&'static
                 "object_id": id.map(object_id_to_json),
             }))
         }
+        "stat_metadata" => {
+            let path = required_str(map, "path")?;
+            let meta = root
+                .stat_metadata(path)
+                .map_err(|e| (fs_gate_error_code(&e), e.to_string()))?;
+            Ok(match meta {
+                Some(m) => json!({
+                    "ok": true,
+                    "exists": true,
+                    "object_id": object_id_to_json(m.object_id),
+                    "is_dir": m.is_dir,
+                    "is_file": m.is_file,
+                    "size_bytes": m.size_bytes,
+                    "modified_epoch_ms": m.modified_epoch_ms,
+                }),
+                None => json!({
+                    "ok": true,
+                    "exists": false,
+                    "object_id": Value::Null,
+                }),
+            })
+        }
+        "create_directory" => {
+            let path = required_str(map, "path")?;
+            let id = root
+                .create_directory(path)
+                .map_err(|e| (fs_gate_error_code(&e), e.to_string()))?;
+            Ok(json!({
+                "ok": true,
+                "object_id": object_id_to_json(id),
+            }))
+        }
+        "list_directory" => {
+            let path = required_str(map, "path")?;
+            let entries = root
+                .list_directory(path)
+                .map_err(|e| (fs_gate_error_code(&e), e.to_string()))?;
+            let json_entries: Vec<Value> = entries
+                .into_iter()
+                .map(|entry| {
+                    json!({
+                        "name": entry.name,
+                        "is_dir": entry.is_dir,
+                        "is_file": entry.is_file,
+                        "is_reparse_point": entry.is_reparse_point,
+                        "size_bytes": entry.size_bytes,
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "ok": true,
+                "entries": json_entries,
+            }))
+        }
+        "batch_read" => {
+            let paths = map
+                .get("paths")
+                .and_then(Value::as_array)
+                .ok_or_else(|| ("invalid_request", "missing array field `paths`".to_string()))?;
+            let reject_hardlinks = map
+                .get("reject_hardlinks")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut results = Vec::with_capacity(paths.len());
+            for item in paths {
+                let rel_path = item
+                    .as_str()
+                    .ok_or_else(|| ("invalid_request", "each `paths` element must be a string".to_string()))?;
+                match root.read_bytes(rel_path, reject_hardlinks) {
+                    Ok((bytes, id)) => {
+                        results.push(json!({
+                            "path": rel_path,
+                            "ok": true,
+                            "content_base64": encode_chunk_base64(&bytes),
+                            "object_id": object_id_to_json(id),
+                        }));
+                    }
+                    Err(err) => {
+                        results.push(json!({
+                            "path": rel_path,
+                            "ok": false,
+                            "code": fs_gate_error_code(&err),
+                            "error": err.to_string(),
+                        }));
+                    }
+                }
+            }
+            Ok(json!({
+                "ok": true,
+                "results": results,
+            }))
+        }
         "read" => {
             let path = required_str(map, "path")?;
             let reject_hardlinks = map
@@ -404,10 +496,22 @@ pub fn run_fs_gate_cli(args: &[String]) -> ExitCode {
     }
 
     let root_path = PathBuf::from(first);
+    let (allow_cloud_reparse, quota_override, _) = match parse_fs_gate_flags(&args[1..], false) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    run_fs_gate_with_options(root_path, allow_cloud_reparse, quota_override)
+}
+
+fn parse_fs_gate_flags(
+    args: &[String],
+    allow_parent_pid: bool,
+) -> Result<(bool, Option<DiskQuotaOverride>, Option<u32>), ExitCode> {
     let mut allow_cloud_reparse = false;
     let mut quota_avail: Option<u64> = None;
     let mut quota_total: Option<u64> = None;
-    let mut idx = 1usize;
+    let mut parent_pid: Option<u32> = None;
+    let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
             "--allow-cloud-reparse" => {
@@ -421,7 +525,7 @@ pub fn run_fs_gate_cli(args: &[String]) -> ExitCode {
                         "{}",
                         json!({"ok": false, "code": "invalid_args", "error": "missing integer after --quota-available-bytes"})
                     );
-                    return ExitCode::from(2);
+                    return Err(ExitCode::from(2));
                 };
                 match raw.parse::<u64>() {
                     Ok(v) => quota_avail = Some(v),
@@ -431,7 +535,7 @@ pub fn run_fs_gate_cli(args: &[String]) -> ExitCode {
                             "{}",
                             json!({"ok": false, "code": "invalid_args", "error": format!("invalid --quota-available-bytes `{raw}`: {err}")})
                         );
-                        return ExitCode::from(2);
+                        return Err(ExitCode::from(2));
                     }
                 }
             }
@@ -443,7 +547,7 @@ pub fn run_fs_gate_cli(args: &[String]) -> ExitCode {
                         "{}",
                         json!({"ok": false, "code": "invalid_args", "error": "missing integer after --quota-total-bytes"})
                     );
-                    return ExitCode::from(2);
+                    return Err(ExitCode::from(2));
                 };
                 match raw.parse::<u64>() {
                     Ok(v) => quota_total = Some(v),
@@ -453,7 +557,29 @@ pub fn run_fs_gate_cli(args: &[String]) -> ExitCode {
                             "{}",
                             json!({"ok": false, "code": "invalid_args", "error": format!("invalid --quota-total-bytes `{raw}`: {err}")})
                         );
-                        return ExitCode::from(2);
+                        return Err(ExitCode::from(2));
+                    }
+                }
+            }
+            "--parent-pid" if allow_parent_pid => {
+                idx += 1;
+                let Some(raw) = args.get(idx) else {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "{}",
+                        json!({"ok": false, "code": "invalid_args", "error": "missing integer after --parent-pid"})
+                    );
+                    return Err(ExitCode::from(2));
+                };
+                match raw.parse::<u32>() {
+                    Ok(pid) if pid > 0 => parent_pid = Some(pid),
+                    _ => {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "{}",
+                            json!({"ok": false, "code": "invalid_args", "error": format!("invalid --parent-pid value `{raw}`")})
+                        );
+                        return Err(ExitCode::from(2));
                     }
                 }
             }
@@ -463,7 +589,7 @@ pub fn run_fs_gate_cli(args: &[String]) -> ExitCode {
                     "{}",
                     json!({"ok": false, "code": "invalid_args", "error": format!("unknown --fs-gate flag `{other}`")})
                 );
-                return ExitCode::from(2);
+                return Err(ExitCode::from(2));
             }
         }
         idx += 1;
@@ -480,10 +606,97 @@ pub fn run_fs_gate_cli(args: &[String]) -> ExitCode {
                 "{}",
                 json!({"ok": false, "code": "invalid_args", "error": "--quota-available-bytes and --quota-total-bytes must be provided together"})
             );
-            return ExitCode::from(2);
+            return Err(ExitCode::from(2));
         }
     };
-    run_fs_gate_with_options(root_path, allow_cloud_reparse, quota_override)
+    Ok((allow_cloud_reparse, quota_override, parent_pid))
+}
+
+/// Persistent JSONL H-08 `fs-gate` worker (`--fs-gate-serve`). Privileged options come only from CLI flags.
+pub fn run_fs_gate_serve_cli(args: &[String]) -> ExitCode {
+    let (allow_cloud_reparse, quota_override, parent_pid) =
+        match parse_fs_gate_flags(args, true) {
+            Ok(parsed) => parsed,
+            Err(code) => return code,
+        };
+    if let Some(ppid) = parent_pid
+        && let Err(err) = spawn_parent_death_watchdog(
+            ppid,
+            Box::new(|| {
+                std::process::exit(1);
+            }),
+        )
+    {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{}",
+            json!({"ok": false, "code": process_host_error_code(&err), "error": err.to_string()})
+        );
+        return ExitCode::from(1);
+    }
+
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+
+    for line_res in stdin.lock().lines() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let resp: Value = match serde_json::from_str::<Value>(trimmed) {
+            Err(err) => {
+                json!({"ok": false, "code": "invalid_json", "error": err.to_string()})
+            }
+            Ok(req) => {
+                if req.get("allow_cloud_reparse").is_some() || req.get("quota_override").is_some() {
+                    json!({
+                        "ok": false,
+                        "code": "invalid_request",
+                        "error": "privileged fs-gate options must be passed via CLI flags, not stdin JSON"
+                    })
+                } else {
+                    match req.get("root").and_then(Value::as_str) {
+                        None => json!({
+                            "ok": false,
+                            "code": "invalid_request",
+                            "error": "missing string field `root`"
+                        }),
+                        Some(root_str) => {
+                            let root_path = PathBuf::from(root_str);
+                            match FsGateRoot::open_with_options(
+                                &root_path,
+                                allow_cloud_reparse,
+                                quota_override,
+                            ) {
+                                Err(err) => json!({
+                                    "ok": false,
+                                    "code": fs_gate_error_code(&err),
+                                    "error": err.to_string()
+                                }),
+                                Ok(gate) => match execute_fs_gate_op(&gate, &req) {
+                                    Ok(payload) => payload,
+                                    Err((code, error)) => json!({
+                                        "ok": false,
+                                        "code": code,
+                                        "error": error
+                                    }),
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        if writeln!(out, "{resp}").is_err() || out.flush().is_err() {
+            break;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn run_fs_gate_with_options(
@@ -619,7 +832,7 @@ fn spawn_pipe_pump(
         return None;
     };
     Some(thread::spawn(move || {
-        let mut chunk = [0u8; 8192];
+        let mut chunk = vec![0u8; 256 * 1024];
         loop {
             match file.read(&mut chunk) {
                 Ok(0) | Err(_) => {

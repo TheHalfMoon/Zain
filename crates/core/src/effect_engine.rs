@@ -63,6 +63,7 @@ impl ReplayClass {
                 | "acp.fs.write_text_file"
                 | "fs.write"
                 | "fs.create"
+                | "fs.mkdir"
                 | "fs.rename"
                 | "fs.edit"
                 | "fs.move"
@@ -211,6 +212,29 @@ pub(crate) fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
+fn is_redacted_value_prefix(rest: &str) -> bool {
+    let trimmed = rest.trim_start_matches([' ', '\t']);
+    for marker in [
+        "[redacted_token]",
+        "[redacted_private_key]",
+        "[redacted_jwt]",
+        "[redacted]",
+        "'[redacted]'",
+        "\"[redacted]\"",
+    ] {
+        if let Some(after) = trimmed.strip_prefix(marker) {
+            let next_continues_token = after
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+            if !next_continues_token {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn contains_raw_secret(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     for needle in [
@@ -229,16 +253,25 @@ fn contains_raw_secret(value: &str) -> bool {
         "glpat-",
         "npm_",
         "pypi_",
+        "-----begin ",
+    ] {
+        if lower.contains(needle) {
+            return true;
+        }
+    }
+    for needle in [
         "bearer ",
         "api_key=",
         "apikey=",
         "secret_key=",
         "access_token=",
         "password=",
-        "-----begin ",
     ] {
-        if lower.contains(needle) {
-            return true;
+        for (idx, _) in lower.match_indices(needle) {
+            let rest = &lower[idx + needle.len()..];
+            if !is_redacted_value_prefix(rest) {
+                return true;
+            }
         }
     }
     if let Some(pos) = value.find("AIza") {
@@ -291,10 +324,16 @@ fn contains_raw_secret(value: &str) -> bool {
             }
         }
     }
-    if let Some(scheme_pos) = lower.find("://") {
+    for (scheme_pos, _) in lower.match_indices("://") {
         let rest = &lower[scheme_pos + 3..];
-        let host_part = rest.split('/').next().unwrap_or("");
-        if host_part.contains('@') && host_part.split('@').next().is_some_and(|u| u.contains(':')) {
+        let host_part = rest
+            .split(|c: char| c == '/' || c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ')'))
+            .next()
+            .unwrap_or("");
+        if let Some((userinfo, _)) = host_part.split_once('@')
+            && let Some((_, pass)) = userinfo.split_once(':')
+            && pass != "[redacted]"
+        {
             return true;
         }
     }
@@ -1749,7 +1788,13 @@ pub fn report_effect(
     if !normalized_mutations.is_empty() {
         let fs_mutation_class = matches!(
             dispatch.effect_class.as_str(),
-            "fs.write" | "fs.edit" | "fs.delete" | "fs.delete.bulk" | "acp.fs.write"
+            "fs.write"
+                | "fs.edit"
+                | "fs.mkdir"
+                | "fs.move"
+                | "fs.delete"
+                | "fs.delete.bulk"
+                | "acp.fs.write"
         );
         if !fs_mutation_class {
             return Err(EffectError::InvalidInput(format!(
@@ -2335,6 +2380,51 @@ mod tests {
         )
         .expect("mutation control: disabling secret guard allows raw secret write");
         assert_eq!(bypassed.decision, "ALLOW");
+
+        // Explicit redaction placeholders remain valid in sanitized proposals, while raw/partial values reject.
+        for (idx, redacted_target) in [
+            "API_KEY=[REDACTED] echo ok",
+            "Authorization: Bearer [REDACTED]",
+            "https://alice:[REDACTED]@api.example.com/hook",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let op_id = format!("op-redacted-ok-{idx}");
+            let redacted_req = base_propose(&op_id, redacted_target);
+            let res = propose_effect(
+                &mut store,
+                ProtocolVersion::V2,
+                epoch,
+                &redacted_req,
+                "desktop_host",
+                Some(&dir),
+            )
+            .expect("explicit redacted placeholder should pass secret boundary");
+            assert_eq!(res.decision, "ALLOW");
+        }
+        for (idx, unredacted_target) in [
+            "API_KEY=[REDACTED] API_KEY=live_secret",
+            "API_KEY=[REDACTED]leaked",
+            "Bearer rawtoken1234",
+            "https://alice:superpass123@api.example.com/hook",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let op_id = format!("op-unredacted-deny-{idx}");
+            let unredacted_req = base_propose(&op_id, unredacted_target);
+            let err = propose_effect(
+                &mut store,
+                ProtocolVersion::V2,
+                epoch,
+                &unredacted_req,
+                "desktop_host",
+                Some(&dir),
+            )
+            .expect_err("unredacted or suffixed secret must fail secret boundary");
+            assert!(matches!(err, EffectError::SecretBoundaryViolation(_)));
+        }
 
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);

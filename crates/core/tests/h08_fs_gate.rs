@@ -403,5 +403,49 @@ fn zain_core_fs_gate_cli_mode_executes_and_fails_closed() {
         );
     }
 
+    // Persistent --fs-gate-serve worker handles multiple ops over one JSONL stream and rejects stdin privileged flags.
+    let mut serve_child = Command::new(env!("CARGO_BIN_EXE_zain-core"))
+        .arg("--fs-gate-serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn --fs-gate-serve");
+    {
+        let stdin = serve_child.stdin.as_mut().expect("serve stdin");
+        let req1 = serde_json::json!({
+            "root": root_dir.to_string_lossy(),
+            "op": "stat",
+            "path": "sub/file.txt"
+        });
+        let req2 = serde_json::json!({
+            "root": root_dir.to_string_lossy(),
+            "op": "stat",
+            "path": "sub/file.txt",
+            "allow_cloud_reparse": true
+        });
+        let req3 = serde_json::json!({
+            "root": root_dir.to_string_lossy(),
+            "op": "read",
+            "path": "sub/file.txt"
+        });
+        writeln!(stdin, "{req1}").expect("write req1");
+        writeln!(stdin, "{req2}").expect("write req2");
+        writeln!(stdin, "{req3}").expect("write req3");
+    }
+    drop(serve_child.stdin.take());
+    let serve_out = serve_child.wait_with_output().expect("wait serve");
+    assert!(serve_out.status.success(), "--fs-gate-serve must exit 0 on EOF");
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&serve_out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("parse serve jsonl"))
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0].get("ok").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(lines[1].get("ok").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(lines[1].get("code").and_then(|v| v.as_str()), Some("invalid_request"));
+    assert_eq!(lines[2].get("ok").and_then(|v| v.as_bool()), Some(true));
+
     let _ = std::fs::remove_dir_all(&base);
 }

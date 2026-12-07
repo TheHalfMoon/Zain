@@ -52,6 +52,16 @@ export type CoreCallerAuthorityShape =
       readonly sessionId: string;
       readonly access: AuthMcpClientAccess;
       readonly coreGrantId?: string | undefined;
+    }
+  | {
+      readonly kind: "core-mediated";
+      readonly principalId: string;
+      readonly missionId?: string | undefined;
+      readonly projectId: string;
+      readonly grantId: string;
+      readonly dispatchId: string;
+      readonly effectClass: "process.spawn" | "terminal.input";
+      readonly initialCommand?: boolean | undefined;
     };
 
 export class CoreCallerAuthority extends Context.Service<
@@ -191,6 +201,14 @@ function resolveAuthorityProposalParams(
         scopes,
         ...(!skipAutoAllow ? { explicitDecision: "ALLOW" as const } : {}),
         ...(explicitGrant !== undefined ? { authorizationGrantId: explicitGrant } : {}),
+      };
+    case "core-mediated":
+      return {
+        principalId: auth.principalId,
+        ...(auth.missionId === undefined ? {} : { missionId: auth.missionId }),
+        permissionMode: "manual",
+        scopes,
+        authorizationGrantId: auth.grantId,
       };
   }
 }

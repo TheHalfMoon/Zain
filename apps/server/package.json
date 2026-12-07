@@ -76,6 +76,7 @@
     "@effect/vitest": "catalog:",
     "@opencode-ai/sdk": "^1.3.15",
     "@thehalfmoon/contracts": "workspace:*",
+    "@thehalfmoon/deskgate": "workspace:*",
     "@thehalfmoon/provider-testing": "workspace:*",
     "@thehalfmoon/secret-provider-core": "workspace:*",
     "@thehalfmoon/secret-provider-definitions": "workspace:*",

@@ -56,6 +56,24 @@ pub struct FsGateWriteReceipt {
     pub post_object_id: FileObjectId,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FsGateMetadata {
+    pub object_id: FileObjectId,
+    pub is_dir: bool,
+    pub is_file: bool,
+    pub size_bytes: u64,
+    pub modified_epoch_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FsGateDirEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub is_file: bool,
+    pub is_reparse_point: bool,
+    pub size_bytes: u64,
+}
+
 #[derive(Debug)]
 pub enum FsGateError {
     InvalidPath(String),
@@ -260,9 +278,9 @@ fn temp_file_name() -> Result<String, FsGateError> {
 #[cfg(windows)]
 mod platform {
     use super::{
-        DiskQuotaOverride, DiskReserveStatus, FileObjectId, FsGateBypassFlags, FsGateError,
-        FsGateWriteReceipt, compute_disk_reserve_bytes, is_cloud_reparse_tag,
-        parse_relative_components, temp_file_name,
+        DiskQuotaOverride, DiskReserveStatus, FileObjectId, FsGateBypassFlags, FsGateDirEntry,
+        FsGateError, FsGateMetadata, FsGateWriteReceipt, compute_disk_reserve_bytes,
+        is_cloud_reparse_tag, parse_relative_components, temp_file_name,
     };
     use std::ffi::c_void;
     use std::fs::File;
@@ -297,10 +315,14 @@ mod platform {
     const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
     const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const NT_FILE_RENAME_INFORMATION_CLASS: u32 = 10;
+    const NT_FILE_DIRECTORY_INFO_CLASS: u32 = 1;
     const FILE_ATTRIBUTE_TAG_INFO_CLASS: u32 = 9;
     const FILE_ID_INFO_CLASS: u32 = 18;
     const FILE_CASE_SENSITIVE_INFO_CLASS: u32 = 71;
     const FLAG_CASE_SENSITIVE_DIR: u32 = 0x0000_0001;
+
+    const STATUS_NO_MORE_FILES: i32 = 0x8000_0006_u32 as i32;
+    const STATUS_NO_SUCH_FILE: i32 = 0xC000_000F_u32 as i32;
 
     const STATUS_NOT_IMPLEMENTED: i32 = 0xC000_0002_u32 as i32;
     const STATUS_INVALID_INFO_CLASS: i32 = 0xC000_0003_u32 as i32;
@@ -443,6 +465,19 @@ mod platform {
             file_information: *const c_void,
             length: u32,
             file_information_class: u32,
+        ) -> i32;
+        fn NtQueryDirectoryFile(
+            file_handle: RawHandle,
+            event: RawHandle,
+            apc_routine: *mut c_void,
+            apc_context: *mut c_void,
+            io_status_block: *mut IoStatusBlock,
+            file_information: *mut c_void,
+            length: u32,
+            file_information_class: u32,
+            return_single_entry: u8,
+            file_name: *const UnicodeString,
+            restart_scan: u8,
         ) -> i32;
         fn RtlNtStatusToDosError(status: i32) -> u32;
     }
@@ -1030,6 +1065,93 @@ mod platform {
             self.stat_object_impl(rel_path, FsGateBypassFlags::default())
         }
 
+        pub fn stat_metadata(
+            &self,
+            rel_path: &str,
+        ) -> Result<Option<FsGateMetadata>, FsGateError> {
+            let trimmed = rel_path.trim();
+            if trimmed.is_empty() || trimmed == "." {
+                let (info, object_id) = validate_opened_handle(
+                    self,
+                    self.root_handle.as_raw_handle(),
+                    None,
+                    FsGateBypassFlags::default(),
+                )?;
+                return Ok(Some(file_info_to_metadata(info, object_id)));
+            }
+            let (parents, leaf) = parse_relative_components(rel_path, false)?;
+            let guard = match self.walk_parents(&parents, false, FsGateBypassFlags::default()) {
+                Ok(g) => g,
+                Err(FsGateError::NotFound(_)) => return Ok(None),
+                Err(err) => return Err(err),
+            };
+            let parent_raw = guard.parent(&self.root_handle);
+            Ok(self
+                .stat_leaf_under(parent_raw, &leaf, FsGateBypassFlags::default())?
+                .map(|(info, object_id)| file_info_to_metadata(info, object_id)))
+        }
+
+        pub fn create_directory(&self, rel_path: &str) -> Result<FileObjectId, FsGateError> {
+            self.create_directory_impl(rel_path, FsGateBypassFlags::default())
+        }
+
+        pub(crate) fn create_directory_impl(
+            &self,
+            rel_path: &str,
+            bypass: FsGateBypassFlags,
+        ) -> Result<FileObjectId, FsGateError> {
+            let (parents, leaf) = parse_relative_components(rel_path, bypass.skip_name_check)?;
+            let mut all_parts = parents;
+            all_parts.push(leaf);
+            let guard = self.walk_parents(&all_parts, true, bypass)?;
+            let dir_raw = guard.parent(&self.root_handle);
+            let (_, obj_id) = validate_opened_handle(
+                self,
+                dir_raw,
+                all_parts.last().map(String::as_str),
+                bypass,
+            )?;
+            Ok(obj_id)
+        }
+
+        pub fn list_directory(
+            &self,
+            rel_path: &str,
+        ) -> Result<Vec<FsGateDirEntry>, FsGateError> {
+            self.list_directory_impl(rel_path, FsGateBypassFlags::default())
+        }
+
+        pub(crate) fn list_directory_impl(
+            &self,
+            rel_path: &str,
+            bypass: FsGateBypassFlags,
+        ) -> Result<Vec<FsGateDirEntry>, FsGateError> {
+            let trimmed = rel_path.trim();
+            let (_guard, leaf_name) = if trimmed.is_empty() || trimmed == "." {
+                (None, None)
+            } else {
+                let (parents, leaf) =
+                    parse_relative_components(rel_path, bypass.skip_name_check)?;
+                let mut all_parts = parents;
+                all_parts.push(leaf.clone());
+                let guard = self.walk_parents(&all_parts, false, bypass)?;
+                (Some(guard), Some(leaf))
+            };
+            let target_raw = if let Some(ref g) = _guard {
+                g.parent(&self.root_handle)
+            } else {
+                self.root_handle.as_raw_handle()
+            };
+            let (info, _) =
+                validate_opened_handle(self, target_raw, leaf_name.as_deref(), bypass)?;
+            if (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 {
+                return Err(FsGateError::NotADirectory(rel_path.to_string()));
+            }
+            let mut entries = query_directory_entries(target_raw)?;
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(entries)
+        }
+
         pub(crate) fn stat_object_impl(
             &self,
             rel_path: &str,
@@ -1412,6 +1534,115 @@ mod platform {
         }
     }
 
+    const fn filetime_to_epoch_ms(ft: &FileTime) -> Option<u64> {
+        const WINDOWS_TO_UNIX_100NS: u64 = 116_444_736_000_000_000;
+        let ticks = ((ft.dw_high_date_time as u64) << 32) | (ft.dw_low_date_time as u64);
+        if ticks < WINDOWS_TO_UNIX_100NS {
+            None
+        } else {
+            Some((ticks - WINDOWS_TO_UNIX_100NS) / 10_000)
+        }
+    }
+
+    fn file_info_to_metadata(info: ByHandleFileInformation, object_id: FileObjectId) -> FsGateMetadata {
+        let is_dir = (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        let size_bytes = if is_dir {
+            0
+        } else {
+            (u64::from(info.n_file_size_high) << 32) | u64::from(info.n_file_size_low)
+        };
+        FsGateMetadata {
+            object_id,
+            is_dir,
+            is_file: !is_dir,
+            size_bytes,
+            modified_epoch_ms: filetime_to_epoch_ms(&info.ft_last_write_time),
+        }
+    }
+
+    fn query_directory_entries(dir_handle: RawHandle) -> Result<Vec<FsGateDirEntry>, FsGateError> {
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut entries = Vec::new();
+        let mut restart_scan: u8 = 1;
+        loop {
+            // SAFETY: `dir_handle` is an open directory handle with `FILE_LIST_DIRECTORY` access
+            // and `buf` is a contiguous writable byte buffer of `buf.len()` bytes.
+            let (status, iosb) = unsafe {
+                let mut iosb: IoStatusBlock = zeroed();
+                let status = NtQueryDirectoryFile(
+                    dir_handle,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut iosb,
+                    buf.as_mut_ptr().cast::<c_void>(),
+                    buf.len() as u32,
+                    NT_FILE_DIRECTORY_INFO_CLASS,
+                    0,
+                    std::ptr::null(),
+                    restart_scan,
+                );
+                (status, iosb)
+            };
+            restart_scan = 0;
+            if status == STATUS_NO_MORE_FILES || status == STATUS_NO_SUCH_FILE {
+                break;
+            }
+            if status != 0 {
+                return Err(nt_error_to_fs_gate(status, "list_directory"));
+            }
+            let filled = iosb.information.min(buf.len());
+            if filled < 64 {
+                break;
+            }
+            let mut offset = 0usize;
+            while offset + 64 <= filled {
+                let entry_slice = &buf[offset..filled];
+                let next_offset =
+                    u32::from_le_bytes(entry_slice[0..4].try_into().unwrap_or([0; 4])) as usize;
+                let end_of_file =
+                    i64::from_le_bytes(entry_slice[40..48].try_into().unwrap_or([0; 8]));
+                let file_attributes =
+                    u32::from_le_bytes(entry_slice[56..60].try_into().unwrap_or([0; 4]));
+                let file_name_len =
+                    u32::from_le_bytes(entry_slice[60..64].try_into().unwrap_or([0; 4])) as usize;
+                let name_start = offset + 64;
+                let name_end = name_start.saturating_add(file_name_len);
+                if name_end <= filled {
+                    let utf16_len = file_name_len / 2;
+                    let mut units = Vec::with_capacity(utf16_len);
+                    for i in 0..utf16_len {
+                        let lo = buf[name_start + i * 2];
+                        let hi = buf[name_start + i * 2 + 1];
+                        units.push(u16::from_le_bytes([lo, hi]));
+                    }
+                    let name = String::from_utf16_lossy(&units);
+                    if name != "." && name != ".." {
+                        let is_dir = (file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                        let is_reparse_point =
+                            (file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+                        entries.push(FsGateDirEntry {
+                            name,
+                            is_dir,
+                            is_file: !is_dir && !is_reparse_point,
+                            is_reparse_point,
+                            size_bytes: if is_dir || end_of_file < 0 {
+                                0
+                            } else {
+                                end_of_file as u64
+                            },
+                        });
+                    }
+                }
+                if next_offset == 0 || next_offset > filled - offset {
+                    break;
+                }
+                offset += next_offset;
+            }
+        }
+        Ok(entries)
+    }
+
     const fn crate_or_open_disposition() -> u32 {
         3 // FILE_OPEN_IF
     }
@@ -1444,8 +1675,9 @@ mod platform {
 #[cfg(unix)]
 mod platform {
     use super::{
-        DiskQuotaOverride, DiskReserveStatus, FileObjectId, FsGateBypassFlags, FsGateError,
-        FsGateWriteReceipt, compute_disk_reserve_bytes, parse_relative_components, temp_file_name,
+        DiskQuotaOverride, DiskReserveStatus, FileObjectId, FsGateBypassFlags, FsGateDirEntry,
+        FsGateError, FsGateMetadata, FsGateWriteReceipt, compute_disk_reserve_bytes,
+        parse_relative_components, temp_file_name,
     };
     use std::ffi::CString;
     use std::fs::File;
@@ -1463,13 +1695,70 @@ mod platform {
     const O_CLOEXEC: i32 = 0o2000000;
     const O_DIRECTORY: i32 = 0o200000;
     const O_NOFOLLOW: i32 = 0o400000;
+    #[cfg(target_os = "macos")]
+    const O_NONBLOCK: i32 = 0x0004;
+    #[cfg(not(target_os = "macos"))]
+    const O_NONBLOCK: i32 = 0o4000;
+    #[cfg(target_os = "macos")]
+    const ELOOP_ERRNO: i32 = 62;
+    #[cfg(not(target_os = "macos"))]
+    const ELOOP_ERRNO: i32 = 40;
+
+    #[repr(C)]
+    struct RawDir {
+        _private: [u8; 0],
+    }
+
+    #[cfg(target_os = "macos")]
+    #[repr(C)]
+    struct RawDirent {
+        d_ino: u64,
+        d_seekoff: u64,
+        d_reclen: u16,
+        d_namlen: u16,
+        d_type: u8,
+        d_name: [u8; 1024],
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[repr(C)]
+    struct RawDirent {
+        d_ino: u64,
+        d_off: i64,
+        d_reclen: u16,
+        d_type: u8,
+        d_name: [u8; 256],
+    }
+
+    struct DirGuard(*mut RawDir);
+
+    impl Drop for DirGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was opened via `fdopendir`.
+                unsafe {
+                    closedir(self.0);
+                }
+            }
+        }
+    }
 
     unsafe extern "C" {
         fn open(path: *const i8, oflag: i32, ...) -> i32;
         fn openat(dirfd: i32, pathname: *const i8, flags: i32, ...) -> i32;
         fn mkdirat(dirfd: i32, pathname: *const i8, mode: u32) -> i32;
+        fn linkat(
+            olddirfd: i32,
+            oldpath: *const i8,
+            newdirfd: i32,
+            newpath: *const i8,
+            flags: i32,
+        ) -> i32;
         fn renameat(olddirfd: i32, oldpath: *const i8, newdirfd: i32, newpath: *const i8) -> i32;
         fn unlinkat(dirfd: i32, pathname: *const i8, flags: i32) -> i32;
+        fn fdopendir(fd: i32) -> *mut RawDir;
+        fn readdir(dirp: *mut RawDir) -> *mut RawDirent;
+        fn closedir(dirp: *mut RawDir) -> i32;
     }
 
     fn fd_stat(fd: RawFd) -> Result<(bool, FileObjectId), FsGateError> {
@@ -1654,7 +1943,7 @@ mod platform {
         }
         if fd < 0 {
             let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(40) {
+            if err.raw_os_error() == Some(ELOOP_ERRNO) {
                 return Err(FsGateError::ReparsePointRejected(comp.to_string()));
             }
             if err.kind() == io::ErrorKind::NotFound {
@@ -1768,6 +2057,170 @@ mod platform {
             self.stat_object_impl(rel_path, FsGateBypassFlags::default())
         }
 
+        pub fn stat_metadata(
+            &self,
+            rel_path: &str,
+        ) -> Result<Option<FsGateMetadata>, FsGateError> {
+            use std::os::unix::fs::MetadataExt as _;
+            let target_fd = {
+                let trimmed = rel_path.trim();
+                if trimmed.is_empty() || trimmed == "." {
+                    libc_dup(self.root_fd.as_raw_fd())?
+                } else {
+                    let (parents, leaf) = parse_relative_components(rel_path, false)?;
+                    let guards = match self.walk_parents(&parents, false, FsGateBypassFlags::default()) {
+                        Ok(g) => g,
+                        Err(FsGateError::NotFound(_)) => return Ok(None),
+                        Err(err) => return Err(err),
+                    };
+                    let parent_fd = guards
+                        .last()
+                        .map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+                    let cname = cstr(&leaf)?;
+                    // SAFETY: valid descriptors and CString.
+                    let fd = unsafe {
+                        openat(
+                            parent_fd,
+                            cname.as_ptr(),
+                            O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
+                        )
+                    };
+                    if fd < 0 {
+                        let err = io::Error::last_os_error();
+                        if err.kind() == io::ErrorKind::NotFound {
+                            return Ok(None);
+                        }
+                        if err.raw_os_error() == Some(ELOOP_ERRNO) {
+                            return Err(FsGateError::ReparsePointRejected(leaf));
+                        }
+                        return Err(FsGateError::Io(err));
+                    }
+                    // SAFETY: owned fd.
+                    unsafe { OwnedFd::from_raw_fd(fd) }
+                }
+            };
+            let f = File::from(target_fd);
+            let meta = f.metadata()?;
+            let object_id = FileObjectId {
+                volume_serial: meta.dev(),
+                file_id: u128::from(meta.ino()),
+                link_count: meta.nlink() as u32,
+            };
+            let modified_epoch_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64);
+            let is_dir = meta.is_dir();
+            Ok(Some(FsGateMetadata {
+                object_id,
+                is_dir,
+                is_file: meta.is_file(),
+                size_bytes: if is_dir { 0 } else { meta.len() },
+                modified_epoch_ms,
+            }))
+        }
+
+        pub fn create_directory(&self, rel_path: &str) -> Result<FileObjectId, FsGateError> {
+            let (parents, leaf) = parse_relative_components(rel_path, false)?;
+            let mut all_parts = parents;
+            all_parts.push(leaf);
+            let guards = self.walk_parents(&all_parts, true, FsGateBypassFlags::default())?;
+            let dir_fd = guards
+                .last()
+                .map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+            let (_, id) = fd_stat(dir_fd)?;
+            Ok(id)
+        }
+
+        pub fn list_directory(
+            &self,
+            rel_path: &str,
+        ) -> Result<Vec<FsGateDirEntry>, FsGateError> {
+            let trimmed = rel_path.trim();
+            let _guards: Vec<OwnedFd>;
+            let dir_raw_fd = if trimmed.is_empty() || trimmed == "." {
+                _guards = Vec::new();
+                self.root_fd.as_raw_fd()
+            } else {
+                let (parents, leaf) = parse_relative_components(rel_path, false)?;
+                let mut all_parts = parents;
+                all_parts.push(leaf);
+                _guards = self.walk_parents(&all_parts, false, FsGateBypassFlags::default())?;
+                _guards
+                    .last()
+                    .map_or(self.root_fd.as_raw_fd(), AsRawFd::as_raw_fd)
+            };
+            let duped = libc_dup(dir_raw_fd)?;
+            let raw_dup = duped.as_raw_fd();
+            // SAFETY: `raw_dup` is an owned directory descriptor; on success `fdopendir` takes ownership.
+            let dirp = unsafe { fdopendir(raw_dup) };
+            if dirp.is_null() {
+                return Err(FsGateError::Io(io::Error::last_os_error()));
+            }
+            std::mem::forget(duped);
+            let _dir_guard = DirGuard(dirp);
+            let mut entries = Vec::new();
+            loop {
+                // SAFETY: `_dir_guard` owns valid `DIR*`.
+                let ent = unsafe { readdir(dirp) };
+                if ent.is_null() {
+                    break;
+                }
+                // SAFETY: `readdir` returned a valid non-null `RawDirent` pointer.
+                let name_cstr = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr().cast()) };
+                let name_bytes = name_cstr.to_bytes();
+                if name_bytes == b"." || name_bytes == b".." {
+                    continue;
+                }
+                let name = String::from_utf8_lossy(name_bytes).into_owned();
+                // Inspect child strictly handle-relatively via `openat(dir_raw_fd, ...)`.
+                let child_fd = unsafe {
+                    openat(
+                        dir_raw_fd,
+                        name_cstr.as_ptr(),
+                        O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
+                    )
+                };
+                if child_fd < 0 {
+                    let err = io::Error::last_os_error();
+                    if err.raw_os_error() == Some(ELOOP_ERRNO) {
+                        entries.push(FsGateDirEntry {
+                            name,
+                            is_dir: false,
+                            is_file: false,
+                            is_reparse_point: true,
+                            size_bytes: 0,
+                        });
+                        continue;
+                    }
+                    if err.kind() == io::ErrorKind::NotFound {
+                        continue;
+                    }
+                    return Err(FsGateError::Io(err));
+                }
+                // SAFETY: `child_fd` is newly opened and owned.
+                let child_file = File::from(unsafe { OwnedFd::from_raw_fd(child_fd) });
+                let meta = child_file.metadata()?;
+                let file_type = meta.file_type();
+                let is_reparse_point = file_type.is_symlink();
+                let is_dir = file_type.is_dir();
+                entries.push(FsGateDirEntry {
+                    name,
+                    is_dir,
+                    is_file: file_type.is_file(),
+                    is_reparse_point,
+                    size_bytes: if is_dir || is_reparse_point || !file_type.is_file() {
+                        0
+                    } else {
+                        meta.len()
+                    },
+                });
+            }
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(entries)
+        }
+
         pub(crate) fn stat_object_impl(
             &self,
             rel_path: &str,
@@ -1789,13 +2242,19 @@ mod platform {
                 O_NOFOLLOW
             };
             // SAFETY: valid descriptors and CString.
-            let fd = unsafe { openat(parent_fd, cname.as_ptr(), O_RDONLY | O_CLOEXEC | nofollow) };
+            let fd = unsafe {
+                openat(
+                    parent_fd,
+                    cname.as_ptr(),
+                    O_RDONLY | O_CLOEXEC | O_NONBLOCK | nofollow,
+                )
+            };
             if fd < 0 {
                 let err = io::Error::last_os_error();
                 if err.kind() == io::ErrorKind::NotFound {
                     return Ok(None);
                 }
-                if err.raw_os_error() == Some(40) {
+                if err.raw_os_error() == Some(ELOOP_ERRNO) {
                     return Err(FsGateError::ReparsePointRejected(leaf));
                 }
                 return Err(FsGateError::Io(err));
@@ -1832,18 +2291,26 @@ mod platform {
                 O_NOFOLLOW
             };
             // SAFETY: valid fd and cname.
-            let fd = unsafe { openat(parent_fd, cname.as_ptr(), O_RDONLY | O_CLOEXEC | nofollow) };
+            let fd = unsafe {
+                openat(
+                    parent_fd,
+                    cname.as_ptr(),
+                    O_RDONLY | O_CLOEXEC | O_NONBLOCK | nofollow,
+                )
+            };
             if fd < 0 {
                 let err = io::Error::last_os_error();
-                if err.raw_os_error() == Some(40) {
+                if err.raw_os_error() == Some(ELOOP_ERRNO) {
                     return Err(FsGateError::ReparsePointRejected(leaf));
                 }
                 return Err(FsGateError::Io(err));
             }
             // SAFETY: owned fd.
             let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-            let (is_dir, id) = fd_stat(owned.as_raw_fd())?;
-            if is_dir {
+            let (_, id) = fd_stat(owned.as_raw_fd())?;
+            let file_check = File::from(owned);
+            let meta = file_check.metadata()?;
+            if !meta.file_type().is_file() {
                 return Err(FsGateError::NotAFile(rel_path.to_string()));
             }
             if reject_hardlinks && !bypass.skip_hardlink_check && id.link_count > 1 {
@@ -1851,7 +2318,7 @@ mod platform {
                     link_count: id.link_count,
                 });
             }
-            let mut file = File::from(owned);
+            let mut file = file_check;
             let mut buf = Vec::new();
             file.read_to_end(&mut buf)?;
             Ok((buf, id))
@@ -1927,17 +2394,46 @@ mod platform {
                     ));
                 }
             }
-            // SAFETY: both parent_fd and names validated.
-            let rc = unsafe { renameat(parent_fd, ctmp.as_ptr(), parent_fd, cleaf.as_ptr()) };
-            if rc != 0 {
+            if initial_preimage.is_none() && !bypass.skip_final_object_id_recheck {
+                // Atomic non-clobbering create: `linkat` fails with `EEXIST` if target appeared concurrently.
+                // SAFETY: both `parent_fd` and validated NUL-terminated names are valid.
+                let link_rc = unsafe { linkat(parent_fd, ctmp.as_ptr(), parent_fd, cleaf.as_ptr(), 0) };
+                let link_err = if link_rc != 0 {
+                    Some(io::Error::last_os_error())
+                } else {
+                    None
+                };
                 unsafe {
                     unlinkat(parent_fd, ctmp.as_ptr(), 0);
                 }
-                return Err(FsGateError::Io(io::Error::last_os_error()));
+                if let Some(err) = link_err {
+                    if err.kind() == io::ErrorKind::AlreadyExists {
+                        return Err(FsGateError::TargetChangedBeforeReplace(
+                            rel_path.to_string(),
+                        ));
+                    }
+                    return Err(FsGateError::Io(err));
+                }
+            } else {
+                // SAFETY: both parent_fd and names validated.
+                let rc = unsafe { renameat(parent_fd, ctmp.as_ptr(), parent_fd, cleaf.as_ptr()) };
+                if rc != 0 {
+                    unsafe {
+                        unlinkat(parent_fd, ctmp.as_ptr(), 0);
+                    }
+                    return Err(FsGateError::Io(io::Error::last_os_error()));
+                }
             }
             let post_object_id = self
                 .stat_object_impl(rel_path, bypass)?
                 .ok_or_else(|| FsGateError::NotFound(rel_path.to_string()))?;
+            if !bypass.skip_final_object_id_recheck
+                && post_object_id.file_id != staged_object_id.file_id
+            {
+                return Err(FsGateError::TargetChangedBeforeReplace(
+                    rel_path.to_string(),
+                ));
+            }
             Ok(FsGateWriteReceipt {
                 preimage_object_id: initial_preimage,
                 staged_object_id,
@@ -2611,5 +3107,151 @@ mod tests {
             },
         )
         .expect("Z-19 mutation control: skip_cloud_reparse_check bypasses cloud reparse rejection");
+    }
+
+    #[test]
+    fn deskgate_dir_list_stat_metadata_and_dgn15_parent_swap() {
+        let base = std::env::temp_dir().join(format!(
+            "zain-fsgate-dir-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let root_dir = base.join("root");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root_dir).expect("create root");
+        std::fs::create_dir_all(&outside).expect("create outside");
+
+        let gate = FsGateRoot::open_with_options(
+            &root_dir,
+            false,
+            Some(DiskQuotaOverride {
+                available_bytes: 50_000_000_000,
+                total_bytes: 100_000_000_000,
+            }),
+        )
+        .expect("open gate");
+
+        let dir_id = gate
+            .create_directory("nested/sub/leafdir")
+            .expect("create nested dirs");
+        assert!(dir_id.link_count >= 1);
+
+        let dir_meta = gate
+            .stat_metadata("nested/sub/leafdir")
+            .expect("stat dir")
+            .expect("dir exists");
+        assert!(dir_meta.is_dir);
+        assert!(!dir_meta.is_file);
+
+        let write_rec = gate
+            .write_atomic("nested/sub/hello.txt", b"hello-deskgate", None)
+            .expect("write nested file");
+        let file_meta = gate
+            .stat_metadata("nested/sub/hello.txt")
+            .expect("stat file")
+            .expect("file exists");
+        assert!(file_meta.is_file);
+        assert!(!file_meta.is_dir);
+        assert_eq!(file_meta.size_bytes, 14);
+        assert_eq!(file_meta.object_id, write_rec.post_object_id);
+        assert!(file_meta.modified_epoch_ms.is_some());
+
+        let entries = gate.list_directory("nested/sub").expect("list nested/sub");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "hello.txt");
+        assert!(entries[0].is_file);
+        assert_eq!(entries[0].size_bytes, 14);
+        assert_eq!(entries[1].name, "leafdir");
+        assert!(entries[1].is_dir);
+
+        // DG-N15: ancestor swap during create_directory/rename must reject held delete or reparse.
+        #[cfg(windows)]
+        {
+            let junction_path = root_dir.join("nested").join("junc");
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/c",
+                    "mklink",
+                    "/J",
+                    &junction_path.to_string_lossy(),
+                    &outside.to_string_lossy(),
+                ])
+                .status()
+                .expect("mklink /J");
+            assert!(status.success(), "mklink /J failed");
+
+            assert!(matches!(
+                gate.create_directory("nested/junc/escape"),
+                Err(FsGateError::ReparsePointRejected(_) | FsGateError::EscapedRoot(_))
+            ));
+            assert!(!outside.join("escape").exists());
+            assert!(matches!(
+                gate.list_directory("nested/junc"),
+                Err(FsGateError::ReparsePointRejected(_) | FsGateError::EscapedRoot(_))
+            ));
+
+            // Mutation control: skipping reparse check permits traversing junction outside root.
+            let mutant_err = gate.create_directory_impl(
+                "nested/junc/mutant-escape",
+                FsGateBypassFlags {
+                    skip_reparse_check: true,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                mutant_err.is_ok(),
+                "DG-N15 mutation control: skipping reparse check allows traversal out of root"
+            );
+            assert!(outside.join("mutant-escape").exists());
+            // Concurrent parent-swap DG-N15 test during create_directory and rename_within_root.
+            let stop_swap = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let swap_flag = std::sync::Arc::clone(&stop_swap);
+            let race_dir = root_dir.join("race_parent");
+            let swap_junction = race_dir.join("target");
+            std::fs::create_dir_all(&race_dir).expect("race_dir");
+            let outside_swap = outside.clone();
+            let swap_handle = std::thread::spawn(move || {
+                while !swap_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = std::fs::remove_dir(&swap_junction);
+                    let _ = std::fs::create_dir(&swap_junction);
+                    let _ = std::fs::remove_dir(&swap_junction);
+                    let _ = std::process::Command::new("cmd")
+                        .args([
+                            "/c",
+                            "mklink",
+                            "/J",
+                            &swap_junction.to_string_lossy(),
+                            &outside_swap.to_string_lossy(),
+                        ])
+                        .status();
+                }
+            });
+            for idx in 0..40 {
+                let _ = gate.create_directory(&format!("race_parent/target/child_{idx}"));
+                let _ = std::fs::write(root_dir.join("race_src.txt"), b"race");
+                let _ = gate.rename_within_root(
+                    "race_src.txt",
+                    &format!("race_parent/target/moved_{idx}.txt"),
+                    true,
+                );
+            }
+            stop_swap.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = swap_handle.join();
+            for idx in 0..40 {
+                assert!(
+                    !outside.join(format!("child_{idx}")).exists(),
+                    "DG-N15 concurrent swap escaped create_directory"
+                );
+                assert!(
+                    !outside.join(format!("moved_{idx}.txt")).exists(),
+                    "DG-N15 concurrent swap escaped rename_within_root"
+                );
+            }
+        }
+
+        drop(gate);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

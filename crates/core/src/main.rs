@@ -1125,6 +1125,10 @@ fn main() -> ::std::process::ExitCode {
             }
             ::zain_core::host_cli::run_fs_gate_cli(&fs_gate_args)
         }
+        Some("--fs-gate-serve") => {
+            let serve_args: Vec<String> = args.map(str::to_string).collect();
+            ::zain_core::host_cli::run_fs_gate_serve_cli(&serve_args)
+        }
         Some("--process-host") => {
             let mut parent_pid: Option<u32> = None;
             while let Some(flag) = args.next() {

@@ -38,6 +38,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import { DiskSpaceProbe } from "../security/DestructiveOperationGuards.ts";
 import * as TerminalManager from "./Manager.ts";
 import { terminalOutputStream } from "./OutputProtocol.ts";
 import * as PtyAdapter from "@thehalfmoon/shared/PtyAdapter";
@@ -1587,24 +1588,33 @@ it.layer(
             ),
           ),
         );
-        yield* runner.runForThread({
-          threadId: "thread-setup-fallback",
-          worktreePath: baseDir,
-          project: {
-            id: ProjectId.make("project-setup-fallback"),
-            workspaceRoot: baseDir,
-            scripts: [
-              {
-                id: "setup",
-                name: "Setup",
-                command: "echo setup-ready",
-                icon: "play",
-                runOnWorktreeCreate: true,
-              },
-            ],
-          },
-          observeCompletion: {},
-        });
+        yield* runner
+          .runForThread({
+            threadId: "thread-setup-fallback",
+            worktreePath: baseDir,
+            project: {
+              id: ProjectId.make("project-setup-fallback"),
+              workspaceRoot: baseDir,
+              scripts: [
+                {
+                  id: "setup",
+                  name: "Setup",
+                  command: "echo setup-ready",
+                  icon: "play",
+                  runOnWorktreeCreate: true,
+                },
+              ],
+            },
+            observeCompletion: {},
+          })
+          .pipe(
+            Effect.provide(
+              DiskSpaceProbe.layerFixedQuota({
+                availableBytes: 50_000_000_000,
+                totalBytes: 200_000_000_000,
+              }),
+            ),
+          );
         const process = ptyAdapter.processes[0]!;
         process.emitData("\x1b[?2004h");
         yield* Deferred.await(written);
@@ -1753,7 +1763,15 @@ it.layer(
           },
           observeCompletion: {},
         })
-        .pipe(Effect.flip);
+        .pipe(
+          Effect.provide(
+            DiskSpaceProbe.layerFixedQuota({
+              availableBytes: 50_000_000_000,
+              totalBytes: 200_000_000_000,
+            }),
+          ),
+          Effect.flip,
+        );
 
       expect(error._tag).toBe("ProjectSetupScriptUnsupportedShellError");
       expect(ptyAdapter.spawnInputs.at(-1)?.shell).toBe("C:\\Windows\\System32\\cmd.exe");
