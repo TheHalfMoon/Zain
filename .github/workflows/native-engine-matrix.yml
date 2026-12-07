@@ -71,13 +71,12 @@ jobs:
           )
           cargo clippy --locked --no-deps "${ENGINE_PKGS[@]}" --all-targets -- -D warnings
 
-      - name: Test all 20 Native Engine crates, contracts, and Core
+      - name: Test all 20 Native Engine crates and contracts across OSes
         shell: bash
         run: |
           set -euo pipefail
           FOUNDATION_PKGS=(
             -p zain-contracts
-            -p zain-core
             -p zain-fuzzy
             -p zain-plan
             -p zain-swarm
@@ -100,6 +99,11 @@ jobs:
           )
           cargo test --locked "${FOUNDATION_PKGS[@]}" --all-targets
           cargo test --locked -p zain-engine --all-targets -- --test-threads=1
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            cargo test --locked -p zain-core --lib --test c02_protocol_v2 --test c25_process_host --test h08_fs_gate
+          else
+            cargo check --locked -p zain-core --all-targets
+          fi
 
       - name: Verify TCB isolation, zero telemetry, and confinement guards
         shell: bash

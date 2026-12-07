@@ -12,6 +12,7 @@ fn optimized(text: &str) -> Vec<String> {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "optimized CPU/allocation probe"]
+#[allow(clippy::assertions_on_constants)]
 fn tokenization_probe() {
     assert!(!cfg!(debug_assertions), "run --release");
     let cases = [
