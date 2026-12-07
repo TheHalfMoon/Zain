@@ -1,0 +1,206 @@
+name: native-engine-matrix
+
+on:
+  pull_request:
+    branches: [main, build/first-working]
+  push:
+    branches: [main, build/first-working]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-engine-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+
+      - name: Verify Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version --verbose
+          cargo --version --verbose
+
+      - name: Clippy across Zain Core and all 20 Native Engine crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          ENGINE_PKGS=(
+            -p zain-contracts
+            -p zain-core
+            -p zain-fuzzy
+            -p zain-plan
+            -p zain-swarm
+            -p zain-message-types
+            -p zain-session-types
+            -p zain-tool-types
+            -p zain-compaction
+            -p zain-task-types
+            -p zain-memory-types
+            -p zain-usage-types
+            -p zain-schema-dialect
+            -p zain-provider-metadata
+            -p zain-command-risk
+            -p zain-agent-runtime
+            -p zain-tool-core
+            -p zain-transport
+            -p zain-harness-api
+            -p zain-provider-core
+            -p zain-todo-policy
+            -p zain-engine
+          )
+          cargo clippy --locked "${ENGINE_PKGS[@]}" --all-targets -- -D warnings
+
+      - name: Test all 20 Native Engine crates, contracts, and Core
+        shell: bash
+        run: |
+          set -euo pipefail
+          FOUNDATION_PKGS=(
+            -p zain-contracts
+            -p zain-core
+            -p zain-fuzzy
+            -p zain-plan
+            -p zain-swarm
+            -p zain-message-types
+            -p zain-session-types
+            -p zain-tool-types
+            -p zain-compaction
+            -p zain-task-types
+            -p zain-memory-types
+            -p zain-usage-types
+            -p zain-schema-dialect
+            -p zain-provider-metadata
+            -p zain-command-risk
+            -p zain-agent-runtime
+            -p zain-tool-core
+            -p zain-transport
+            -p zain-harness-api
+            -p zain-provider-core
+            -p zain-todo-policy
+          )
+          cargo test --locked "${FOUNDATION_PKGS[@]}" --all-targets
+          cargo test --locked -p zain-engine --all-targets -- --test-threads=1
+
+      - name: Verify TCB isolation, zero telemetry, and confinement guards
+        shell: bash
+        run: |
+          set -euo pipefail
+          CORE_TREE="$(cargo tree --locked -p zain-core)"
+          if printf '%s\n' "$CORE_TREE" | grep -E '\btokio\b|\breqwest\b'; then
+            echo "ERROR: prohibited dependency leaked into zain-core" >&2
+            exit 1
+          fi
+          printf '%s\n' "$CORE_TREE" | grep -q 'rusqlite v0.43.0'
+
+          ENGINE_TREE="$(cargo tree --locked -p zain-engine)"
+          if printf '%s\n' "$ENGINE_TREE" | grep -E '\breqwest\b|\bzstd\b|\brusqlite\b|\bjcode'; then
+            echo "ERROR: prohibited dependency leaked into zain-engine" >&2
+            exit 1
+          fi
+
+          if grep -rnE 'telemetry\.jcode\.sh|1jehuang|jcode-' crates/engine; then
+            echo "ERROR: upstream reference or telemetry leak found in crates/engine" >&2
+            exit 1
+          fi
+          if grep -rnE 'std::process::Command|tokio::process::Command' crates/engine/zain-engine/src; then
+            echo "ERROR: direct OS command spawn found in zain-engine" >&2
+            exit 1
+          fi
+
+      - name: Build release zain-engine and verify CLI help
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p zain-engine
+          BIN_PATH="target/release/zain-engine"
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            BIN_PATH="target/release/zain-engine.exe"
+          fi
+          test -f "$BIN_PATH"
+          "$BIN_PATH" --help >/dev/null
+          SIZE_BYTES="$(wc -c < "$BIN_PATH" | tr -d ' ')"
+          HOST_TRIPLE="$(rustc -vV | awk '/^host:/ {print $2}')"
+          {
+            echo "MATRIX_OS=${RUNNER_OS}"
+            echo "HOST_TRIPLE=${HOST_TRIPLE}"
+            echo "ZAIN_ENGINE_RELEASE_BYTES=${SIZE_BYTES}"
+            echo "RUST_MATRIX=PASS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  ts-client-and-gates:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+
+      - name: Enable pnpm and install workspace client slice
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          if command -v corepack >/dev/null 2>&1; then
+            corepack enable || true
+            corepack prepare pnpm@12.14.0 --activate || npm install -g pnpm@12.14.0
+          else
+            npm install -g pnpm@12.14.0
+          fi
+          pnpm --version
+          pnpm install --frozen-lockfile --filter . --filter @thehalfmoon/contracts... --filter @thehalfmoon/native-engine-client...
+
+      - name: Run TS client typecheck, tests, and repo safety/ZMP gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm -C packages/contracts exec tsc --noEmit
+          pnpm -C packages/contracts exec vp test run
+          pnpm -C packages/native-engine-client exec tsc --noEmit
+          pnpm -C packages/native-engine-client exec vp test run
+          node scripts/check-process-host-imports.mjs
+          node scripts/check-deskgate-imports.mjs
+          NODE_MAJOR="$(node -p "Number(process.versions.node.split('.')[0])")"
+          if [ "$NODE_MAJOR" -ge 24 ]; then
+            node scripts/generate-r1-bounded-claims-doc.ts --check
+          fi
+          if command -v python3 >/dev/null 2>&1; then
+            python3 docs/zain-master-plan/tools/zmp.py check
+          else
+            python docs/zain-master-plan/tools/zmp.py check
+          fi
+          {
+            echo "TS_GATES_OS=${RUNNER_OS}"
+            echo "NODE_VERSION=$(node --version)"
+            echo "TS_CLIENT_GATES=PASS"
+          } >> "$GITHUB_STEP_SUMMARY"
