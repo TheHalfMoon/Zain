@@ -284,6 +284,9 @@ async fn handle_connection(
                 "host_mediated_tools".to_string(),
                 "command_risk_advisory".to_string(),
                 "multi_session".to_string(),
+                "runtime_commands".to_string(),
+                "swarm_coordinator".to_string(),
+                "advisory_failover".to_string(),
             ],
         },
     );
@@ -494,13 +497,37 @@ async fn dispatch_authenticated_request(
             Ok(()) => ApiEvent::Ok,
             Err((code, message)) => ApiEvent::Error { code, message },
         },
+        ApiRequest::RuntimeCommand {
+            session_id,
+            command,
+            args,
+        } => {
+            state
+                .execute_runtime_command(conn_id, tx.clone(), &session_id, command, args)
+                .await
+        }
+        ApiRequest::GetRuntimeInfo { session_id } => match state.get_runtime_info(&session_id).await
+        {
+            Some(event) => event,
+            None => ApiEvent::Error {
+                code: ErrorCode::UnknownSession,
+                message: format!("unknown session: {session_id}"),
+            },
+        },
+        ApiRequest::ListModels { session_id } => match state.list_models(&session_id).await {
+            Some(event) => event,
+            None => ApiEvent::Error {
+                code: ErrorCode::UnknownSession,
+                message: format!("unknown session: {session_id}"),
+            },
+        },
         ApiRequest::Unknown => ApiEvent::Error {
             code: ErrorCode::UnknownRequest,
             message: "unknown request".to_string(),
         },
         _ => ApiEvent::Error {
             code: ErrorCode::UnknownRequest,
-            message: "request not implemented in zain-engine Wave J-2".to_string(),
+            message: "request not implemented in zain-engine".to_string(),
         },
     }
 }

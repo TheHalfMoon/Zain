@@ -1,3 +1,7 @@
+use crate::routing::{FailoverRecommendRequest, recommend_failover};
+use crate::swarm::{
+    CoordinatorSwarm, MAX_CONCURRENT_WORKERS, PlanGraphSnapshot, SwarmPlanInput, SwarmWorkerRecord,
+};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -7,10 +11,11 @@ use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use zain_agent_runtime::InterruptSignal;
 use zain_command_risk::{RiskContext, RiskLevel, assess};
 use zain_harness_api::{
-    ApiEvent, ErrorCode, HistoryMessage, HistoryTool, ServerFrame, SessionInfo,
-    SessionToolDefinition, ToolConfiguration, TurnStopReason,
+    ApiEvent, ErrorCode, HistoryMessage, HistoryTool, ModelRouteInfo, RuntimeCommand, ServerFrame,
+    SessionInfo, SessionToolDefinition, ToolConfiguration, TurnStopReason,
 };
-use zain_plan::SwarmPlanDefinition;
+use zain_plan::{SwarmPlanDefinition, summarize_plan_graph};
+use zain_swarm::derive_swarm_task_label;
 
 #[derive(Debug, Clone)]
 pub struct PendingToolResult {
@@ -20,6 +25,9 @@ pub struct PendingToolResult {
 
 pub struct ManagedSession {
     pub id: String,
+    pub parent_session_id: Option<String>,
+    pub agent_label: Option<String>,
+    pub swarm_status: Option<String>,
     pub working_dir: Option<String>,
     pub system_prompt: Option<String>,
     pub title: Option<String>,
@@ -45,9 +53,9 @@ impl ManagedSession {
             user_connected: !self.subscribers.is_empty(),
             edit_stats: None,
             session_id: self.id.clone(),
-            parent_session_id: None,
-            agent_label: None,
-            swarm_status: None,
+            parent_session_id: self.parent_session_id.clone(),
+            agent_label: self.agent_label.clone(),
+            swarm_status: self.swarm_status.clone(),
             working_dir: self.working_dir.clone(),
             title: self.title.clone(),
             status: self.status.clone(),
@@ -71,6 +79,8 @@ impl ManagedSession {
 
 pub struct EngineState {
     sessions: RwLock<HashMap<String, Arc<Mutex<ManagedSession>>>>,
+    swarms: RwLock<HashMap<String, Arc<Mutex<CoordinatorSwarm>>>>,
+    session_model_routes: RwLock<HashMap<String, Vec<ModelRouteInfo>>>,
     counter: std::sync::atomic::AtomicU64,
     turn_counter: std::sync::atomic::AtomicU64,
     tool_counter: std::sync::atomic::AtomicU64,
@@ -82,10 +92,22 @@ impl Default for EngineState {
     }
 }
 
+struct NewWorkerSessionSpec<'a> {
+    id: String,
+    parent_session_id: &'a str,
+    agent_label: String,
+    working_dir: Option<String>,
+    system_prompt: Option<String>,
+    conn_id: u64,
+    conn_tx: mpsc::Sender<ServerFrame>,
+}
+
 impl EngineState {
     pub fn new() -> Self {
         Self {
             sessions: RwLock::new(HashMap::new()),
+            swarms: RwLock::new(HashMap::new()),
+            session_model_routes: RwLock::new(HashMap::new()),
             counter: std::sync::atomic::AtomicU64::new(1),
             turn_counter: std::sync::atomic::AtomicU64::new(1),
             tool_counter: std::sync::atomic::AtomicU64::new(1),
@@ -133,6 +155,9 @@ impl EngineState {
         subscribers.insert(conn_id, conn_tx);
         let session = ManagedSession {
             id: id.clone(),
+            parent_session_id: None,
+            agent_label: None,
+            swarm_status: None,
             working_dir,
             system_prompt,
             title: None,
@@ -247,6 +272,9 @@ impl EngineState {
         subscribers.insert(conn_id, conn_tx);
         let forked = ManagedSession {
             id: new_id.clone(),
+            parent_session_id: None,
+            agent_label: None,
+            swarm_status: None,
             working_dir,
             system_prompt,
             title,
@@ -300,6 +328,444 @@ impl EngineState {
         guard.history.clear();
         guard.updated_at_ms = Self::now_ms();
         Some(())
+    }
+
+    async fn get_or_create_swarm(&self, coordinator_id: &str) -> Arc<Mutex<CoordinatorSwarm>> {
+        if let Some(existing) = self.swarms.read().await.get(coordinator_id).cloned() {
+            return existing;
+        }
+        let mut write = self.swarms.write().await;
+        write
+            .entry(coordinator_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(CoordinatorSwarm::new())))
+            .clone()
+    }
+
+    async fn insert_worker_session(&self, spec: NewWorkerSessionSpec<'_>) -> SessionInfo {
+        let now = Self::now_ms();
+        let mut subscribers = HashMap::new();
+        subscribers.insert(spec.conn_id, spec.conn_tx);
+        let session = ManagedSession {
+            id: spec.id.clone(),
+            parent_session_id: Some(spec.parent_session_id.to_string()),
+            agent_label: Some(spec.agent_label),
+            swarm_status: Some("ready".to_string()),
+            working_dir: spec.working_dir,
+            system_prompt: spec.system_prompt,
+            title: None,
+            archived: false,
+            archived_at_ms: None,
+            updated_at_ms: now,
+            status: "idle".to_string(),
+            history: Vec::new(),
+            tools: ToolConfiguration::default(),
+            interrupt: InterruptSignal::new(),
+            active_turn_id: None,
+            subscribers,
+            pending_tools: HashMap::new(),
+            plan_definition: None,
+        };
+        let info = session.info();
+        self.sessions
+            .write()
+            .await
+            .insert(spec.id, Arc::new(Mutex::new(session)));
+        info
+    }
+
+    pub async fn get_runtime_info(&self, session_id: &str) -> Option<ApiEvent> {
+        let _ = self.get_session(session_id).await?;
+        let routes = self
+            .session_model_routes
+            .read()
+            .await
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
+        Some(ApiEvent::RuntimeInfo {
+            session_id: session_id.to_string(),
+            provider: Some("zain-engine-advisory".to_string()),
+            model: None,
+            reasoning_effort: None,
+            auth_method: None,
+            account_label: None,
+            routes,
+        })
+    }
+
+    pub async fn list_models(&self, session_id: &str) -> Option<ApiEvent> {
+        let _ = self.get_session(session_id).await?;
+        let models = self
+            .session_model_routes
+            .read()
+            .await
+            .get(session_id)
+            .map(|routes| routes.iter().map(|r| r.model.clone()).collect())
+            .unwrap_or_default();
+        Some(ApiEvent::Models {
+            session_id: session_id.to_string(),
+            models,
+            current: None,
+        })
+    }
+
+    pub async fn execute_runtime_command(
+        &self,
+        conn_id: u64,
+        conn_tx: mpsc::Sender<ServerFrame>,
+        session_id: &str,
+        command: RuntimeCommand,
+        args: Vec<String>,
+    ) -> ApiEvent {
+        let Some(coord_session) = self.get_session(session_id).await else {
+            return ApiEvent::Error {
+                code: ErrorCode::UnknownSession,
+                message: format!("unknown session: {session_id}"),
+            };
+        };
+
+        match command {
+            RuntimeCommand::Info => {
+                let active_sessions = self.sessions.read().await.len();
+                let data = serde_json::json!({
+                    "session_id": session_id,
+                    "active_sessions": active_sessions,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "process_id": std::process::id(),
+                    "max_concurrent_workers": MAX_CONCURRENT_WORKERS,
+                });
+                ApiEvent::RuntimeCommandResult {
+                    session_id: session_id.to_string(),
+                    command,
+                    message: format!("zain-engine runtime info ({active_sessions} sessions)"),
+                    data,
+                }
+            }
+            RuntimeCommand::Agents => {
+                let swarm_arc = self.get_or_create_swarm(session_id).await;
+                let workers: Vec<SwarmWorkerRecord> = {
+                    let guard = swarm_arc.lock().await;
+                    let mut list: Vec<_> = guard.workers.values().cloned().collect();
+                    list.sort_by(|a, b| a.worker_session_id.cmp(&b.worker_session_id));
+                    list
+                };
+                let all_sessions = self.list_sessions(true, None).await;
+                let child_sessions: Vec<SessionInfo> = all_sessions
+                    .into_iter()
+                    .filter(|s| s.parent_session_id.as_deref() == Some(session_id))
+                    .collect();
+                ApiEvent::RuntimeCommandResult {
+                    session_id: session_id.to_string(),
+                    command,
+                    message: format!("{} swarm worker(s)", workers.len()),
+                    data: serde_json::json!({
+                        "coordinator_session_id": session_id,
+                        "workers": workers,
+                        "child_sessions": child_sessions,
+                    }),
+                }
+            }
+            RuntimeCommand::Swarm => {
+                let subcommand = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match subcommand {
+                    "failover_recommend" => {
+                        let Some(raw) = args.get(1) else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: "swarm failover_recommend requires JSON payload in args[1]"
+                                    .to_string(),
+                            };
+                        };
+                        let req: FailoverRecommendRequest = match serde_json::from_str(raw) {
+                            Ok(parsed) => parsed,
+                            Err(err) => {
+                                return ApiEvent::Error {
+                                    code: ErrorCode::InvalidRequest,
+                                    message: format!("invalid failover_recommend payload: {err}"),
+                                };
+                            }
+                        };
+                        let rec = recommend_failover(&req);
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!(
+                                "advisory failover decision={} recommended={}",
+                                rec.decision,
+                                rec.recommended_route_id.as_deref().unwrap_or("none")
+                            ),
+                            data: serde_json::to_value(&rec).unwrap_or(Value::Null),
+                        }
+                    }
+                    "status" => {
+                        let swarm_arc = self.get_or_create_swarm(session_id).await;
+                        let guard = swarm_arc.lock().await;
+                        let graph = PlanGraphSnapshot::from(summarize_plan_graph(&guard.plan.items));
+                        let (dispatchable_ids, conflict_deferred_ids) = guard.evaluate_schedulable();
+                        let mut workers: Vec<_> = guard.workers.values().cloned().collect();
+                        workers.sort_by(|a, b| a.worker_session_id.cmp(&b.worker_session_id));
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!(
+                                "swarm v{} ({} tasks, {} active workers)",
+                                guard.plan.version,
+                                guard.plan.items.len(),
+                                guard.active_worker_count()
+                            ),
+                            data: serde_json::json!({
+                                "version": guard.plan.version,
+                                "plan": guard.plan.plan_definition(),
+                                "graph": graph,
+                                "dispatchable_ids": dispatchable_ids,
+                                "conflict_deferred_ids": conflict_deferred_ids,
+                                "workers": workers,
+                                "active_worker_count": guard.active_worker_count(),
+                            }),
+                        }
+                    }
+                    "plan" => {
+                        let Some(raw) = args.get(1) else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: "swarm plan requires JSON payload in args[1]".to_string(),
+                            };
+                        };
+                        let input: SwarmPlanInput = match serde_json::from_str(raw) {
+                            Ok(parsed) => parsed,
+                            Err(err) => {
+                                return ApiEvent::Error {
+                                    code: ErrorCode::InvalidRequest,
+                                    message: format!("invalid swarm plan payload: {err}"),
+                                };
+                            }
+                        };
+                        let swarm_arc = self.get_or_create_swarm(session_id).await;
+                        let (outcome, plan_def) = {
+                            let mut guard = swarm_arc.lock().await;
+                            match guard.set_plan(input) {
+                                Ok(res) => (res, guard.plan.plan_definition()),
+                                Err((code, message)) => {
+                                    return ApiEvent::Error { code, message };
+                                }
+                            }
+                        };
+                        {
+                            let mut coord_guard = coord_session.lock().await;
+                            coord_guard.plan_definition = Some(plan_def);
+                            coord_guard.updated_at_ms = Self::now_ms();
+                        }
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!(
+                                "swarm plan v{} registered ({} dispatchable, {} deferred)",
+                                outcome.version,
+                                outcome.dispatchable_ids.len(),
+                                outcome.conflict_deferred_ids.len()
+                            ),
+                            data: serde_json::json!({
+                                "version": outcome.version,
+                                "graph": outcome.graph,
+                                "dispatchable_ids": outcome.dispatchable_ids,
+                                "conflict_deferred_ids": outcome.conflict_deferred_ids,
+                            }),
+                        }
+                    }
+                    "spawn" => {
+                        let payload: Value = match args.get(1) {
+                            Some(raw) => match serde_json::from_str(raw) {
+                                Ok(v) => v,
+                                Err(err) => {
+                                    return ApiEvent::Error {
+                                        code: ErrorCode::InvalidRequest,
+                                        message: format!("invalid swarm spawn payload: {err}"),
+                                    };
+                                }
+                            },
+                            None => Value::Object(Map::new()),
+                        };
+                        let task_id = payload
+                            .get("task_id")
+                            .and_then(|v| v.as_str())
+                            .map(ToOwned::to_owned);
+                        let explicit_label = payload
+                            .get("label")
+                            .and_then(|v| v.as_str())
+                            .map(ToOwned::to_owned);
+                        let role = payload
+                            .get("role")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("agent")
+                            .to_string();
+                        let working_dir = payload
+                            .get("working_dir")
+                            .and_then(|v| v.as_str())
+                            .map(ToOwned::to_owned);
+                        let system_prompt = payload
+                            .get("system_prompt")
+                            .and_then(|v| v.as_str())
+                            .map(ToOwned::to_owned);
+
+                        let swarm_arc = self.get_or_create_swarm(session_id).await;
+                        let mut guard = swarm_arc.lock().await;
+                        if guard.active_worker_count() >= MAX_CONCURRENT_WORKERS {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: format!(
+                                    "swarm worker limit reached ({MAX_CONCURRENT_WORKERS})"
+                                ),
+                            };
+                        }
+
+                        let (agent_label, file_scope) = if let Some(ref tid) = task_id {
+                            match guard.validate_task_start(tid) {
+                                Ok((task_label, scope)) => {
+                                    (explicit_label.unwrap_or(task_label), scope)
+                                }
+                                Err((code, message)) => {
+                                    return ApiEvent::Error { code, message };
+                                }
+                            }
+                        } else {
+                            let fallback_label = explicit_label
+                                .as_deref()
+                                .and_then(derive_swarm_task_label)
+                                .unwrap_or_else(|| format!("worker-{}", guard.workers.len() + 1));
+                            (fallback_label, Vec::new())
+                        };
+
+                        let worker_id = self.next_session_id();
+                        let now_ms = Self::now_ms().max(0) as u64;
+                        if let Some(ref tid) = task_id
+                            && let Err((code, message)) =
+                                guard.mark_task_started(tid, &worker_id, now_ms)
+                        {
+                            return ApiEvent::Error { code, message };
+                        }
+                        let worker_session = self
+                            .insert_worker_session(NewWorkerSessionSpec {
+                                id: worker_id,
+                                parent_session_id: session_id,
+                                agent_label: agent_label.clone(),
+                                working_dir,
+                                system_prompt,
+                                conn_id,
+                                conn_tx,
+                            })
+                            .await;
+                        guard.workers.insert(
+                            worker_session.session_id.clone(),
+                            SwarmWorkerRecord {
+                                worker_session_id: worker_session.session_id.clone(),
+                                task_id: task_id.clone(),
+                                agent_label: agent_label.clone(),
+                                role,
+                                status: "ready".to_string(),
+                                file_scope,
+                                summary: None,
+                                updated_at_ms: now_ms as i64,
+                            },
+                        );
+                        let active_worker_count = guard.active_worker_count();
+                        drop(guard);
+
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!(
+                                "spawned swarm worker {} ({agent_label})",
+                                worker_session.session_id
+                            ),
+                            data: serde_json::json!({
+                                "worker_session_id": worker_session.session_id,
+                                "parent_session_id": worker_session.parent_session_id,
+                                "agent_label": agent_label,
+                                "task_id": task_id,
+                                "swarm_status": "ready",
+                                "active_worker_count": active_worker_count,
+                            }),
+                        }
+                    }
+                    "complete" => {
+                        let Some(raw) = args.get(1) else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: "swarm complete requires JSON payload in args[1]"
+                                    .to_string(),
+                            };
+                        };
+                        let payload: Value = match serde_json::from_str(raw) {
+                            Ok(v) => v,
+                            Err(err) => {
+                                return ApiEvent::Error {
+                                    code: ErrorCode::InvalidRequest,
+                                    message: format!("invalid swarm complete payload: {err}"),
+                                };
+                            }
+                        };
+                        let Some(task_id) = payload.get("task_id").and_then(|v| v.as_str()) else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: "swarm complete payload missing task_id".to_string(),
+                            };
+                        };
+                        let status = payload
+                            .get("status")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("completed");
+                        let tldr = payload.get("tldr").and_then(|v| v.as_str());
+                        let report = payload
+                            .get("report")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let now_ms = Self::now_ms().max(0) as u64;
+
+                        let swarm_arc = self.get_or_create_swarm(session_id).await;
+                        let outcome = {
+                            let mut guard = swarm_arc.lock().await;
+                            match guard.complete_task(task_id, status, tldr, report, now_ms) {
+                                Ok(res) => res,
+                                Err((code, message)) => {
+                                    return ApiEvent::Error { code, message };
+                                }
+                            }
+                        };
+
+                        if let Some(ref wid) = outcome.worker_session_id
+                            && let Some(worker_arc) = self.get_session(wid).await
+                        {
+                            let mut wguard = worker_arc.lock().await;
+                            wguard.swarm_status = Some(status.to_string());
+                            wguard.updated_at_ms = now_ms as i64;
+                        }
+
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!("swarm task '{task_id}' marked {status}"),
+                            data: serde_json::json!({
+                                "task_id": task_id,
+                                "status": status,
+                                "worker_session_id": outcome.worker_session_id,
+                                "tldr": outcome.tldr,
+                                "dispatchable_ids": outcome.dispatchable_ids,
+                                "conflict_deferred_ids": outcome.conflict_deferred_ids,
+                                "graph": outcome.graph,
+                            }),
+                        }
+                    }
+                    other => ApiEvent::Error {
+                        code: ErrorCode::InvalidRequest,
+                        message: format!("unsupported swarm subcommand: {other}"),
+                    },
+                }
+            }
+            other => ApiEvent::Error {
+                code: ErrorCode::InvalidRequest,
+                message: format!("unsupported runtime command in zain-engine: {other:?}"),
+            },
+        }
     }
 
     pub async fn submit_tool_result(

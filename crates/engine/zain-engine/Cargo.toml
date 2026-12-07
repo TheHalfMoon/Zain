@@ -29,6 +29,7 @@ zain-compaction = { path = "../zain-compaction" }
 zain-harness-api = { path = "../zain-harness-api" }
 zain-message-types = { path = "../zain-message-types" }
 zain-plan = { path = "../zain-plan" }
+zain-provider-core = { path = "../zain-provider-core" }
 zain-session-types = { path = "../zain-session-types" }
 zain-swarm = { path = "../zain-swarm" }
 zain-transport = { path = "../zain-transport" }

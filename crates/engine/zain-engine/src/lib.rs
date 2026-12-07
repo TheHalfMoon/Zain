@@ -14,8 +14,10 @@
 
 pub mod auth;
 pub mod config;
+pub mod routing;
 pub mod server;
 pub mod state;
+pub mod swarm;
 
 pub use config::{ConfigError, DEFAULT_MAX_FRAME_BYTES, EngineConfig};
 pub use server::{EngineHandle, EngineServer, spawn_engine_server};

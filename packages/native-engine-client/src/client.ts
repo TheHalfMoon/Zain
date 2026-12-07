@@ -9,6 +9,7 @@ import {
   type ApiRequest,
   type HistoryMessage,
   type ImageAttachment,
+  type RuntimeCommand,
   type ServerFrame,
   type SessionInfo,
   type SessionToolDefinition,
@@ -386,6 +387,30 @@ export class ZainEngineClient {
 
   async cancel(sessionId: string): Promise<void> {
     await this.requestOrThrow({ req: "cancel", session_id: sessionId }, "ok");
+  }
+
+  async runtimeCommand(
+    sessionId: string,
+    command: RuntimeCommand,
+    args?: ReadonlyArray<string>,
+  ): Promise<Extract<ServerFrame, { ev: "runtime_command_result" }>> {
+    return this.requestOrThrow(
+      {
+        req: "runtime_command",
+        session_id: sessionId,
+        command,
+        ...(args !== undefined ? { args } : {}),
+      },
+      "runtime_command_result",
+    );
+  }
+
+  async getRuntimeInfo(sessionId: string): Promise<Extract<ServerFrame, { ev: "runtime_info" }>> {
+    return this.requestOrThrow({ req: "get_runtime_info", session_id: sessionId }, "runtime_info");
+  }
+
+  async listModels(sessionId: string): Promise<Extract<ServerFrame, { ev: "models" }>> {
+    return this.requestOrThrow({ req: "list_models", session_id: sessionId }, "models");
   }
 
   close(): void {

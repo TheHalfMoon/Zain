@@ -19,6 +19,46 @@ export type TurnStopReason =
   | "limit_reached"
   | "unknown";
 
+export type RuntimeCommand =
+  | "skills"
+  | "context"
+  | "info"
+  | "cache"
+  | "memory"
+  | "swarm"
+  | "agents"
+  | "subagent_model"
+  | "autoreview"
+  | "autojudge"
+  | "transport"
+  | "fast"
+  | "telemetry"
+  | "subscription"
+  | "overnight"
+  | "productivity"
+  | "initiatives"
+  | "premium"
+  | "provider_test_coverage"
+  | "refresh_model_list"
+  | "continue"
+  | "resume_all"
+  | "remote"
+  | "server_reload"
+  | "review"
+  | "judge"
+  | "subagent"
+  | "auth"
+  | "logout";
+
+export interface ModelRouteInfo {
+  readonly model: string;
+  readonly provider: string;
+  readonly api_method: string;
+  readonly available: boolean;
+  readonly detail: string;
+  readonly usage?: unknown;
+}
+
 export interface SessionToolDefinition {
   readonly name: string;
   readonly description: string;
@@ -33,6 +73,9 @@ export interface ToolConfiguration {
 
 export interface SessionInfo {
   readonly session_id: string;
+  readonly parent_session_id?: string;
+  readonly agent_label?: string;
+  readonly swarm_status?: string;
   readonly working_dir?: string;
   readonly title?: string;
   readonly status: string;
@@ -104,7 +147,15 @@ export type ApiRequest =
       readonly output: string;
       readonly error?: string;
     }
-  | { readonly req: "cancel"; readonly session_id: string };
+  | { readonly req: "cancel"; readonly session_id: string }
+  | {
+      readonly req: "runtime_command";
+      readonly session_id: string;
+      readonly command: RuntimeCommand;
+      readonly args?: ReadonlyArray<string>;
+    }
+  | { readonly req: "get_runtime_info"; readonly session_id: string }
+  | { readonly req: "list_models"; readonly session_id: string };
 
 export type ClientFrame = ApiRequest & {
   readonly v: number;
@@ -162,7 +213,30 @@ export type ApiEvent =
       readonly reason: TurnStopReason | string;
       readonly message: string;
     }
-  | { readonly ev: "turn_done"; readonly session_id: string };
+  | { readonly ev: "turn_done"; readonly session_id: string }
+  | {
+      readonly ev: "runtime_command_result";
+      readonly session_id: string;
+      readonly command: RuntimeCommand;
+      readonly data: Record<string, unknown>;
+      readonly message: string;
+    }
+  | {
+      readonly ev: "runtime_info";
+      readonly session_id: string;
+      readonly provider?: string;
+      readonly model?: string;
+      readonly reasoning_effort?: string;
+      readonly auth_method?: string;
+      readonly account_label?: string;
+      readonly routes: ModelRouteInfo[];
+    }
+  | {
+      readonly ev: "models";
+      readonly session_id: string;
+      readonly models: string[];
+      readonly current?: string;
+    };
 
 export type ServerFrame = ApiEvent & {
   readonly v: number;

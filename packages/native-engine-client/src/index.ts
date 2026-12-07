@@ -16,6 +16,7 @@ export {
   type HistoryMessage,
   type HistoryTool,
   type ImageAttachment,
+  type RuntimeCommand,
   type ServerFrame,
   type SessionInfo,
   type SessionToolDefinition,

@@ -15,6 +15,7 @@ import {
   transportEndpoint,
   waitForEndpointReady,
   type HistoryMessage,
+  type RuntimeCommand,
   type ServerFrame,
   type SessionInfo,
 } from "@thehalfmoon/native-engine-client";
@@ -92,6 +93,7 @@ export interface NativeEngineServiceShape {
   readonly endpoint: string;
   readonly socketPath: string;
   readonly serverVersion: string;
+  readonly enginePid: number;
   readonly isReady: Effect.Effect<boolean>;
   readonly ping: Effect.Effect<void, NativeEngineError>;
   readonly createSession: (options?: {
@@ -109,6 +111,14 @@ export interface NativeEngineServiceShape {
     input: NativeEngineSendTurnInput,
   ) => Effect.Effect<NativeEngineTurnResult, NativeEngineError>;
   readonly cancelSession: (sessionId: string) => Effect.Effect<void, NativeEngineError>;
+  readonly runtimeCommand: (input: {
+    readonly sessionId: string;
+    readonly command: RuntimeCommand;
+    readonly args?: ReadonlyArray<string>;
+  }) => Effect.Effect<
+    { readonly data: Record<string, unknown>; readonly message: string },
+    NativeEngineError
+  >;
   /** Fail-closed Core mediation helper proving direct engine mutations cannot bypass Core. */
   readonly dispatchDirectEngineEffect: (
     input: NativeEngineDirectEffectInput,
@@ -771,10 +781,24 @@ export class NativeEngineService extends Context.Service<
         return { receipt: res.receipt };
       });
 
+      const runtimeCommand = Effect.fn("NativeEngineService.runtimeCommand")(function* (input: {
+        readonly sessionId: string;
+        readonly command: RuntimeCommand;
+        readonly args?: ReadonlyArray<string>;
+      }) {
+        const res = yield* Effect.tryPromise({
+          try: () => client.runtimeCommand(input.sessionId, input.command, input.args),
+          catch: (err) =>
+            new NativeEngineError("protocol_error", `runtimeCommand failed: ${String(err)}`, err),
+        });
+        return { data: res.data, message: res.message };
+      });
+
       return {
         endpoint,
         socketPath,
         serverVersion: client.server,
+        enginePid: handle.identity.pid,
         isReady: Effect.sync(() => !closed),
         ping: Effect.tryPromise({
           try: () => client.ping(),
@@ -786,6 +810,7 @@ export class NativeEngineService extends Context.Service<
         getHistory,
         sendTurn,
         cancelSession,
+        runtimeCommand,
         dispatchDirectEngineEffect,
       };
     }),

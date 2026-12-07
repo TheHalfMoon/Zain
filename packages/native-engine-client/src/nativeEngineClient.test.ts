@@ -176,4 +176,68 @@ describe("@thehalfmoon/native-engine-client", () => {
     expect(seen.map((e) => e.ev)).toEqual(["tool_call", "turn_done"]);
     client.close();
   });
+
+  it("executes runtimeCommand, getRuntimeInfo, and listModels round-trips cleanly", async () => {
+    const transport = new MockDuplexTransport();
+    transport.onSend = (req, push) => {
+      const id = Number(req.id);
+      if (req.req === "hello") {
+        push({
+          v: 1,
+          reply_to: id,
+          ev: "hello_ok",
+          version: 1,
+          server: "zain-engine/0.1.0",
+          capabilities: ["auth_token", "runtime_commands", "swarm_coordinator"],
+        });
+      } else if (req.req === "runtime_command") {
+        if (req.command === "swarm") {
+          push({
+            v: 1,
+            reply_to: id,
+            ev: "runtime_command_result",
+            session_id: String(req.session_id),
+            command: "swarm",
+            data: { dispatchable_ids: ["t1"], conflict_deferred_ids: [] },
+            message: "ok",
+          });
+          return;
+        }
+        push({ v: 1, reply_to: id, ev: "error", code: "invalid_request", message: "unsupported" });
+      } else if (req.req === "get_runtime_info") {
+        push({
+          v: 1,
+          reply_to: id,
+          ev: "runtime_info",
+          session_id: String(req.session_id),
+          provider: "zain-engine-advisory",
+          routes: [],
+        });
+      } else if (req.req === "list_models") {
+        push({
+          v: 1,
+          reply_to: id,
+          ev: "models",
+          session_id: String(req.session_id),
+          models: ["claude-sonnet-4-5"],
+          current: "claude-sonnet-4-5",
+        });
+      }
+    };
+
+    const client = await ZainEngineClient.connect({ transport, authToken: "token-123" });
+    const swarmRes = await client.runtimeCommand("sess-1", "swarm", ["status"]);
+    expect(swarmRes.data).toEqual({ dispatchable_ids: ["t1"], conflict_deferred_ids: [] });
+
+    const info = await client.getRuntimeInfo("sess-1");
+    expect(info.provider).toBe("zain-engine-advisory");
+
+    const models = await client.listModels("sess-1");
+    expect(models.models).toEqual(["claude-sonnet-4-5"]);
+
+    await expect(client.runtimeCommand("sess-1", "skills")).rejects.toMatchObject({
+      code: "protocol_error",
+    });
+    client.close();
+  });
 });
