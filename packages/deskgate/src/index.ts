@@ -10,3 +10,4 @@ export * from "./edit/fuzzy.ts";
 export * from "./edit/editBlock.ts";
 export * from "./process/processState.ts";
 export * from "./process/outputPaging.ts";
+export * from "./search/searchState.ts";

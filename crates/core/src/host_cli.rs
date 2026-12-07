@@ -874,9 +874,12 @@ fn spawn_pipe_pump(
 }
 
 fn emit_json_line(sink: &Arc<Mutex<std::io::Stdout>>, payload: &Value) {
-    if let Ok(mut out) = sink.lock() {
-        let _ = writeln!(out, "{payload}");
-        let _ = out.flush();
+    if let Ok(mut buf) = serde_json::to_vec(payload) {
+        buf.push(b'\n');
+        if let Ok(mut out) = sink.lock() {
+            let _ = out.write_all(&buf);
+            let _ = out.flush();
+        }
     }
 }
 
@@ -1466,6 +1469,74 @@ fn handle_process_host_request(
                     req_id.as_ref(),
                     json!({ "ok": true, "status": "unsupported_platform" }),
                 ),
+            })
+        }
+        "fs_gate_read" => {
+            if map.contains_key("allow_cloud_reparse") || map.contains_key("quota_override") {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "privileged fs-gate options cannot be passed via fs_gate_read",
+                ));
+            }
+            let Some(root_str) = map.get("root").and_then(Value::as_str) else {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "missing string field `root`",
+                ));
+            };
+            let Some(inner_req) = map.get("request") else {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "missing object field `request`",
+                ));
+            };
+            let Some(inner_obj) = inner_req.as_object() else {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "`request` must be a JSON object",
+                ));
+            };
+            if inner_obj.contains_key("allow_cloud_reparse")
+                || inner_obj.contains_key("quota_override")
+            {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "privileged fs-gate options cannot be passed inside fs_gate_read request",
+                ));
+            }
+            let Some(fs_op) = inner_obj.get("op").and_then(Value::as_str) else {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    "missing string field `request.op`",
+                ));
+            };
+            if !matches!(
+                fs_op,
+                "stat" | "stat_metadata" | "list_directory" | "read" | "batch_read"
+            ) {
+                return Some(err_resp(
+                    req_id.as_ref(),
+                    "invalid_request",
+                    format!("fs_gate_read only permits read-only ops, got `{fs_op}`"),
+                ));
+            }
+            let root_path = PathBuf::from(root_str);
+            Some(match FsGateRoot::open_with_options(&root_path, false, None) {
+                Err(err) => err_resp(
+                    req_id.as_ref(),
+                    fs_gate_error_code(&err),
+                    err.to_string(),
+                ),
+                Ok(gate) => match execute_fs_gate_op(&gate, inner_req) {
+                    Ok(payload) => with_id(req_id.as_ref(), payload),
+                    Err((code, error)) => err_resp(req_id.as_ref(), code, error),
+                },
             })
         }
         other => Some(err_resp(

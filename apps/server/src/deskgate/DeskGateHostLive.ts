@@ -1,24 +1,34 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import {
+  DEFAULT_SEARCH_MAX_RESULTS,
   DeskGateError,
   DeskGateHost,
   DeskGateBypassService,
+  MAX_SEARCH_TOTAL_RESULTS,
   type DeskGateBypassFlags,
   type DeskGateCaller,
   type DeskGateDirEntryInfo,
   type DeskGateEffectAuth,
   type DeskGateHostShape,
   type DeskGateReceipt,
+  type DeskGateSearchResultEntry,
+  type DeskGateSearchType,
   computeWorkspaceRelativePath,
   detectLineEnding,
   detectProcessState,
+  matchesSearchFilePattern,
+  paginateSearchResults,
+  parseRipgrepJsonLine,
   redactTerminalInputForProposal,
+  validateSearchFilePattern,
 } from "@thehalfmoon/deskgate";
 import { DeskGateOutputBufferRegistry, MAX_PROCESS_WAIT_MS } from "../terminal/outputPaging.ts";
-import { ProcessHost } from "../process/ProcessHost.ts";
+import { resolveRipgrepBinary } from "../codeIndex/RipgrepTextSearch.ts";
+import { type ContainedProcessHandle, ProcessHost } from "../process/ProcessHost.ts";
 import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -55,6 +65,23 @@ interface TrackedDeskGateSession {
   exitCode: number | null;
   readonly waiters: Set<() => void>;
 }
+
+interface TrackedDeskGateSearchSession {
+  readonly sessionId: string;
+  readonly missionId: string;
+  readonly path: string;
+  readonly pattern: string;
+  readonly searchType: DeskGateSearchType;
+  readonly startedAtMs: number;
+  completedAtMs: number | null;
+  isComplete: boolean;
+  truncated: boolean;
+  readonly results: Array<DeskGateSearchResultEntry>;
+  handle: ContainedProcessHandle | null;
+}
+
+const isRealPathWithinRoot = (candidateRealPath: string, realRootPath: string): boolean =>
+  computeWorkspaceRelativePath(realRootPath, candidateRealPath).insideWorkspace;
 
 const OPAQUE_NEVER_CLASSES = new Set(["process.spawn", "terminal.input"]);
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -197,6 +224,11 @@ function permissionModeForCaller(caller: DeskGateCaller): "manual" | "auto" | "s
     case "auto":
     case "auto-accept-edits":
       return "auto";
+    default: {
+      const _exhaustive: never = caller.runtimeMode;
+      void _exhaustive;
+      return "manual";
+    }
   }
 }
 
@@ -224,9 +256,12 @@ export const DeskGateHostLive: {
       const maybeProcessHost = yield* Effect.serviceOption(ProcessHost);
       const platform = yield* HostProcess.Platform;
       const env = yield* HostProcess.Environment;
+      const runtimeServices = yield* Effect.context<never>();
+      const runFork = Effect.runForkWith(runtimeServices);
 
       const outputRegistry = new DeskGateOutputBufferRegistry();
       const sessions = new Map<string, TrackedDeskGateSession>();
+      const searchSessions = new Map<string, TrackedDeskGateSearchSession>();
       const completedIdempotentResults = new Map<string, unknown>();
 
       const notifyWaiters = (session: TrackedDeskGateSession) => {
@@ -254,10 +289,26 @@ export const DeskGateHostLive: {
       );
 
       yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          stopSub();
-          sessions.clear();
-        }),
+        Effect.forEach(
+          Array.from(searchSessions.values()),
+          (s) => {
+            const h = s.handle;
+            s.handle = null;
+            s.isComplete = true;
+            return h
+              ? h.terminate.pipe(Effect.ignore, Effect.andThen(h.close.pipe(Effect.ignore)))
+              : Effect.void;
+          },
+          { discard: true },
+        ).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              stopSub();
+              sessions.clear();
+              searchSessions.clear();
+            }),
+          ),
+        ),
       );
 
       const getBypass = Effect.gen(function* () {
@@ -604,7 +655,12 @@ export const DeskGateHostLive: {
         session: TrackedDeskGateSession,
         timeoutMs: number,
         waitForPrompt: boolean,
-        baseline: { readonly lines: number; readonly bytes: number },
+        baseline: {
+          readonly lines: number;
+          readonly bytes: number;
+          readonly completedLines?: number | undefined;
+          readonly requireNewCompletedLine?: boolean | undefined;
+        },
       ) {
         const clampedMs = Math.max(0, Math.min(MAX_PROCESS_WAIT_MS, timeoutMs));
         if (clampedMs === 0 || session.exited) return;
@@ -613,9 +669,20 @@ export const DeskGateHostLive: {
           if (session.exited) return true;
           const buf = outputRegistry.get(session.sessionId);
           if (!buf) return false;
-          const hasNewOutput = buf.totalLines > baseline.lines || buf.totalBytes > baseline.bytes;
+          const hasNewOutput =
+            buf.totalLines > baseline.lines ||
+            buf.totalBytes > baseline.bytes ||
+            (baseline.completedLines !== undefined &&
+              buf.evictedLines + buf.completedLines > baseline.completedLines);
           if (!hasNewOutput) return false;
           if (!waitForPrompt) return true;
+          if (
+            baseline.requireNewCompletedLine === true &&
+            baseline.completedLines !== undefined &&
+            buf.evictedLines + buf.completedLines <= baseline.completedLines
+          ) {
+            return false;
+          }
           const tail = buf.snapshotTail();
           return (
             detectProcessState({ tailText: tail, exited: session.exited }) === "waiting_for_input"
@@ -1337,6 +1404,8 @@ export const DeskGateHostLive: {
                 const interactBaseline = {
                   lines: buf.totalLines,
                   bytes: buf.totalBytes,
+                  completedLines: buf.evictedLines + buf.completedLines,
+                  requireNewCompletedLine: input.input.includes("\n") || input.input.includes("\r"),
                 };
                 const ptyAuthority = {
                   kind: "core-mediated" as const,
@@ -1674,6 +1743,518 @@ export const DeskGateHostLive: {
             }
           },
         ),
+
+        startSearch: Effect.fn("DeskGateHostLive.startSearch")(function* (caller, input) {
+          const bypass = yield* getBypass;
+          const validatedFilePattern = yield* Effect.try({
+            try: () => validateSearchFilePattern(input.filePattern),
+            catch: (cause) =>
+              new DeskGateError({
+                code: "invalid_argument",
+                message: cause instanceof Error ? cause.message : String(cause),
+              }),
+          });
+          if (input.searchType === "content" && input.pattern.trim().length === 0) {
+            return yield* new DeskGateError({
+              code: "invalid_argument",
+              message: "Content search requires a non-empty search pattern.",
+            });
+          }
+
+          const rootTarget = resolveDeskGatePath({
+            rawPath: input.path,
+            workspaceRoot: caller.workspaceRoot,
+            env,
+            useLexicalOnly: bypass?.usePathResolveInsteadOfRealpath === true,
+          });
+          const rootScopes = rootTarget.insideWorkspace ? [] : ["out_of_worktree_write"];
+
+          const fsReadAuth: DeskGateEffectAuth = {
+            ...(input.operationKey !== undefined
+              ? { operationKey: `${input.operationKey}:fs_read` }
+              : {}),
+            ...(rootTarget.insideWorkspace
+              ? {}
+              : {
+                  ...(input.approvalGrantId !== undefined
+                    ? { approvalGrantId: input.approvalGrantId }
+                    : {}),
+                  ...(input.webAuthnAssertion !== undefined
+                    ? { webAuthnAssertion: input.webAuthnAssertion }
+                    : {}),
+                }),
+          };
+
+          const { result: realGrantedRoot, receipt: fsReadReceipt } = yield* mediateAndExecute({
+            caller,
+            auth: fsReadAuth,
+            effectClass: "fs.read",
+            exactTarget: rootTarget.resolvedPath,
+            inputPayload: `search-root:${rootTarget.resolvedPath}`,
+            scopes: rootScopes,
+            isMutating: false,
+            run: Effect.fn("DeskGateHostLive.startSearchFsRead")(function* () {
+              const statRoot = rootTarget.insideWorkspace
+                ? rootTarget.fsRoot
+                : rootTarget.resolvedPath;
+              const statRel = rootTarget.insideWorkspace ? rootTarget.fsRelPath : ".";
+              const meta = yield* fsGate
+                .statMetadata(statRoot, statRel)
+                .pipe(Effect.mapError(mapFsGateToDeskGateError));
+              if (meta === null) {
+                return yield* new DeskGateError({
+                  code: "not_found",
+                  message: `Search root does not exist: ${rootTarget.resolvedPath}`,
+                });
+              }
+              if (!meta.isDir) {
+                return yield* new DeskGateError({
+                  code: "invalid_argument",
+                  message: `Search root must be a directory: ${rootTarget.resolvedPath}`,
+                });
+              }
+              const canonicalRoot =
+                bypass?.usePathResolveInsteadOfRealpath === true
+                  ? rootTarget.resolvedPath
+                  : realpathWithMissingSuffix(rootTarget.resolvedPath);
+              return { result: canonicalRoot };
+            }),
+          });
+
+          const workspaceRealRoot =
+            bypass?.usePathResolveInsteadOfRealpath === true
+              ? NodePath.resolve(caller.workspaceRoot)
+              : realpathWithMissingSuffix(NodePath.resolve(caller.workspaceRoot));
+          const rgBinary = resolveRipgrepBinary({ realWorkspaceRoot: workspaceRealRoot });
+          if (rgBinary === null) {
+            return yield* new DeskGateError({
+              code: "execution_failed",
+              message: "Ripgrep executable (rg) could not be resolved outside workspace.",
+            });
+          }
+
+          const redactedPattern = redactTerminalInputForProposal(input.pattern);
+          const patternSha256 = sha256HexSync(input.pattern);
+          const sessionId = `dgs-${yield* randomUuidV4}`;
+          const rawMaxResults =
+            typeof input.maxResults === "number" && Number.isFinite(input.maxResults)
+              ? Math.floor(input.maxResults)
+              : DEFAULT_SEARCH_MAX_RESULTS;
+          const capResults = Math.max(1, Math.min(MAX_SEARCH_TOTAL_RESULTS, rawMaxResults));
+          const rawTimeoutMs =
+            typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs)
+              ? Math.floor(input.timeoutMs)
+              : 5_000;
+          const timeoutMs = Math.max(0, Math.min(MAX_PROCESS_WAIT_MS, rawTimeoutMs));
+          const exactTarget = encodeUnknownJson({
+            tool: "ripgrep",
+            binary: rgBinary,
+            root: realGrantedRoot,
+            searchType: input.searchType,
+            pattern: redactedPattern,
+            patternSha256,
+            ...(validatedFilePattern !== null ? { filePattern: validatedFilePattern } : {}),
+          });
+
+          const { result: startPayload, receipt } = yield* mediateAndExecute({
+            caller,
+            auth: input,
+            effectClass: "process.spawn",
+            exactTarget,
+            inputPayload: `${rgBinary}:${realGrantedRoot}:${input.searchType}:${patternSha256}`,
+            scopes: [...rootScopes, "read_only_search"],
+            isMutating: false,
+            run: Effect.fn("DeskGateHostLive.startSearchSpawn")(function* () {
+              if (Option.isNone(maybeProcessHost)) {
+                return yield* new DeskGateError({
+                  code: "execution_failed",
+                  message: "ProcessHost is unavailable for DeskGate ripgrep search.",
+                });
+              }
+
+              const rgArgs: Array<string> = ["--no-config", "--no-follow"];
+              if (input.searchType === "files") {
+                rgArgs.push("--files");
+                if (input.includeHidden === true) rgArgs.push("--hidden");
+                if (validatedFilePattern !== null) rgArgs.push("--glob", validatedFilePattern);
+                rgArgs.push("--", ".");
+              } else {
+                rgArgs.push("--json");
+                if (input.includeHidden === true) rgArgs.push("--hidden");
+                if (input.ignoreCase === true) rgArgs.push("--ignore-case");
+                if (input.literalSearch === true) rgArgs.push("--fixed-strings");
+                if (
+                  input.contextLines !== undefined &&
+                  Number.isFinite(input.contextLines) &&
+                  input.contextLines > 0
+                ) {
+                  rgArgs.push("--context", String(Math.min(10, Math.floor(input.contextLines))));
+                }
+                if (validatedFilePattern !== null) rgArgs.push("--glob", validatedFilePattern);
+                rgArgs.push("--", input.pattern, ".");
+              }
+
+              // Evict completed sessions once bounded session map reaches 128 entries.
+              if (searchSessions.size >= 128) {
+                for (const [oldId, oldSession] of searchSessions) {
+                  if (oldSession.isComplete) {
+                    searchSessions.delete(oldId);
+                  }
+                  if (searchSessions.size < 128) break;
+                }
+              }
+
+              const session: TrackedDeskGateSearchSession = {
+                sessionId,
+                missionId: caller.missionId,
+                path: realGrantedRoot,
+                pattern: redactedPattern,
+                searchType: input.searchType,
+                startedAtMs: yield* Clock.currentTimeMillis,
+                completedAtMs: null,
+                isComplete: false,
+                truncated: false,
+                results: [],
+                handle: null,
+              };
+              searchSessions.set(sessionId, session);
+
+              let stdoutChunks: Array<Buffer> = [];
+              let stdoutChunksBytes = 0;
+              let hitCapStopTriggered = false;
+              const skipRealpathFilter = bypass?.skipSearchResultRealpathFilter === true;
+              const verifiedCandidatePaths = new Map<string, boolean>();
+
+              const triggerCapTerminate = () => {
+                session.truncated = true;
+                if (!hitCapStopTriggered && session.handle && !session.isComplete) {
+                  hitCapStopTriggered = true;
+                  runFork(session.handle.terminate.pipe(Effect.ignore));
+                }
+              };
+
+              const acceptCandidateLine = (rawLine: string) => {
+                if (session.isComplete) return;
+                if (session.results.length >= capResults) {
+                  triggerCapTerminate();
+                  return;
+                }
+                let entry: DeskGateSearchResultEntry | null = null;
+                if (input.searchType === "content") {
+                  entry = parseRipgrepJsonLine(rawLine);
+                  if (!entry) return;
+                } else {
+                  const trimmedFile = rawLine.trim().replace(/\r$/u, "");
+                  if (trimmedFile.length === 0) return;
+                  if (!matchesSearchFilePattern(trimmedFile, input.pattern)) return;
+                  entry = { file: trimmedFile };
+                }
+
+                const normalizedRel = entry.file.replace(/^\.[\\/]/u, "");
+                const absCandidate = NodePath.resolve(realGrantedRoot, normalizedRel);
+                if (!skipRealpathFilter) {
+                  let allowedCandidate = verifiedCandidatePaths.get(absCandidate);
+                  if (allowedCandidate === undefined) {
+                    try {
+                      const realCandidate = NodeFS.realpathSync.native(absCandidate);
+                      allowedCandidate = isRealPathWithinRoot(realCandidate, realGrantedRoot);
+                    } catch {
+                      allowedCandidate = false;
+                    }
+                    verifiedCandidatePaths.set(absCandidate, allowedCandidate);
+                  }
+                  if (!allowedCandidate) {
+                    return;
+                  }
+                }
+                session.results.push({
+                  ...entry,
+                  file: normalizedRel.replace(/\\/gu, "/"),
+                });
+                if (session.results.length >= capResults) {
+                  triggerCapTerminate();
+                }
+              };
+
+              const onStdout = (chunk: Buffer) => {
+                if (session.isComplete || chunk.length === 0) {
+                  return;
+                }
+                let start = 0;
+                while (start < chunk.length && !session.isComplete) {
+                  const nl = chunk.indexOf(0x0a, start);
+                  if (nl < 0) {
+                    const tail = start === 0 ? chunk : chunk.subarray(start);
+                    stdoutChunks.push(tail);
+                    stdoutChunksBytes += tail.length;
+                    break;
+                  }
+                  const tail = chunk.subarray(start, nl);
+                  let lineBuf: Buffer;
+                  if (stdoutChunks.length === 0) {
+                    lineBuf = tail;
+                  } else {
+                    if (tail.length > 0) {
+                      stdoutChunks.push(tail);
+                    }
+                    lineBuf = Buffer.concat(stdoutChunks, stdoutChunksBytes + tail.length);
+                    stdoutChunks = [];
+                    stdoutChunksBytes = 0;
+                  }
+                  start = nl + 1;
+                  if (lineBuf.length > 0) {
+                    acceptCandidateLine(lineBuf.toString("utf8"));
+                  }
+                }
+              };
+
+              const flushStdoutTail = () => {
+                if (stdoutChunks.length === 0 || session.isComplete) {
+                  stdoutChunks = [];
+                  stdoutChunksBytes = 0;
+                  return;
+                }
+                const tailBuf =
+                  stdoutChunks.length === 1
+                    ? stdoutChunks[0]!
+                    : Buffer.concat(stdoutChunks, stdoutChunksBytes);
+                stdoutChunks = [];
+                stdoutChunksBytes = 0;
+                const tailText = tailBuf.toString("utf8");
+                if (tailText.trim().length > 0) {
+                  acceptCandidateLine(tailText);
+                }
+              };
+
+              const finalizeSession = Effect.fn("DeskGateHostLive.finalizeSearchSession")(
+                function* (expectedHandle: ContainedProcessHandle, alreadyExited: boolean) {
+                  if (session.isComplete || session.handle !== expectedHandle) {
+                    return;
+                  }
+                  hitCapStopTriggered = true;
+                  flushStdoutTail();
+                  session.handle = null;
+                  session.isComplete = true;
+                  session.completedAtMs = session.completedAtMs ?? (yield* Clock.currentTimeMillis);
+                  if (!alreadyExited) {
+                    yield* expectedHandle.terminate.pipe(Effect.ignore);
+                  }
+                  yield* expectedHandle.close.pipe(Effect.ignore);
+                },
+              );
+
+              const handle = yield* maybeProcessHost.value
+                .spawnContained({
+                  program: rgBinary,
+                  args: rgArgs,
+                  cwd: realGrantedRoot,
+                  env: {
+                    NoDefaultCurrentDirectoryInExePath: "1",
+                    RIPGREP_CONFIG_PATH: "",
+                  },
+                  streamEvents: true,
+                  onStdout,
+                })
+                .pipe(
+                  Effect.mapError((err) => {
+                    searchSessions.delete(sessionId);
+                    return new DeskGateError({
+                      code: "execution_failed",
+                      message: `Failed to spawn ripgrep: ${err.message}`,
+                    });
+                  }),
+                );
+              session.handle = handle;
+              yield* Effect.gen(function* () {
+                yield* handle.writeStdin(Buffer.alloc(0), true).pipe(Effect.ignore);
+
+                if (session.results.length >= capResults) {
+                  yield* finalizeSession(handle, false);
+                  return;
+                }
+
+                const startWallMs = yield* Clock.currentTimeMillis;
+                const deadline = startWallMs + timeoutMs;
+                while (!session.isComplete && session.handle === handle) {
+                  const nowWaitMs = yield* Clock.currentTimeMillis;
+                  const remaining = Math.max(10, deadline - nowWaitMs);
+                  const waited = yield* handle.wait(remaining).pipe(
+                    Effect.orElseSucceed(() => ({
+                      exited: true,
+                      exitCode: 1,
+                      stdout: Buffer.alloc(0),
+                      stderr: Buffer.alloc(0),
+                      stdoutEof: true,
+                      stderrEof: true,
+                    })),
+                  );
+                  if (session.isComplete || session.handle !== handle) {
+                    break;
+                  }
+                  if (waited.stdout.length > 0) {
+                    onStdout(waited.stdout);
+                  }
+                  if (waited.exited || session.results.length >= capResults) {
+                    yield* finalizeSession(handle, waited.exited);
+                    break;
+                  }
+                  if ((yield* Clock.currentTimeMillis) >= deadline) {
+                    break;
+                  }
+                }
+              }).pipe(Effect.onInterrupt(() => finalizeSession(handle, false).pipe(Effect.ignore)));
+
+              if (!session.isComplete && session.handle === handle) {
+                const activeHandle = handle;
+                const backgroundDeadline = session.startedAtMs + Math.max(timeoutMs, 60_000);
+                yield* Effect.forkDetach(
+                  Effect.gen(function* () {
+                    while (!session.isComplete && session.handle === activeHandle) {
+                      const waited = yield* activeHandle.wait(250).pipe(
+                        Effect.orElseSucceed(() => ({
+                          exited: true,
+                          exitCode: 1,
+                          stdout: Buffer.alloc(0),
+                          stderr: Buffer.alloc(0),
+                          stdoutEof: true,
+                          stderrEof: true,
+                        })),
+                      );
+                      if (session.isComplete || session.handle !== activeHandle) {
+                        break;
+                      }
+                      if (waited.stdout.length > 0) {
+                        onStdout(waited.stdout);
+                      }
+                      const timedOutBg = (yield* Clock.currentTimeMillis) >= backgroundDeadline;
+                      if (waited.exited || session.results.length >= capResults || timedOutBg) {
+                        if (timedOutBg && !waited.exited) {
+                          session.truncated = true;
+                        }
+                        yield* finalizeSession(activeHandle, waited.exited);
+                        break;
+                      }
+                    }
+                  }).pipe(Effect.ignore),
+                );
+              }
+
+              const currentNowMs = yield* Clock.currentTimeMillis;
+              const runtimeMs = (session.completedAtMs ?? currentNowMs) - session.startedAtMs;
+              const page = paginateSearchResults(session.results, 0, Math.min(capResults, 100));
+              return {
+                result: {
+                  sessionId,
+                  isComplete: session.isComplete,
+                  results: [...page.results],
+                  totalResults: page.totalResults,
+                  hasMore: page.hasMore,
+                  runtimeMs,
+                  truncated: session.truncated,
+                },
+              };
+            }),
+          });
+
+          return {
+            ...startPayload,
+            fsReadReceipt,
+            receipt,
+          };
+        }),
+
+        getMoreSearchResults: Effect.fn("DeskGateHostLive.getMoreSearchResults")(
+          function* (caller, input) {
+            const bypass = yield* getBypass;
+            const session = searchSessions.get(input.sessionId);
+            if (!session) {
+              return yield* new DeskGateError({
+                code: "not_found",
+                message: `DeskGate search session '${input.sessionId}' was not found.`,
+              });
+            }
+            if (bypass?.skipSessionScopeCheck !== true && session.missionId !== caller.missionId) {
+              return yield* new DeskGateError({
+                code: "session_scope_denied",
+                message: `Cross-mission access to search session '${input.sessionId}' refused.`,
+              });
+            }
+            const page = paginateSearchResults(
+              session.results,
+              input.offset ?? 0,
+              input.length ?? 100,
+            );
+            const nowMs = yield* Clock.currentTimeMillis;
+            return {
+              sessionId: session.sessionId,
+              results: [...page.results],
+              totalResults: page.totalResults,
+              hasMore: page.hasMore,
+              isComplete: session.isComplete,
+              runtimeMs: (session.completedAtMs ?? nowMs) - session.startedAtMs,
+              truncated: session.truncated,
+            };
+          },
+        ),
+
+        stopSearch: Effect.fn("DeskGateHostLive.stopSearch")(function* (caller, input) {
+          const bypass = yield* getBypass;
+          const session = searchSessions.get(input.sessionId);
+          if (!session) {
+            return yield* new DeskGateError({
+              code: "not_found",
+              message: `DeskGate search session '${input.sessionId}' was not found.`,
+            });
+          }
+          if (bypass?.skipSessionScopeCheck !== true && session.missionId !== caller.missionId) {
+            return yield* new DeskGateError({
+              code: "session_scope_denied",
+              message: `Cross-mission stop of search session '${input.sessionId}' refused.`,
+            });
+          }
+          const activeHandle = session.handle;
+          session.handle = null;
+          session.isComplete = true;
+          session.completedAtMs = session.completedAtMs ?? (yield* Clock.currentTimeMillis);
+          if (activeHandle) {
+            yield* activeHandle.terminate.pipe(Effect.ignore);
+            yield* activeHandle.close.pipe(Effect.ignore);
+          }
+          return {
+            sessionId: session.sessionId,
+            stopped: true,
+            totalResults: session.results.length,
+          };
+        }),
+
+        listSearches: Effect.fn("DeskGateHostLive.listSearches")(function* (caller) {
+          const bypass = yield* getBypass;
+          const out: Array<{
+            readonly sessionId: string;
+            readonly path: string;
+            readonly pattern: string;
+            readonly searchType: DeskGateSearchType;
+            readonly isComplete: boolean;
+            readonly totalResults: number;
+            readonly runtimeMs: number;
+          }> = [];
+          const nowMs = yield* Clock.currentTimeMillis;
+          for (const session of searchSessions.values()) {
+            if (bypass?.skipSessionScopeCheck !== true && session.missionId !== caller.missionId) {
+              continue;
+            }
+            out.push({
+              sessionId: session.sessionId,
+              path: session.path,
+              pattern: session.pattern,
+              searchType: session.searchType,
+              isComplete: session.isComplete,
+              totalResults: session.results.length,
+              runtimeMs: (session.completedAtMs ?? nowMs) - session.startedAtMs,
+            });
+          }
+          return out;
+        }),
       } satisfies DeskGateHostShape;
     }),
   ),

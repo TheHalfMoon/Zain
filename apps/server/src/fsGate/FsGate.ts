@@ -391,11 +391,33 @@ export class FsGate extends Context.Service<FsGate, FsGateShape>()("zain/fsGate/
         ),
       );
 
+      const READ_ONLY_FS_GATE_OPS = new Set([
+        "stat",
+        "stat_metadata",
+        "list_directory",
+        "read",
+        "batch_read",
+      ]);
+
       const invoke = Effect.fn("FsGate.invoke")(function* (
         root: string,
         request: Record<string, unknown>,
         options?: FsGateCallOptions,
       ) {
+        if (
+          options?.allowCloudReparse !== true &&
+          typeof request.op === "string" &&
+          READ_ONLY_FS_GATE_OPS.has(request.op)
+        ) {
+          return yield* processHost
+            .fsGateRead(root, request)
+            .pipe(
+              Effect.mapError(
+                (err: ProcessHostError) => new FsGateError(err.code, err.message, err),
+              ),
+            );
+        }
+
         const runtimeQuota = Option.getOrUndefined(
           yield* Effect.serviceOption(FsGateTestQuotaService),
         );

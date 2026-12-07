@@ -17,6 +17,7 @@ import {
 } from "./process/outputPaging.ts";
 import { redactTerminalInputForProposal } from "./process/processState.ts";
 import { DeskGateError } from "./schemas.ts";
+import { validateSearchFilePattern } from "./search/searchState.ts";
 import type { DeskGateToolkit } from "./tools.ts";
 
 type DeskGateBaseHandlers = Toolkit.HandlersFrom<typeof DeskGateToolkit.tools>;
@@ -375,5 +376,63 @@ export function makeDeskGateHandlers<R = never>(
         message: `set_config_value is refused in Zain: policy is controlled by Zain Core and WebAuthn approvals (key=${input.key}).`,
       });
     }),
+
+    start_search: (input) =>
+      withHost(
+        Effect.fn("deskgate.start_search")(function* (host, caller) {
+          const validatedFilePattern = yield* Effect.try({
+            try: () => validateSearchFilePattern(input.filePattern),
+            catch: (cause) =>
+              new DeskGateError({
+                code: "invalid_argument",
+                message: cause instanceof Error ? cause.message : String(cause),
+              }),
+          });
+          return yield* host.startSearch(caller, {
+            path: input.path,
+            pattern: input.pattern,
+            searchType: input.searchType ?? "content",
+            ...(validatedFilePattern !== null ? { filePattern: validatedFilePattern } : {}),
+            ignoreCase: input.ignoreCase,
+            maxResults: input.maxResults,
+            includeHidden: input.includeHidden,
+            contextLines: input.contextLines,
+            literalSearch: input.literalSearch,
+            timeoutMs:
+              input.timeout_ms !== undefined ? clampProcessWaitMs(input.timeout_ms) : undefined,
+            ...optionalAuth(input),
+          });
+        }),
+      ),
+
+    get_more_search_results: (input) =>
+      withHost(
+        Effect.fn("deskgate.get_more_search_results")(function* (host, caller) {
+          return yield* host.getMoreSearchResults(caller, {
+            sessionId: input.sessionId,
+            offset: input.offset,
+            length: input.length,
+          });
+        }),
+      ),
+
+    stop_search: (input) =>
+      withHost(
+        Effect.fn("deskgate.stop_search")(function* (host, caller) {
+          return yield* host.stopSearch(caller, { sessionId: input.sessionId });
+        }),
+      ),
+
+    list_searches: (input) =>
+      withHost(
+        Effect.fn("deskgate.list_searches")(function* (host, caller) {
+          const searches = yield* host.listSearches(caller);
+          const filtered =
+            input.sessionId !== undefined
+              ? searches.filter((s) => s.sessionId === input.sessionId)
+              : searches;
+          return { searches: filtered };
+        }),
+      ),
   } satisfies DeskGateHandlers<R>;
 }

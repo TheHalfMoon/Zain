@@ -2,7 +2,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
-import * as NodeStringDecoder from "node:string_decoder";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import { npmShimExecutable } from "@thehalfmoon/shared/shell";
 import * as Cause from "effect/Cause";
@@ -128,6 +127,10 @@ export interface ProcessHostShape {
     identities: ReadonlyArray<ProcessIdentity>,
     options?: { readonly timeoutMs?: number; readonly escapeFlagged?: boolean },
   ) => Effect.Effect<QuiescenceResult, ProcessHostError>;
+  readonly fsGateRead: (
+    root: string,
+    request: Readonly<Record<string, unknown>>,
+  ) => Effect.Effect<Record<string, unknown>, ProcessHostError>;
   readonly killDaemonForTesting: Effect.Effect<void>;
 }
 
@@ -185,8 +188,8 @@ class ProcessHostClient {
   #platform: NodeJS.Platform;
   #child: NodeChildProcess.ChildProcessWithoutNullStreams | null = null;
   #stopped = false;
-  #stdoutDecoder = new NodeStringDecoder.StringDecoder("utf8");
-  #stdoutRemainder = "";
+  #stdoutChunks: Array<Buffer> = [];
+  #stdoutChunksBytes = 0;
   #nextRequestId = 1;
   #pending = new Map<
     number,
@@ -231,6 +234,11 @@ class ProcessHostClient {
     this.#earlyEvents.delete(handleId);
   }
 
+  #resetStdoutBuffer(): void {
+    this.#stdoutChunks = [];
+    this.#stdoutChunksBytes = 0;
+  }
+
   #failAll(err: ProcessHostError): void {
     for (const entry of this.#pending.values()) {
       clearTimeout(entry.timer);
@@ -267,8 +275,7 @@ class ProcessHostClient {
       },
     );
     this.#child = child;
-    this.#stdoutDecoder = new NodeStringDecoder.StringDecoder("utf8");
-    this.#stdoutRemainder = "";
+    this.#resetStdoutBuffer();
 
     child.stdin.on("error", () => {});
 
@@ -276,14 +283,28 @@ class ProcessHostClient {
       if (this.#child !== child) {
         return;
       }
-      this.#stdoutRemainder += this.#stdoutDecoder.write(chunk);
-      while (true) {
-        const nl = this.#stdoutRemainder.indexOf("\n");
+      let start = 0;
+      while (start < chunk.length) {
+        const nl = chunk.indexOf(0x0a, start);
         if (nl < 0) {
+          const slice = start === 0 ? chunk : chunk.subarray(start);
+          this.#stdoutChunks.push(slice);
+          this.#stdoutChunksBytes += slice.length;
           break;
         }
-        const line = this.#stdoutRemainder.slice(0, nl).trim();
-        this.#stdoutRemainder = this.#stdoutRemainder.slice(nl + 1);
+        const tail = chunk.subarray(start, nl);
+        let lineBuf: Buffer;
+        if (this.#stdoutChunks.length === 0) {
+          lineBuf = tail;
+        } else {
+          if (tail.length > 0) {
+            this.#stdoutChunks.push(tail);
+          }
+          lineBuf = Buffer.concat(this.#stdoutChunks, this.#stdoutChunksBytes + tail.length);
+          this.#resetStdoutBuffer();
+        }
+        start = nl + 1;
+        const line = lineBuf.toString("utf8").trim();
         if (!line) {
           continue;
         }
@@ -339,7 +360,7 @@ class ProcessHostClient {
         return;
       }
       this.#child = null;
-      this.#stdoutDecoder.end();
+      this.#resetStdoutBuffer();
       this.#failAll(
         new ProcessHostError(
           "spawn_failed",
@@ -355,7 +376,7 @@ class ProcessHostClient {
         return;
       }
       this.#child = null;
-      this.#stdoutDecoder.end();
+      this.#resetStdoutBuffer();
       this.#failAll(
         new ProcessHostError(
           "ipc_disconnected",
@@ -418,7 +439,7 @@ class ProcessHostClient {
   killAbrupt(): void {
     const child = this.#child;
     this.#child = null;
-    this.#stdoutDecoder.end();
+    this.#resetStdoutBuffer();
     if (child && child.exitCode === null) {
       child.kill("SIGKILL");
     }
@@ -431,7 +452,7 @@ class ProcessHostClient {
     this.#stopped = true;
     const child = this.#child;
     this.#child = null;
-    this.#stdoutDecoder.end();
+    this.#resetStdoutBuffer();
     this.#failAll(
       new ProcessHostError("ipc_disconnected", "daemon_stopped", "process-host daemon stopped"),
     );
@@ -699,6 +720,7 @@ export class ProcessHost extends Context.Service<ProcessHost, ProcessHostShape>(
         runBuffered,
         attestQuiescence,
         awaitQuiescence,
+        fsGateRead: (root, request) => call({ op: "fs_gate_read", root, request }),
         killDaemonForTesting: Effect.sync(() => {
           client.killAbrupt();
         }),
@@ -721,6 +743,7 @@ export class ProcessHost extends Context.Service<ProcessHost, ProcessHostShape>(
       runBuffered: noopCall,
       attestQuiescence: noopAttest,
       awaitQuiescence: noopAttest,
+      fsGateRead: noopCall,
       killDaemonForTesting: Effect.void,
     });
   })();

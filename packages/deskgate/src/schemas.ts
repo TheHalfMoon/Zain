@@ -330,3 +330,86 @@ export const SetConfigValueResult = Schema.Struct({
   code: Schema.String,
   message: Schema.String,
 });
+
+export const SearchResultEntrySchema = Schema.Struct({
+  file: Schema.String,
+  line: Schema.optional(Schema.Number),
+  match: Schema.optional(Schema.String),
+});
+
+export const StartSearchInput = Schema.Struct({
+  path: Schema.String.annotate({
+    description: "Workspace-relative or granted directory path to search.",
+  }),
+  pattern: Schema.String.annotate({
+    description:
+      "Search pattern (regex or literal substring for content, glob/substring for files).",
+  }),
+  searchType: Schema.optional(Schema.Literals(["files", "content"])).annotate({
+    description: "Search mode: 'content' searches inside files; 'files' finds paths.",
+  }),
+  filePattern: Schema.optional(Schema.String).annotate({
+    description: "Optional ripgrep glob pattern (e.g. '*.ts').",
+  }),
+  ignoreCase: Schema.optional(Schema.Boolean),
+  maxResults: Schema.optional(Schema.Number),
+  includeHidden: Schema.optional(Schema.Boolean),
+  contextLines: Schema.optional(Schema.Number),
+  literalSearch: Schema.optional(Schema.Boolean),
+  timeout_ms: Schema.optional(Schema.Number),
+  operationKey: Schema.optional(Schema.String),
+  approvalGrantId: Schema.optional(Schema.String),
+  webAuthnAssertion: Schema.optional(DeskGateWebAuthnAssertionSchema),
+});
+
+export const StartSearchResult = Schema.Struct({
+  sessionId: Schema.String,
+  isComplete: Schema.Boolean,
+  results: Schema.Array(SearchResultEntrySchema),
+  totalResults: Schema.Number,
+  hasMore: Schema.Boolean,
+  runtimeMs: Schema.Number,
+  truncated: Schema.Boolean,
+  fsReadReceipt: DeskGateReceiptSchema,
+  receipt: DeskGateReceiptSchema,
+});
+
+export const GetMoreSearchResultsInput = Schema.Struct({
+  sessionId: Schema.String.annotate({ description: "DeskGate search session id." }),
+  offset: Schema.optional(Schema.Number),
+  length: Schema.optional(Schema.Number),
+});
+
+export const GetMoreSearchResultsResult = Schema.Struct({
+  sessionId: Schema.String,
+  results: Schema.Array(SearchResultEntrySchema),
+  totalResults: Schema.Number,
+  hasMore: Schema.Boolean,
+  isComplete: Schema.Boolean,
+  runtimeMs: Schema.Number,
+  truncated: Schema.Boolean,
+});
+
+export const StopSearchInput = Schema.Struct({
+  sessionId: Schema.String.annotate({ description: "DeskGate search session id to stop." }),
+});
+
+export const StopSearchResult = Schema.Struct({
+  sessionId: Schema.String,
+  stopped: Schema.Boolean,
+  totalResults: Schema.Number,
+});
+
+export const ListSearchesResult = Schema.Struct({
+  searches: Schema.Array(
+    Schema.Struct({
+      sessionId: Schema.String,
+      path: Schema.String,
+      pattern: Schema.String,
+      searchType: Schema.Literals(["files", "content"]),
+      isComplete: Schema.Boolean,
+      totalResults: Schema.Number,
+      runtimeMs: Schema.Number,
+    }),
+  ),
+});

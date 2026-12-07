@@ -10,6 +10,12 @@ import {
   redactTerminalInputForProposal,
   stripAnsiEscapes,
 } from "./process/processState.ts";
+import {
+  matchesSearchFilePattern,
+  paginateSearchResults,
+  parseRipgrepJsonLine,
+  validateSearchFilePattern,
+} from "./search/searchState.ts";
 
 it("detects and preserves CRLF/LF/CR line endings", () => {
   expect(detectLineEnding("a\r\nb\r\n")).toBe("CRLF");
@@ -139,4 +145,62 @@ it("computes normalized workspace containment and sensitive user path hints", ()
   });
   expect(isSensitiveUserPathHint("C:\\Users\\dev\\.ssh\\authorized_keys")).toBe(true);
   expect(isSensitiveUserPathHint("D:\\Repo\\Proj\\src\\index.ts")).toBe(false);
+});
+
+it("H-04: validates search file patterns, parses ripgrep JSON matches, and paginates safely", () => {
+  expect(validateSearchFilePattern(undefined)).toBeNull();
+  expect(validateSearchFilePattern("  *.ts  ")).toBe("*.ts");
+  for (const bad of ["--pre=evil", "../escape/*", "foo\u0000bar", "a".repeat(257)]) {
+    expect(() => validateSearchFilePattern(bad)).toThrow();
+  }
+
+  const parsed = parseRipgrepJsonLine(
+    JSON.stringify({
+      type: "match",
+      data: {
+        path: { text: "src/app.ts" },
+        line_number: 42,
+        lines: { text: "export const ok = true;\n" },
+      },
+    }),
+  );
+  expect(parsed).toEqual({
+    file: "src/app.ts",
+    line: 42,
+    match: "export const ok = true;",
+  });
+  expect(parseRipgrepJsonLine(JSON.stringify({ type: "summary", data: {} }))).toBeNull();
+  expect(
+    parseRipgrepJsonLine(
+      JSON.stringify({
+        type: "context",
+        data: {
+          path: { text: "src/app.ts" },
+          line_number: 41,
+          lines: { text: "// comment above\n" },
+        },
+      }),
+    ),
+  ).toEqual({
+    file: "src/app.ts",
+    line: 41,
+    match: "// comment above",
+  });
+
+  expect(matchesSearchFilePattern("mod-00.ts", "**/*.ts")).toBe(true);
+  expect(matchesSearchFilePattern("src/nested/mod-00.ts", "**/*.ts")).toBe(true);
+  expect(matchesSearchFilePattern("a/x/y/b/c.ts", "a/**/b/*.ts")).toBe(true);
+  expect(matchesSearchFilePattern("ab/c.ts", "a/**/b/*.ts")).toBe(false);
+  // Adversarial backtracking pattern must complete cleanly in linear time
+  expect(matchesSearchFilePattern("a".repeat(200) + "c", `${"*a".repeat(20)}*b`)).toBe(false);
+
+  const items = Array.from({ length: 12 }, (_, i) => ({ file: `f-${i}.ts` }));
+  const page1 = paginateSearchResults(items, 0, 5);
+  expect(page1.results.length).toBe(5);
+  expect(page1.hasMore).toBe(true);
+  expect(page1.totalResults).toBe(12);
+  const tail = paginateSearchResults(items, -3, 10);
+  expect(tail.results.map((r) => r.file)).toEqual(["f-9.ts", "f-10.ts", "f-11.ts"]);
+  expect(tail.hasMore).toBe(false);
+  expect(paginateSearchResults(items, Number.NaN, Number.NaN).results.length).toBe(12);
 });

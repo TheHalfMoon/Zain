@@ -19,6 +19,8 @@ const READ_ONLY_TOOLS = new Set([
   "list_sessions",
   "list_processes",
   "get_config",
+  "get_more_search_results",
+  "list_searches",
 ]);
 
 const buildCallerResolver = Effect.gen(function* () {
@@ -130,6 +132,11 @@ export const layer = McpToolAccess.toLayer(
       kill_process: makeDeskGateHandlers(resolveWith("kill_process")).kill_process,
       get_config: makeDeskGateHandlers(resolveWith("get_config")).get_config,
       set_config_value: makeDeskGateHandlers(resolveWith("set_config_value")).set_config_value,
+      start_search: makeDeskGateHandlers(resolveWith("start_search")).start_search,
+      get_more_search_results: makeDeskGateHandlers(resolveWith("get_more_search_results"))
+        .get_more_search_results,
+      stop_search: makeDeskGateHandlers(resolveWith("stop_search")).stop_search,
+      list_searches: makeDeskGateHandlers(resolveWith("list_searches")).list_searches,
     };
 
     return {
@@ -150,6 +157,10 @@ export const layer = McpToolAccess.toLayer(
       kill_process: McpToolAccess.reads(raw.kill_process),
       get_config: McpToolAccess.reads(raw.get_config),
       set_config_value: McpToolAccess.reads(raw.set_config_value),
+      start_search: McpToolAccess.reads(raw.start_search),
+      get_more_search_results: McpToolAccess.reads(raw.get_more_search_results),
+      stop_search: McpToolAccess.reads(raw.stop_search),
+      list_searches: McpToolAccess.reads(raw.list_searches),
     } satisfies McpToolAccess.Handlers<typeof ServerDeskGateToolkit.tools>;
   }),
 );

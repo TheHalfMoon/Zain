@@ -508,6 +508,17 @@ fn is_system_binary_exec_target(effect_class: &str, exact_target: &str) -> bool 
             || file_name.ends_with(".cmd"))
 }
 
+fn is_ripgrep_read_only_search(effect_class: &str, exact_target: &str, scopes: &[String]) -> bool {
+    if effect_class != "process.spawn" || !scopes.iter().any(|s| s == "read_only_search") {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_str::<serde_json::Value>(exact_target)
+    else {
+        return false;
+    };
+    obj.get("tool").and_then(serde_json::Value::as_str) == Some("ripgrep")
+}
+
 /// Returns true when `target` is a descendant under Desktop/Documents/Downloads.
 fn is_protected_profile_descendant(target: &str) -> bool {
     let normalized = lexical_normalize_path(target);
@@ -898,9 +909,14 @@ fn evaluate_policy_all_flags(
             if matches!(
                 input.effect_class,
                 "acp.fs.write" | "fs.write" | "fs.edit" | "fs.create" | "fs.mkdir" | "fs.move"
-            ) {
+            ) || is_ripgrep_read_only_search(input.effect_class, input.exact_target, input.scopes)
+            {
                 PolicyDecision::Allow {
-                    reason: "mode_auto_workspace_write".to_string(),
+                    reason: if input.effect_class == "process.spawn" {
+                        "mode_auto_read_only_search".to_string()
+                    } else {
+                        "mode_auto_workspace_write".to_string()
+                    },
                 }
             } else {
                 PolicyDecision::RequireApproval {
@@ -1434,6 +1450,86 @@ mod tests {
         assert!(matches!(
             evaluate_policy(&policy, &bare_spawn),
             PolicyDecision::Allow { .. }
+        ));
+    }
+
+    #[test]
+    fn h04_ripgrep_read_only_search_allowed_in_auto_but_not_bypassing_floors() {
+        let mut policy = ProjectPolicy::default_for_project("proj-h04-rg", PermissionMode::Auto);
+        policy.has_explicit_store_entry = true;
+
+        let rg_target = r#"{"tool":"ripgrep","binary":"rg.exe","root":"/tmp/repo","searchType":"content","pattern":"hello"}"#;
+        let in_ws_search = PolicyEvalInput {
+            protocol_version: ProtocolVersion::V2,
+            effect_class: "process.spawn",
+            exact_target: rg_target,
+            scopes: &["read_only_search".to_string()],
+            requested_mode: Some(PermissionMode::Auto),
+            explicit_decision: None,
+            data_root: None,
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &in_ws_search),
+            PolicyDecision::Allow { .. }
+        ));
+
+        // Non-ripgrep process.spawn with read_only_search scope MUST still require approval in Auto mode.
+        let non_rg_spawn = PolicyEvalInput {
+            exact_target: r#"{"tool":"bash","binary":"bash","root":"/tmp/repo"}"#,
+            ..in_ws_search
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &non_rg_spawn),
+            PolicyDecision::RequireApproval { .. }
+        ));
+
+        // Manual mode STILL requires approval even for ripgrep read_only_search.
+        let manual_search = PolicyEvalInput {
+            requested_mode: Some(PermissionMode::Manual),
+            ..in_ws_search
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &manual_search),
+            PolicyDecision::RequireApproval { .. }
+        ));
+
+        // Out-of-worktree search STILL requires critical-scope approval.
+        let out_of_ws = PolicyEvalInput {
+            scopes: &[
+                "out_of_worktree_write".to_string(),
+                "read_only_search".to_string(),
+            ],
+            ..in_ws_search
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &out_of_ws),
+            PolicyDecision::RequireApproval { .. }
+        ));
+
+        // Sensitive user path (~/.ssh) STILL triggers step 4b even with read_only_search.
+        let sensitive_rg = PolicyEvalInput {
+            exact_target: r#"{"tool":"ripgrep","root":"/home/alice/.ssh","pattern":"id_rsa"}"#,
+            ..in_ws_search
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &sensitive_rg),
+            PolicyDecision::RequireApproval { .. }
+        ));
+
+        // Blocked rule still denies ripgrep search.
+        policy.rules.push(PolicyRule {
+            id: "deny-rg-spawn".to_string(),
+            effect_class_prefix: "process.spawn".to_string(),
+            target_contains: Some("ripgrep".to_string()),
+            scope: None,
+            effect: RuleEffect::Blocked,
+        });
+        assert!(matches!(
+            evaluate_policy(&policy, &in_ws_search),
+            PolicyDecision::Deny {
+                rule_id: Some(ref id),
+                ..
+            } if id == "deny-rg-spawn"
         ));
     }
 }

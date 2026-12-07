@@ -302,4 +302,35 @@ describe("process/ProcessHost", () => {
         }
       }),
   );
+
+  it.live("O(N) Buffer framing preserves multi-byte UTF-8 payloads over fsGateRead", () =>
+    Effect.gen(function* () {
+      if (!NodeFS.existsSync(debugCorePath)) {
+        return;
+      }
+      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zain-ph-utf8-"));
+      const repeated = `${"こんにちは🚀é".repeat(1024)}\n`;
+      const targetPath = NodePath.join(tempDir, "utf8-large.txt");
+      NodeFS.writeFileSync(targetPath, repeated, "utf8");
+      try {
+        yield* provideProcessHost(
+          Effect.gen(function* () {
+            const host = yield* ProcessHost;
+            const resp = yield* host.fsGateRead(tempDir, {
+              op: "read",
+              path: "utf8-large.txt",
+              offset: 0,
+              max_bytes: 256 * 1024,
+            });
+            expect(resp.ok).toBe(true);
+            const b64 = typeof resp.data_base64 === "string" ? resp.data_base64 : "";
+            const decoded = Buffer.from(b64, "base64").toString("utf8");
+            expect(decoded).toBe(repeated);
+          }),
+        );
+      } finally {
+        NodeFS.rmSync(tempDir, { recursive: true, force: true });
+      }
+    }),
+  );
 });

@@ -447,5 +447,69 @@ fn zain_core_fs_gate_cli_mode_executes_and_fails_closed() {
     assert_eq!(lines[1].get("code").and_then(|v| v.as_str()), Some("invalid_request"));
     assert_eq!(lines[2].get("ok").and_then(|v| v.as_bool()), Some(true));
 
+    // Wave 2C-15 (dgB3): --process-host `fs_gate_read` supports read-only ops, fails closed on junctions & mutating/privileged ops.
+    let mut ph_child = Command::new(env!("CARGO_BIN_EXE_zain-core"))
+        .arg("--process-host")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn --process-host");
+    {
+        let stdin = ph_child.stdin.as_mut().expect("ph stdin");
+        let ok_read = serde_json::json!({
+            "id": 1,
+            "op": "fs_gate_read",
+            "root": root_dir.to_string_lossy(),
+            "request": { "op": "read", "path": "sub/file.txt" }
+        });
+        let deny_write = serde_json::json!({
+            "id": 2,
+            "op": "fs_gate_read",
+            "root": root_dir.to_string_lossy(),
+            "request": { "op": "write_atomic", "path": "x.txt", "content_base64": "YQ==" }
+        });
+        let deny_priv = serde_json::json!({
+            "id": 3,
+            "op": "fs_gate_read",
+            "root": root_dir.to_string_lossy(),
+            "request": { "op": "stat", "path": "sub/file.txt", "allow_cloud_reparse": true }
+        });
+        let deny_escape = serde_json::json!({
+            "id": 4,
+            "op": "fs_gate_read",
+            "root": root_dir.to_string_lossy(),
+            "request": { "op": "read", "path": "esc/outside.txt" }
+        });
+        for line in [ok_read, deny_write, deny_priv, deny_escape] {
+            writeln!(stdin, "{line}").expect("write ph fs_gate_read req");
+        }
+    }
+    drop(ph_child.stdin.take());
+    let ph_out = ph_child.wait_with_output().expect("wait ph");
+    assert!(ph_out.status.success(), "--process-host must exit 0 on EOF");
+    let ph_lines: Vec<serde_json::Value> = String::from_utf8_lossy(&ph_out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("parse ph jsonl"))
+        .collect();
+    assert_eq!(ph_lines.len(), 4);
+    assert_eq!(ph_lines[0].get("ok").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(ph_lines[1].get("ok").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(
+        ph_lines[1].get("code").and_then(|v| v.as_str()),
+        Some("invalid_request")
+    );
+    assert_eq!(ph_lines[2].get("ok").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(
+        ph_lines[2].get("code").and_then(|v| v.as_str()),
+        Some("invalid_request")
+    );
+    assert_eq!(ph_lines[3].get("ok").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(
+        ph_lines[3].get("code").and_then(|v| v.as_str()),
+        Some("reparse_point_rejected")
+    );
+
     let _ = std::fs::remove_dir_all(&base);
 }

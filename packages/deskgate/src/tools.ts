@@ -15,6 +15,8 @@ import {
   GetConfigResult,
   GetFileInfoInput,
   GetFileInfoResult,
+  GetMoreSearchResultsInput,
+  GetMoreSearchResultsResult,
   InteractWithProcessInput,
   InteractWithProcessResult,
   KillProcessInput,
@@ -23,6 +25,7 @@ import {
   ListDirectoryResult,
   ListProcessesInput,
   ListProcessesResult,
+  ListSearchesResult,
   ListSessionsResult,
   MoveFileInput,
   MoveFileResult,
@@ -36,6 +39,10 @@ import {
   SetConfigValueResult,
   StartProcessInput,
   StartProcessResult,
+  StartSearchInput,
+  StartSearchResult,
+  StopSearchInput,
+  StopSearchResult,
   WriteFileInput,
   WriteFileResult,
 } from "./schemas.ts";
@@ -288,6 +295,64 @@ export function makeDeskGateToolkit<ExtraId = never, ExtraShape = never>(
     .annotate(Tool.Idempotent, false)
     .annotate(Tool.OpenWorld, false);
 
+  const startSearch = Tool.make("start_search", {
+    description: DESKGATE_TOOL_DESCRIPTIONS.start_search,
+    parameters: StartSearchInput,
+    success: StartSearchResult,
+    failure: DeskGateError,
+    failureMode: "return",
+    dependencies,
+  })
+    .annotate(Tool.Title, "Start file or content search")
+    .annotate(Tool.Readonly, false)
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, false)
+    .annotate(Tool.OpenWorld, false);
+
+  const getMoreSearchResults = Tool.make("get_more_search_results", {
+    description: DESKGATE_TOOL_DESCRIPTIONS.get_more_search_results,
+    parameters: GetMoreSearchResultsInput,
+    success: GetMoreSearchResultsResult,
+    failure: DeskGateError,
+    failureMode: "return",
+    dependencies,
+  })
+    .annotate(Tool.Title, "Get more search results")
+    .annotate(Tool.Readonly, true)
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.OpenWorld, false);
+
+  const stopSearch = Tool.make("stop_search", {
+    description: DESKGATE_TOOL_DESCRIPTIONS.stop_search,
+    parameters: StopSearchInput,
+    success: StopSearchResult,
+    failure: DeskGateError,
+    failureMode: "return",
+    dependencies,
+  })
+    .annotate(Tool.Title, "Stop search session")
+    .annotate(Tool.Readonly, false)
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.OpenWorld, false);
+
+  const listSearches = Tool.make("list_searches", {
+    description: DESKGATE_TOOL_DESCRIPTIONS.list_searches,
+    parameters: Schema.Struct({
+      sessionId: Schema.optional(Schema.String),
+    }),
+    success: ListSearchesResult,
+    failure: DeskGateError,
+    failureMode: "return",
+    dependencies,
+  })
+    .annotate(Tool.Title, "List search sessions")
+    .annotate(Tool.Readonly, true)
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.OpenWorld, false);
+
   return Toolkit.make(
     readFile,
     readMultipleFiles,
@@ -306,6 +371,10 @@ export function makeDeskGateToolkit<ExtraId = never, ExtraShape = never>(
     killProcess,
     getConfig,
     setConfigValue,
+    startSearch,
+    getMoreSearchResults,
+    stopSearch,
+    listSearches,
   );
 }
 

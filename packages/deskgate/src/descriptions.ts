@@ -27,4 +27,10 @@ export const DESKGATE_TOOL_DESCRIPTIONS = {
   get_config: "Return a read-only view of the active Core policy and buffer limits.",
   set_config_value:
     "Disabled in Zain: policy is controlled exclusively by Zain Core and WebAuthn approvals. Always refuses.",
+  start_search:
+    "Search files or file contents inside the granted root using ripgrep via Core fs.read and process.spawn mediation with realpath result confinement.",
+  get_more_search_results: "Read paged results from a caller-owned DeskGate search session.",
+  stop_search:
+    "Terminate an active caller-owned DeskGate search session and its ripgrep process tree.",
+  list_searches: "List DeskGate search sessions owned by the caller mission.",
 } as const;

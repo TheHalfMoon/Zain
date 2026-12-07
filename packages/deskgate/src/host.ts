@@ -4,6 +4,7 @@ import type * as Effect from "effect/Effect";
 
 import type { DeskGateError, DeskGateReceipt, DeskGateWebAuthnAssertion } from "./schemas.ts";
 import type { ProcessPromptState } from "./process/processState.ts";
+import type { DeskGateSearchResultEntry, DeskGateSearchType } from "./search/searchState.ts";
 
 export interface DeskGateCaller {
   readonly principalId: string;
@@ -29,6 +30,7 @@ export interface DeskGateBypassFlags {
   readonly deriveOperationIdFromAttempt?: boolean | undefined;
   readonly forceAutoMarkCompletedOnCrash?: boolean | undefined;
   readonly simulateCrashMidWrite?: boolean | undefined;
+  readonly skipSearchResultRealpathFilter?: boolean | undefined;
   readonly simulateOutgoingNetworkCall?: ((host: string, port: number) => void) | undefined;
 }
 
@@ -281,6 +283,76 @@ export interface DeskGateHostShape {
     readonly criticalScopes: ReadonlyArray<string>;
     readonly mediationEnforced: boolean;
   }>;
+
+  readonly startSearch: (
+    caller: DeskGateCaller,
+    input: {
+      readonly path: string;
+      readonly pattern: string;
+      readonly searchType: DeskGateSearchType;
+      readonly filePattern?: string | undefined;
+      readonly ignoreCase?: boolean | undefined;
+      readonly maxResults?: number | undefined;
+      readonly includeHidden?: boolean | undefined;
+      readonly contextLines?: number | undefined;
+      readonly literalSearch?: boolean | undefined;
+      readonly timeoutMs?: number | undefined;
+    } & DeskGateEffectAuth,
+  ) => Effect.Effect<
+    {
+      readonly sessionId: string;
+      readonly isComplete: boolean;
+      readonly results: ReadonlyArray<DeskGateSearchResultEntry>;
+      readonly totalResults: number;
+      readonly hasMore: boolean;
+      readonly runtimeMs: number;
+      readonly truncated: boolean;
+      readonly fsReadReceipt: DeskGateReceipt;
+      readonly receipt: DeskGateReceipt;
+    },
+    DeskGateError
+  >;
+
+  readonly getMoreSearchResults: (
+    caller: DeskGateCaller,
+    input: {
+      readonly sessionId: string;
+      readonly offset?: number | undefined;
+      readonly length?: number | undefined;
+    },
+  ) => Effect.Effect<
+    {
+      readonly sessionId: string;
+      readonly results: ReadonlyArray<DeskGateSearchResultEntry>;
+      readonly totalResults: number;
+      readonly hasMore: boolean;
+      readonly isComplete: boolean;
+      readonly runtimeMs: number;
+      readonly truncated: boolean;
+    },
+    DeskGateError
+  >;
+
+  readonly stopSearch: (
+    caller: DeskGateCaller,
+    input: { readonly sessionId: string },
+  ) => Effect.Effect<
+    { readonly sessionId: string; readonly stopped: boolean; readonly totalResults: number },
+    DeskGateError
+  >;
+
+  readonly listSearches: (caller: DeskGateCaller) => Effect.Effect<
+    ReadonlyArray<{
+      readonly sessionId: string;
+      readonly path: string;
+      readonly pattern: string;
+      readonly searchType: DeskGateSearchType;
+      readonly isComplete: boolean;
+      readonly totalResults: number;
+      readonly runtimeMs: number;
+    }>,
+    DeskGateError
+  >;
 
   readonly mutatePolicyForMutationTest?: (
     caller: DeskGateCaller,
