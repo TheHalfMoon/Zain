@@ -426,6 +426,7 @@ const makeAdapter = Effect.fnUntraced(function* (
   launchArgs = "",
   forkFake?: FakePi,
   continuationRequests?: PiAdapterV2Options["continuationRequests"],
+  adapterOptions?: Pick<PiAdapterV2Options, "allowSessionApprovalCache">,
 ) {
   const spawner =
     forkFake === undefined
@@ -455,6 +456,7 @@ const makeAdapter = Effect.fnUntraced(function* (
     instanceId: PI_INSTANCE_ID,
     settings: { enabled: true, binaryPath: "pi", launchArgs, customModels: [] },
     environment: {},
+    ...adapterOptions,
   }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 });
 
@@ -465,8 +467,9 @@ const openRuntime = Effect.fnUntraced(function* (
   providerSessionId = SESSION_ID,
   forkFake?: FakePi,
   continuationRequests?: PiAdapterV2Options["continuationRequests"],
+  adapterOptions?: Pick<PiAdapterV2Options, "allowSessionApprovalCache">,
 ) {
-  const adapter = yield* makeAdapter(fake, "", forkFake, continuationRequests);
+  const adapter = yield* makeAdapter(fake, "", forkFake, continuationRequests, adapterOptions);
   const runtime = yield* adapter.openSession({
     threadId,
     providerSessionId,
@@ -3267,59 +3270,105 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("remembers session approvals only for identical confirmation content", () =>
-    Effect.gen(function* () {
-      const fake = yield* makeFakePi;
-      const { runtime, takeEvent } = yield* openRuntime(fake);
-      yield* runtime.ensureThread({
-        threadId: THREAD_ID,
-        modelSelection: modelSelection("default"),
-        runtimePolicy,
-      });
-      yield* fake.emit({
-        type: "extension_ui_request",
-        id: "ui-trust",
-        method: "confirm",
-        title: "Run project extensions?",
-        message: "This project has .pi/extensions.",
-      });
-      const pending = yield* takeEvent(
-        (event) =>
-          event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
-      );
-      const requestId =
-        pending.type === "runtime_request.updated" ? pending.runtimeRequest.id : undefined;
-      yield* runtime.respondToRuntimeRequest({
-        requestId: requestId!,
-        decision: "acceptForSession",
-      });
-      const uiResponse = yield* fake.takeRequest("extension_ui_response");
-      assert.equal(uiResponse["id"], "ui-trust");
-      assert.equal(uiResponse["confirmed"], true);
-      yield* fake.emit({
-        type: "extension_ui_request",
-        id: "ui-trust-again",
-        method: "confirm",
-        title: "Run project extensions?",
-        message: "This project has .pi/extensions.",
-      });
-      assert.equal((yield* fake.takeRequest("extension_ui_response"))["id"], "ui-trust-again");
-      yield* fake.emit({
-        type: "extension_ui_request",
-        id: "ui-other",
-        method: "confirm",
-        title: "Run project extensions?",
-        message: "A different project.",
-      });
-      const other = yield* takeEvent(
-        (event) =>
-          event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
-      );
-      assert.isTrue(
-        other.type === "runtime_request.updated" &&
-          other.runtimeRequest.nativeRequestRef?.nativeId === "ui-other",
-      );
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  it.effect(
+    "PEM-PI-01: disables session approval cache by default and re-prompts on repeated confirmation",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        yield* fake.emit({
+          type: "extension_ui_request",
+          id: "ui-trust",
+          method: "confirm",
+          title: "Run project extensions?",
+          message: "This project has .pi/extensions.",
+        });
+        const pending = yield* takeEvent(
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+        );
+        const requestId =
+          pending.type === "runtime_request.updated" ? pending.runtimeRequest.id : undefined;
+        yield* runtime.respondToRuntimeRequest({
+          requestId: requestId!,
+          decision: "acceptForSession",
+        });
+        const uiResponse = yield* fake.takeRequest("extension_ui_response");
+        assert.equal(uiResponse["id"], "ui-trust");
+        assert.equal(uiResponse["confirmed"], true);
+
+        yield* fake.emit({
+          type: "extension_ui_request",
+          id: "ui-trust-again",
+          method: "confirm",
+          title: "Run project extensions?",
+          message: "This project has .pi/extensions.",
+        });
+        const secondPrompt = yield* takeEvent(
+          (event) =>
+            event.type === "runtime_request.updated" &&
+            event.runtimeRequest.status === "pending" &&
+            event.runtimeRequest.nativeRequestRef?.nativeId === "ui-trust-again",
+        );
+        assert.isTrue(
+          secondPrompt.type === "runtime_request.updated" &&
+            secondPrompt.runtimeRequest.nativeRequestRef?.nativeId === "ui-trust-again",
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "mutation control: explicit allowSessionApprovalCache bypass reproduces session cache skip when unmediated only",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(
+          fake,
+          "default",
+          THREAD_ID,
+          SESSION_ID,
+          undefined,
+          undefined,
+          { allowSessionApprovalCache: true },
+        );
+        yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        yield* fake.emit({
+          type: "extension_ui_request",
+          id: "ui-trust",
+          method: "confirm",
+          title: "Run project extensions?",
+          message: "This project has .pi/extensions.",
+        });
+        const pending = yield* takeEvent(
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+        );
+        const requestId =
+          pending.type === "runtime_request.updated" ? pending.runtimeRequest.id : undefined;
+        yield* runtime.respondToRuntimeRequest({
+          requestId: requestId!,
+          decision: "acceptForSession",
+        });
+        yield* fake.takeRequest("extension_ui_response");
+
+        yield* fake.emit({
+          type: "extension_ui_request",
+          id: "ui-trust-again",
+          method: "confirm",
+          title: "Run project extensions?",
+          message: "This project has .pi/extensions.",
+        });
+        assert.equal((yield* fake.takeRequest("extension_ui_response"))["id"], "ui-trust-again");
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("keeps an input dialog's title as the header above its placeholder", () =>

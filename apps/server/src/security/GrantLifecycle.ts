@@ -1,7 +1,7 @@
 import type { CoreGrantSummary, ProviderSessionId, ThreadId } from "@thehalfmoon/contracts";
 import * as Effect from "effect/Effect";
 
-export type AdapterGrantProvider = "claude" | "codex" | "acp";
+export type AdapterGrantProvider = "claude" | "codex" | "acp" | "opencode" | "pi";
 
 export interface AdapterGrantInvalidator {
   readonly id: string;
@@ -31,7 +31,7 @@ const registeredInvalidators = new Map<string, AdapterGrantInvalidator>();
 const grantUsageById = new Map<string, Map<string, RecordedGrantUsage>>();
 let registeredManagerReleaser: ReleaseManagerSessionsFn | undefined;
 
-const PRINCIPAL_SESSION_PATTERN = /^(?:claude|codex|acp):session:([^:]+)$/;
+const PRINCIPAL_SESSION_PATTERN = /^(?:claude|codex|acp|opencode|pi):session:([^:]+)$/;
 
 function usageKey(input: RecordedGrantUsage): string {
   return `${input.principalId}\0${input.providerSessionId ?? ""}\0${input.threadId ?? ""}`;

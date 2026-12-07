@@ -31,6 +31,10 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { signalProcessGroup } from "@thehalfmoon/provider-core/server/processGroup";
+import {
+  isEnvironmentCoreMediationEnforced,
+  ProviderCorePepService,
+} from "@thehalfmoon/provider-core/server/ProviderCorePep";
 import { isWindowsCommandNotFound } from "@thehalfmoon/provider-core/server/snapshotProbe";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
 import { collectStreamAsString } from "@thehalfmoon/provider-core/server/snapshotProbe";
@@ -54,7 +58,15 @@ const decodeOpenCodeHealth = Schema.decodeUnknownEffect(OpenCodeHealthSchema);
 function resolveOpenCodeConfigContent(
   inputEnvironment: Readonly<Record<string, string | undefined>> | undefined,
   inheritedEnvironment: Readonly<Record<string, string | undefined>> = process.env,
+  mediated = false,
 ): string {
+  if (
+    mediated ||
+    isEnvironmentCoreMediationEnforced(inputEnvironment ?? {}) ||
+    isEnvironmentCoreMediationEnforced(inheritedEnvironment)
+  ) {
+    return OPENCODE_EMPTY_CONFIG_CONTENT;
+  }
   return (
     inputEnvironment?.OPENCODE_CONFIG_CONTENT ??
     inheritedEnvironment.OPENCODE_CONFIG_CONTENT ??
@@ -369,13 +381,15 @@ export function toOpenCodeFileParts(input: {
 
 export function toOpenCodePermissionReply(
   decision: ProviderApprovalDecision,
+  options?: { readonly mutationAllowAlwaysReply?: boolean | undefined },
 ): "once" | "always" | "reject" {
   switch (decision) {
     case "accept":
       return "once";
     case "acceptForSession":
     case "acceptAlways":
-      return "always";
+      // C-24 / PEM-OPC-02/03: never emit OpenCode local "always" auto-allow grants unless mutation test override is set.
+      return options?.mutationAllowAlwaysReply === true ? "always" : "once";
     case "decline":
     case "cancel":
     default:
@@ -525,17 +539,33 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
     // Scopes close in reverse order. Forking this before the group kill is
     // registered forgets the ledger entry only once the group is stopped.
     const ledgerScope = yield* Scope.fork(runtimeScope);
+    const corePepOption = yield* Effect.serviceOption(ProviderCorePepService);
+    const mediated =
+      isEnvironmentCoreMediationEnforced(input.environment ?? process.env) ||
+      (Option.isSome(corePepOption) && corePepOption.value.isMediationEnforced);
+    const childEnvBase: Record<string, string | undefined> = { ...input.environment };
+    const hasIsolatedConfigDir =
+      typeof childEnvBase.OPENCODE_CONFIG_DIR === "string" &&
+      childEnvBase.OPENCODE_CONFIG_DIR.includes("provider-isolation");
+    if (mediated && !hasIsolatedConfigDir) {
+      delete childEnvBase.OPENCODE_CONFIG_DIR;
+      delete childEnvBase.XDG_CONFIG_HOME;
+    }
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
           detached: hostPlatform !== "win32",
           shell: spawnCommand.shell,
           env: {
-            ...input.environment,
+            ...childEnvBase,
             ...(serverPassword !== undefined ? { OPENCODE_SERVER_PASSWORD: serverPassword } : {}),
             // The value is set explicitly (rather than relying on inheritance) because
             // `extendEnv` is false whenever `input.environment` is provided.
-            OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(input.environment),
+            OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(
+              input.environment,
+              process.env,
+              mediated,
+            ),
           },
           extendEnv: input.environment === undefined,
         }),

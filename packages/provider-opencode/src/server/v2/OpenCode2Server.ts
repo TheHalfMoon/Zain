@@ -4,11 +4,16 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
+import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as HttpClientError from "effect/http/HttpClientError";
 
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
+import {
+  isEnvironmentCoreMediationEnforced,
+  ProviderCorePepService,
+} from "@thehalfmoon/provider-core/server/ProviderCorePep";
 import * as OpenCodeServerOwner from "../OpenCodeServerOwner.ts";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 
@@ -43,9 +48,19 @@ const generatePassword = Effect.gen(function* () {
 export const serverEnvironment = (
   environment: NodeJS.ProcessEnv,
   password: Redacted.Redacted,
+  coreMediated = false,
 ): NodeJS.ProcessEnv => {
   const { OPENCODE_SERVER_PASSWORD: _inherited, ...rest } = environment;
-  return { ...rest, OPENCODE_PASSWORD: Redacted.value(password) };
+  const mediated = coreMediated || isEnvironmentCoreMediationEnforced(environment);
+  if (mediated) {
+    delete rest.OPENCODE_CONFIG_DIR;
+    delete rest.XDG_CONFIG_HOME;
+  }
+  return {
+    ...rest,
+    OPENCODE_PASSWORD: Redacted.value(password),
+    ...(mediated ? { OPENCODE_CONFIG_CONTENT: "{}" } : {}),
+  };
 };
 
 const httpFailureOf = (cause: unknown): HttpClientError.HttpClientError | undefined => {
@@ -133,8 +148,24 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
       return connection.version;
     });
 
+  const corePepOption = yield* Effect.serviceOption(ProviderCorePepService);
+  const mediated =
+    isEnvironmentCoreMediationEnforced(input.environment) ||
+    (Option.isSome(corePepOption) && corePepOption.value.isMediationEnforced);
   const serverUrl = input.serverUrl.trim();
   if (serverUrl.length > 0) {
+    if (mediated && !serverUrl.startsWith("replay://")) {
+      return OpenCode2Server.of({
+        withConnection: Effect.fn("OpenCode2Server.withConnection")(() =>
+          Effect.fail(
+            new OpenCodeRuntime.OpenCodeRuntimeError({
+              operation: "OpenCode2Server.make",
+              detail: "External unisolated OpenCode 2 serverUrl is refused under Core mediation.",
+            }),
+          ),
+        ),
+      });
+    }
     const connect = connectTo(serverUrl, Redacted.make(input.serverPassword), true).pipe(
       Effect.tap(remember),
     );
@@ -151,7 +182,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   const owner = yield* OpenCodeServerOwner.make({
     binaryPath: input.binaryPath,
     directory: input.directory,
-    environment: serverEnvironment(input.environment, password),
+    environment: serverEnvironment(input.environment, password, mediated),
     verify: (url) => connectTo(url, password, false).pipe(Effect.flatMap(remember)),
   });
   return OpenCode2Server.of({

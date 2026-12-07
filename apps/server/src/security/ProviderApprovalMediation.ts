@@ -32,6 +32,8 @@ export interface ProviderApprovalMediationBypassFlags {
   readonly skipRevocationPropagation?: boolean | undefined;
   readonly skipEpochSessionRestart?: boolean | undefined;
   readonly allowLocalCacheWithoutCore?: boolean | undefined;
+  readonly allowSessionApprovalCache?: boolean | undefined;
+  readonly allowOpenCodeAlwaysReply?: boolean | undefined;
 }
 
 export class ProviderApprovalMediationBypassService extends Context.Service<
@@ -87,6 +89,25 @@ export function normalizeCodexItemApprovalDecision(
     return shouldStripSessionScopedGrants(mediated, bypass) ? "accept" : "acceptForSession";
   }
   return decision;
+}
+
+/** `PEM-OPC-02`: mediated OpenCode never emits `"always"` on the permission reply wire. */
+export function normalizeOpenCodePermissionReplyForWire(
+  decision: ProviderApprovalDecision,
+  mediated: boolean,
+  bypass?: ProviderApprovalMediationBypassFlags | undefined,
+): "once" | "always" | "reject" {
+  if (decision === "decline" || decision === "cancel") {
+    return "reject";
+  }
+  if (
+    !mediated ||
+    bypass?.allowOpenCodeAlwaysReply === true ||
+    bypass?.allowSessionScopedGrant === true
+  ) {
+    return decision === "acceptForSession" || decision === "acceptAlways" ? "always" : "once";
+  }
+  return "once";
 }
 
 /** `PEM-CDX-05`: normalize legacy Codex `Approved` / `ApprovedForSession` review decisions. */
@@ -388,8 +409,10 @@ export interface ClassifiedProviderToolEffect {
   readonly writeTargetPaths: ReadonlyArray<string>;
 }
 
+export type MediatedProviderKind = "claude" | "codex" | "acp" | "opencode" | "pi";
+
 export function classifyProviderToolEffect(input: {
-  readonly provider: "claude" | "codex" | "acp";
+  readonly provider: MediatedProviderKind;
   readonly toolKind: "read" | "write" | "exec" | "permissions";
   readonly toolName: string;
   readonly targetPaths: ReadonlyArray<string>;
@@ -404,6 +427,7 @@ export function classifyProviderToolEffect(input: {
     .filter((p) => p.length > 0);
 
   let effectClass: string;
+  const normalizedToolName = input.toolName.trim().toLowerCase();
   if (input.toolName.startsWith("mcp__") || input.toolName.startsWith("mcp:")) {
     effectClass = "mcp.tool.call";
   } else if (input.provider === "acp") {
@@ -413,19 +437,20 @@ export function classifyProviderToolEffect(input: {
         : input.toolKind === "read"
           ? "acp.fs.read_text_file"
           : "acp.terminal.create";
+  } else if (
+    normalizedToolName === "webfetch" ||
+    normalizedToolName === "websearch" ||
+    normalizedToolName === "codesearch" ||
+    normalizedToolName === "web_fetch" ||
+    normalizedToolName === "web_search"
+  ) {
+    effectClass = "net.web_fetch";
   } else if (input.toolKind === "permissions") {
     effectClass = "provider.permission";
   } else if (input.toolKind === "write") {
     effectClass = "fs.write";
   } else if (input.toolKind === "read") {
     effectClass = "fs.read";
-  } else if (
-    input.toolName === "WebFetch" ||
-    input.toolName === "WebSearch" ||
-    input.toolName === "web_fetch" ||
-    input.toolName === "web_search"
-  ) {
-    effectClass = "net.web_fetch";
   } else {
     effectClass = "process.spawn";
   }
@@ -521,7 +546,7 @@ export type MediateProviderToolResult =
     };
 
 function resolveAgentPrincipalId(input: {
-  readonly provider: "claude" | "codex" | "acp";
+  readonly provider: MediatedProviderKind;
   readonly sessionOrThreadKey: string;
   readonly subagentId?: string | undefined;
   readonly bypass?: ProviderApprovalMediationBypassFlags | undefined;
@@ -532,12 +557,10 @@ function resolveAgentPrincipalId(input: {
   return `${input.provider}:session:${input.sessionOrThreadKey}`;
 }
 
-export const mediateProviderToolProposal = Effect.fn(
-  "ProviderApprovalMediation.mediateProviderToolProposal",
-)(function* (input: {
+export interface MediateProviderToolProposalInput {
   readonly coreBridge: CoreBridgeServiceShape;
   readonly projectId: string;
-  readonly provider: "claude" | "codex" | "acp";
+  readonly provider: MediatedProviderKind;
   readonly sessionOrThreadKey: string;
   readonly missionId?: string | undefined;
   readonly attemptId?: string | undefined;
@@ -558,7 +581,11 @@ export const mediateProviderToolProposal = Effect.fn(
   readonly threadId?: string | undefined;
   readonly serverSettings?: ServerSettings.ServerSettingsService["Service"] | undefined;
   readonly bypass?: ProviderApprovalMediationBypassFlags | undefined;
-}): Effect.fn.Return<MediateProviderToolResult> {
+}
+
+export const mediateProviderToolProposal = Effect.fn(
+  "ProviderApprovalMediation.mediateProviderToolProposal",
+)(function* (input: MediateProviderToolProposalInput): Effect.fn.Return<MediateProviderToolResult> {
   const maybeRuntimeSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const activeSettingsService =
     input.serverSettings ??
@@ -761,6 +788,33 @@ export const mediateProviderToolProposal = Effect.fn(
   };
 });
 
+export type MediateSpecificProviderToolInput = Omit<
+  MediateProviderToolProposalInput,
+  "provider" | "operationPrefix"
+>;
+
+/** `PEM-OPC-03`: mediate an OpenCode permission request through Trusted Core before execution. */
+export const mediateOpenCodeToolApproval = Effect.fn(
+  "ProviderApprovalMediation.mediateOpenCodeToolApproval",
+)(function* (input: MediateSpecificProviderToolInput): Effect.fn.Return<MediateProviderToolResult> {
+  return yield* mediateProviderToolProposal({
+    ...input,
+    provider: "opencode",
+    operationPrefix: "opencode.permission",
+  });
+});
+
+/** `PEM-PI-03`: mediate a Pi extension `tool_call` confirmation through Trusted Core before execution. */
+export const mediatePiToolConfirmation = Effect.fn(
+  "ProviderApprovalMediation.mediatePiToolConfirmation",
+)(function* (input: MediateSpecificProviderToolInput): Effect.fn.Return<MediateProviderToolResult> {
+  return yield* mediateProviderToolProposal({
+    ...input,
+    provider: "pi",
+    operationPrefix: "pi.tool_call",
+  });
+});
+
 export type CompleteHumanApprovalResult =
   | {
       readonly approved: true;
@@ -804,12 +858,15 @@ export const completeHumanApprovedProviderTool = Effect.fn(
 }): Effect.fn.Return<CompleteHumanApprovalResult> {
   let grantId = "";
   let preResolvedSessionGrantId = input.approvedScopedGrantId;
-  const effectiveScope =
+  const isSubagentPrincipal = input.principalId.includes(":subagent:");
+  const requestedScope =
     input.grantScope ?? (input.issueScopedSessionGrant === true ? "session" : "once");
+  const effectiveScope = isSubagentPrincipal ? ("once" as const) : requestedScope;
   const shouldIssueStandingGrant =
-    effectiveScope === "session" ||
-    effectiveScope === "persistent" ||
-    input.issueScopedSessionGrant === true;
+    !isSubagentPrincipal &&
+    (effectiveScope === "session" ||
+      effectiveScope === "persistent" ||
+      input.issueScopedSessionGrant === true);
 
   if (input.approvedGrantId !== undefined && input.approvedGrantId.trim().length > 0) {
     grantId = input.approvedGrantId.trim();

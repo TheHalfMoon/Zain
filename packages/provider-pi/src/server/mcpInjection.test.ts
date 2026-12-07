@@ -144,4 +144,43 @@ describe("pi T3 MCP injection", () => {
     assert.isTrue(resolvePiLaunchArgs("--provider openrouter --model=deepseek/v4").ok);
     assert.isTrue(resolvePiLaunchArgs("--model deepseek/v4").ok);
   });
+
+  it("strips --approve, --no-extensions, -e and isolates PI_CODING_AGENT_DIR when coreMediated=true", () => {
+    const launch = buildPiRpcLaunch({
+      launchArgs: [
+        "--approve",
+        "-a",
+        "--no-extensions",
+        "-ne",
+        "--extension",
+        "/ambient/bad.ts",
+        "-e",
+        "/ambient/also-bad.ts",
+        "--extension=/ambient/eq.ts",
+        "--model",
+        "anthropic/claude-sonnet-4-5",
+      ],
+      environment: {
+        PI_CODING_AGENT_DIR: "/ambient/.pi/agent",
+        T3_PI_CORE_MEDIATED: "0",
+        T3_PI_RUNTIME_MODE: "full-access",
+      },
+      mcpSession: undefined,
+      extensionPath: "/isolated/pi-t3-mcp-extension.ts",
+      runtimeMode: "full-access",
+      coreMediated: true,
+      isolatedAgentDir: "/isolated/pi-agent",
+    });
+    assert.deepEqual(launch.args, [
+      "--mode",
+      "rpc",
+      "--model",
+      "anthropic/claude-sonnet-4-5",
+      "--extension",
+      "/isolated/pi-t3-mcp-extension.ts",
+    ]);
+    assert.equal(launch.env["PI_CODING_AGENT_DIR"], "/isolated/pi-agent");
+    assert.equal(launch.env["T3_PI_CORE_MEDIATED"], "1");
+    assert.equal(launch.env["T3_PI_RUNTIME_MODE"], "approval-required");
+  });
 });

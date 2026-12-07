@@ -327,8 +327,7 @@ describe("Pi tool discovery permissions", () => {
       assert.equal(confirmations.length, 4);
       bridge.setBridgeSourcePath("/user/extensions/replacement.ts");
       assert.equal(
-        (await hook({ toolName: "mcp__zain__orchestrator_capabilities", input: {} }, ctx))
-          ?.block,
+        (await hook({ toolName: "mcp__zain__orchestrator_capabilities", input: {} }, ctx))?.block,
         true,
       );
       assert.equal(
@@ -547,5 +546,84 @@ describe("Pi skill references", () => {
     } finally {
       await NodeFSP.rm(directory, { recursive: true });
     }
+  });
+});
+
+describe("Pi Core-mediated tool_call enforcement (C-24 / PEM-PI-01/02/03)", () => {
+  type C24ToolCallHook = (
+    event: { readonly toolName: string; readonly input: Record<string, unknown> },
+    ctx: {
+      readonly signal: AbortSignal;
+      readonly ui: { readonly confirm: (title: string) => Promise<boolean> };
+    },
+  ) => Promise<{ readonly block?: boolean } | undefined>;
+
+  async function loadToolCallHook(
+    env: Record<string, string | undefined>,
+  ): Promise<C24ToolCallHook> {
+    let toolCall: C24ToolCallHook | undefined;
+    const source = NodeModule.stripTypeScriptTypes(
+      PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
+        "export default async function",
+        "async function",
+      ),
+    );
+    await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
+      process: { env },
+      pi: {
+        on: (name: string, handler: C24ToolCallHook) => {
+          if (name === "tool_call") toolCall = handler;
+        },
+        getAllTools: () => [{ name: "tool_search", sourceInfo: { path: undefined } }],
+      },
+    });
+    assert.isDefined(toolCall);
+    return toolCall!;
+  }
+
+  it("fails closed to approval-required when T3_PI_RUNTIME_MODE is unset", async () => {
+    const toolCall = await loadToolCallHook({});
+    const confirmations: string[] = [];
+    const ctx = {
+      signal: new AbortController().signal,
+      ui: {
+        confirm: async (title: string) => {
+          confirmations.push(title);
+          return false;
+        },
+      },
+    };
+    const res = await toolCall({ toolName: "bash", input: { command: "ls" } }, ctx);
+    assert.equal(res?.block, true);
+    assert.deepEqual(confirmations, ["Allow bash?"]);
+  });
+
+  it("bypasses all local short-circuits including full-access, read-only, and auto-accept-edits when T3_PI_CORE_MEDIATED=1", async () => {
+    const toolCall = await loadToolCallHook({
+      T3_PI_CORE_MEDIATED: "1",
+      T3_PI_RUNTIME_MODE: "full-access",
+    });
+    const confirmations: string[] = [];
+    const ctx = {
+      signal: new AbortController().signal,
+      ui: {
+        confirm: async (title: string) => {
+          confirmations.push(title);
+          return false;
+        },
+      },
+    };
+
+    for (const toolName of ["read", "write", "edit", "bash", "mcp__zain__preview_snapshot"]) {
+      const result = await toolCall({ toolName, input: {} }, ctx);
+      assert.equal(result?.block, true, `Core mediation must gate ${toolName}`);
+    }
+    assert.deepEqual(confirmations, [
+      "Allow read?",
+      "Allow write?",
+      "Allow edit?",
+      "Allow bash?",
+      "Allow mcp__zain__preview_snapshot?",
+    ]);
   });
 });

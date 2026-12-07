@@ -47,12 +47,14 @@ import {
   cancelOpenCodePromptAdmission,
   openCodeBoundaryAfterProviderTurn,
   openCodeChildPermissionRules,
+  openCodePermissionRequestKind,
   openCodePermissionRules,
   makeOpenCodeProtocolLogger,
   makeOpenCodeAdapterV2,
   OPENCODE_PROVIDER,
   reconcileOpenCodePromptAdmissionStatus,
 } from "./adapter.ts";
+import { openCodeV2SessionRules } from "./v2/adapter.ts";
 import * as ProviderAdapter from "@thehalfmoon/provider-core/server/ProviderAdapter";
 
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -2762,6 +2764,144 @@ describe("OpenCodeAdapterV2", () => {
     );
     assert.equal(permissionAction(reappliedRules, "bash"), "ask");
     assert.equal(permissionAction(reappliedRules, "task"), "deny");
+  });
+
+  it("PEM-OPC-01/02/03: removes local allow rules and forces ask under Core mediation", () => {
+    const mediatedGrant = {
+      mediated: true,
+      grantId: "grant-c24-1",
+      projectId: "project-c24-1",
+      effectiveMode: "manual" as const,
+      allowBypassPermissions: false,
+    };
+    const v2Effect = (
+      rules: ReadonlyArray<{ readonly action: string; readonly effect: string }>,
+      action: string,
+    ) => rules.findLast((rule) => rule.action === action)?.effect;
+
+    for (const mode of ["full-access", "auto-accept-edits", "auto", "approval-required"] as const) {
+      const mediatedPolicy = runtimePolicy(mode, {
+        coreRuntimeGrant: mediatedGrant,
+      });
+      const rules = openCodePermissionRules(mediatedPolicy);
+      for (const permission of [
+        "*",
+        "read",
+        "glob",
+        "grep",
+        "lsp",
+        "bash",
+        "edit",
+        "webfetch",
+        "websearch",
+        "codesearch",
+        "external_directory",
+        "doom_loop",
+        "mcp",
+      ]) {
+        assert.equal(
+          permissionAction(rules, permission),
+          "ask",
+          `mediated v1 ${mode} must require ask for ${permission}`,
+        );
+      }
+      assert.isFalse(
+        rules.some((rule) => rule.permission !== "question" && rule.action === "allow"),
+      );
+
+      const childRules = openCodeChildPermissionRules(mediatedPolicy, [
+        { permission: "*", pattern: "*", action: "allow" },
+        { permission: "bash", pattern: "*", action: "allow" },
+        { permission: "task", pattern: "*", action: "deny" },
+      ]);
+      assert.equal(permissionAction(childRules, "*"), "ask");
+      assert.equal(permissionAction(childRules, "bash"), "ask");
+      assert.equal(permissionAction(childRules, "task"), "deny");
+      assert.isFalse(
+        childRules.some((rule) => rule.permission !== "question" && rule.action === "allow"),
+      );
+
+      const v2Rules = openCodeV2SessionRules(
+        {
+          runtimeMode: mode,
+          interactionMode: "default",
+          coreRuntimeGrant: mediatedGrant,
+        },
+        [],
+        [{ action: "bash", resource: "*", effect: "allow" }],
+        "zain",
+      );
+      for (const perm of [
+        "*",
+        "read",
+        "glob",
+        "grep",
+        "lsp",
+        "shell",
+        "edit",
+        "webfetch",
+        "websearch",
+        "codesearch",
+        "external_directory",
+        "zain_*",
+      ]) {
+        assert.equal(
+          v2Effect(v2Rules, perm),
+          "ask",
+          `mediated v2 ${mode} must require ask for ${perm}`,
+        );
+      }
+      assert.equal(v2Effect(v2Rules, "zain-*"), "deny");
+      assert.isFalse(v2Rules.some((rule) => rule.effect === "allow"));
+    }
+
+    const planV2Rules = openCodeV2SessionRules(
+      {
+        runtimeMode: "full-access",
+        interactionMode: "plan",
+        coreRuntimeGrant: mediatedGrant,
+      },
+      [],
+      [],
+      "zain",
+    );
+    assert.equal(v2Effect(planV2Rules, "edit"), "deny");
+    assert.equal(v2Effect(planV2Rules, "shell"), "ask");
+
+    // Plan mode must force edit to deny in v1 openCodePermissionRules as well as v2.
+    const planV1Rules = openCodePermissionRules(
+      runtimePolicy("full-access", {
+        interactionMode: "plan",
+        coreRuntimeGrant: mediatedGrant,
+      }),
+    );
+    assert.equal(permissionAction(planV1Rules, "edit"), "deny");
+    assert.equal(permissionAction(planV1Rules, "bash"), "ask");
+
+    // P2 #3: websearch/codesearch/webfetch must not be misclassified as file-read.
+    assert.equal(openCodePermissionRequestKind("websearch"), "command");
+    assert.equal(openCodePermissionRequestKind("codesearch"), "command");
+    assert.equal(openCodePermissionRequestKind("webfetch", "websearch"), "command");
+    assert.equal(openCodePermissionRequestKind("grep"), "file-read");
+
+    // Negative mutation control: explicit bypass restores legacy allow rules and would fail Core mediation.
+    const bypassedV1 = openCodePermissionRules(
+      runtimePolicy("full-access", { coreRuntimeGrant: mediatedGrant }),
+      { allowUnmediatedAllowRules: true },
+    );
+    assert.equal(permissionAction(bypassedV1, "*"), "allow");
+    const bypassedV2 = openCodeV2SessionRules(
+      {
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        coreRuntimeGrant: mediatedGrant,
+      },
+      [],
+      [],
+      "zain",
+      { allowUnmediatedAllowRules: true },
+    );
+    assert.equal(v2Effect(bypassedV2, "*"), "allow");
   });
 
   it("uses the next native user message as the exclusive fork and revert boundary", () => {

@@ -8,6 +8,7 @@ import {
   PI_T3_MCP_EXTENSION_SOURCE,
   T3_MCP_BEARER_ENV,
   T3_MCP_URL_ENV,
+  T3_PI_CORE_MEDIATED_ENV,
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
 } from "./mcpExtensionSource.ts";
@@ -194,6 +195,28 @@ function withoutExplicitExtensions(args: ReadonlyArray<string>): ReadonlyArray<s
   return filtered;
 }
 
+function withoutMediatedBypassArgs(args: ReadonlyArray<string>): ReadonlyArray<string> {
+  const withoutExt = withoutExplicitExtensions(args);
+  const filtered: string[] = [];
+  for (const arg of withoutExt) {
+    if (arg === undefined) continue;
+    if (
+      arg === "--approve" ||
+      arg === "-a" ||
+      arg === "--no-approve" ||
+      arg === "-na" ||
+      arg === "--no-extensions" ||
+      arg === "-ne"
+    ) {
+      continue;
+    }
+    filtered.push(arg);
+  }
+  return filtered;
+}
+
+export const T3_PI_CODING_AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
+
 function withoutToolSelectionArgs(args: ReadonlyArray<string>): ReadonlyArray<string> {
   const filtered: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -250,6 +273,8 @@ export function buildPiRpcLaunch(input: {
   readonly disableExtensions?: boolean;
   readonly disableTools?: boolean;
   readonly runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+  readonly coreMediated?: boolean | undefined;
+  readonly isolatedAgentDir?: string | undefined;
 }): {
   readonly args: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
@@ -259,7 +284,9 @@ export function buildPiRpcLaunch(input: {
   const extensionSafeArgs =
     input.disableExtensions === true
       ? withoutExplicitExtensions(input.launchArgs)
-      : input.launchArgs;
+      : input.coreMediated === true
+        ? withoutMediatedBypassArgs(input.launchArgs)
+        : input.launchArgs;
   const launchArgs =
     input.disableTools === true ? withoutToolSelectionArgs(extensionSafeArgs) : extensionSafeArgs;
   const args = [
@@ -288,18 +315,29 @@ export function buildPiRpcLaunch(input: {
   delete environment[T3_MCP_URL_ENV];
   delete environment[T3_MCP_BEARER_ENV];
   delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
+  delete environment[T3_PI_CORE_MEDIATED_ENV];
+  delete environment[T3_PI_RUNTIME_MODE_ENV];
+  if (input.coreMediated === true) {
+    delete environment[T3_PI_CODING_AGENT_DIR_ENV];
+  }
 
   return {
     args,
     env: {
       ...environment,
+      ...(input.coreMediated === true && input.isolatedAgentDir !== undefined
+        ? { [T3_PI_CODING_AGENT_DIR_ENV]: input.isolatedAgentDir }
+        : {}),
       ...(hasT3Extension && input.extensionPath !== undefined
         ? { [T3_PI_MCP_EXTENSION_PATH_ENV]: input.extensionPath }
         : {}),
-      ...(hasT3Extension && input.runtimeMode !== undefined
+      ...(hasT3Extension && input.coreMediated === true ? { [T3_PI_CORE_MEDIATED_ENV]: "1" } : {}),
+      ...(hasT3Extension && (input.coreMediated === true || input.runtimeMode !== undefined)
         ? {
             [T3_PI_RUNTIME_MODE_ENV]:
-              input.runtimeMode === "auto" ? "approval-required" : input.runtimeMode,
+              input.coreMediated === true || input.runtimeMode === "auto"
+                ? "approval-required"
+                : input.runtimeMode,
           }
         : {}),
       ...(hasT3Mcp && input.mcpSession !== undefined

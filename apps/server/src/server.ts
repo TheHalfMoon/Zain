@@ -153,6 +153,7 @@ import { CoreBridgeService } from "./coreBridge/CoreBridgeService.ts";
 import { FsGate } from "./fsGate/FsGate.ts";
 import { ProcessHost } from "./process/ProcessHost.ts";
 import { AcpCorePepLive } from "./provider/acp/AcpCorePepLive.ts";
+import { ProviderCorePepLive } from "./security/ProviderCorePepLive.ts";
 import { DiskSpaceProbe } from "./security/DestructiveOperationGuards.ts";
 import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
 import * as RelayDeliveryProof from "./scheduledTasks/RelayDeliveryProof.ts";
@@ -737,6 +738,8 @@ const layerAcpCorePep = AcpCorePepLive.layer.pipe(
   ),
 );
 
+const layerProviderCorePep = ProviderCorePepLive.layer.pipe(Layer.provide(CoreBridgeService.layer));
+
 const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerPtyAdapter),
   Layer.provideMerge(AcpRegistrySupport.layerFromHost.pipe(Layer.provide(ProviderHostLive.layer))),
@@ -771,6 +774,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(DiskSpaceProbe.layerOs),
   Layer.provideMerge(layerFsGate),
   Layer.provideMerge(layerAcpCorePep),
+  Layer.provideMerge(layerProviderCorePep),
   Layer.provideMerge(layerServerEnvironment),
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(ServerSecretStore.layer),

@@ -38,11 +38,18 @@ import {
   type RuntimeRequestId,
 } from "@thehalfmoon/contracts";
 import type * as Cause from "effect/Cause";
+import * as HostProcess from "@thehalfmoon/shared/HostProcess";
+import {
+  isEnvironmentCoreMediationEnforced,
+  ProviderCorePepService,
+  type PendingProviderCoreProposal,
+} from "@thehalfmoon/provider-core/server/ProviderCorePep";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
+import * as Option from "effect/Option";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Queue from "effect/Queue";
@@ -62,7 +69,10 @@ import { buildRuntimeInstructions } from "@thehalfmoon/provider-core/server/runt
 import { t3OrchestrationSystemPrompt } from "@thehalfmoon/provider-core/server/orchestrationInstructions";
 import { SKILL_MENTION_PATTERN } from "@thehalfmoon/shared/composerInlineTokens";
 import * as KeyedLock from "@thehalfmoon/shared/KeyedLock";
-import { getModelSelectionStringOptionValue, modelSelectionsEqual } from "@thehalfmoon/shared/model";
+import {
+  getModelSelectionStringOptionValue,
+  modelSelectionsEqual,
+} from "@thehalfmoon/shared/model";
 import { causeErrorTag } from "@thehalfmoon/shared/observability";
 
 import {
@@ -327,7 +337,7 @@ type TurnTerminal =
 type Rule = Permission.Rule;
 type RulesPolicy = Pick<
   ProviderAdapter.ProviderAdapterV2RuntimePolicy,
-  "runtimeMode" | "interactionMode"
+  "runtimeMode" | "interactionMode" | "coreRuntimeGrant"
 >;
 type NativeForm = EventOf<"form.created">["data"]["form"];
 
@@ -339,6 +349,7 @@ interface PendingRequest {
   readonly turn: ActiveTurn;
   readonly sessionId: string;
   answering: boolean;
+  readonly pendingCoreProposal?: PendingProviderCoreProposal | undefined;
   readonly native:
     | {
         readonly type: "permission";
@@ -372,25 +383,49 @@ const mcpRules = (mcpServerName: string | null): ReadonlyArray<Rule> =>
         { action: `${mcpServerName}_*`, resource: "*", effect: "allow" },
       ];
 
-const sessionRules = (
+export function openCodeV2SessionRules(
   policy: RulesPolicy,
   paths: ReadonlyArray<Rule>,
   grants: ReadonlyArray<Rule>,
   mcpServerName: string | null,
-): ReadonlyArray<Rule> => [
-  ...(policy.runtimeMode === "full-access"
-    ? [rule("*", "allow")]
-    : [
-        rule("shell", "ask"),
-        rule("edit", policy.runtimeMode === "auto-accept-edits" ? "allow" : "ask"),
-        rule("external_directory", "ask"),
-      ]),
-  ...grants,
-  // Plan edits are re-allowed only for plan paths; free-tier sessions refuse denied shell/read.
-  ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
-  ...paths,
-  ...mcpRules(mcpServerName),
-];
+  bypass?: { readonly allowUnmediatedAllowRules?: boolean | undefined },
+): ReadonlyArray<Rule> {
+  if (policy.coreRuntimeGrant?.mediated === true && bypass?.allowUnmediatedAllowRules !== true) {
+    return [
+      rule("*", "ask"),
+      rule("read", "ask"),
+      rule("glob", "ask"),
+      rule("grep", "ask"),
+      rule("lsp", "ask"),
+      rule("shell", "ask"),
+      rule("edit", policy.interactionMode === "plan" ? "deny" : "ask"),
+      rule("webfetch", "ask"),
+      rule("websearch", "ask"),
+      rule("codesearch", "ask"),
+      rule("external_directory", "ask"),
+      ...(mcpServerName === null
+        ? []
+        : [
+            { action: "zain-*", resource: "*", effect: "deny" as const },
+            { action: `${mcpServerName}_*`, resource: "*", effect: "ask" as const },
+          ]),
+    ];
+  }
+  return [
+    ...(policy.runtimeMode === "full-access"
+      ? [rule("*", "allow")]
+      : [
+          rule("shell", "ask"),
+          rule("edit", policy.runtimeMode === "auto-accept-edits" ? "allow" : "ask"),
+          rule("external_directory", "ask"),
+        ]),
+    ...grants,
+    // Plan edits are re-allowed only for plan paths; free-tier sessions refuse denied shell/read.
+    ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
+    ...paths,
+    ...mcpRules(mcpServerName),
+  ];
+}
 
 const sameRules = (left: ReadonlyArray<Rule> | undefined, right: ReadonlyArray<Rule>) =>
   left?.length === right.length &&
@@ -672,6 +707,26 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   const fileSystem = yield* FileSystem.FileSystem;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const crypto = yield* Digest.Digest;
+  const corePepOption = yield* Effect.serviceOption(ProviderCorePepService);
+  const hostEnvOption = yield* Effect.serviceOption(HostProcess.Environment);
+  const envMediationEnforced =
+    (Option.isSome(hostEnvOption) && isEnvironmentCoreMediationEnforced(hostEnvOption.value)) ||
+    (Option.isSome(corePepOption) && corePepOption.value.isMediationEnforced);
+  const isPolicyMediated = (policy: RulesPolicy): boolean =>
+    policy.coreRuntimeGrant?.mediated === true || envMediationEnforced;
+  const effectiveRulesPolicy = (policy: RulesPolicy, fallbackCwd: string): RulesPolicy =>
+    isPolicyMediated(policy) && policy.coreRuntimeGrant?.mediated !== true
+      ? {
+          ...policy,
+          coreRuntimeGrant: {
+            mediated: true,
+            grantId: null,
+            projectId: fallbackCwd,
+            effectiveMode: "manual",
+            allowBypassPermissions: false,
+          },
+        }
+      : policy;
   const driver = OPENCODE_PROVIDER;
   const mcpServerNameFor = (threadId: string) =>
     t3McpServerName(threadId).pipe(Effect.provideService(Digest.Digest, crypto));
@@ -1401,9 +1456,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       yield* emit({ type: "app_thread.created", driver, appThread });
       yield* emitProviderThread(child);
       yield* emitSubagent(call);
-      // Reused child sessions may retain old mode rules; refresh policy as soon as the call identifies them.
-      if (info === undefined) {
-        yield* writeRules(child, rootOf(call.state).policy).pipe(
+      // Reused child sessions may retain old mode rules; always refresh policy when Core-mediated.
+      const parentPolicy = rootOf(call.state).policy;
+      const hasAllowRule = child.rules?.some((r) => r.effect === "allow") ?? false;
+      if (info === undefined || isPolicyMediated(parentPolicy) || hasAllowRule) {
+        yield* writeRules(child, parentPolicy).pipe(
           Effect.timeout(REQUEST_REPLY_TIMEOUT),
           Effect.ignore({ log: true }),
         );
@@ -1794,6 +1851,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               OrchestrationV2TurnItem,
               { type: "approval_request" }
             >["options"];
+            readonly pendingCoreProposal?: PendingProviderCoreProposal | undefined;
           }
         | {
             readonly type: "user_input_request";
@@ -1880,6 +1938,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         turn,
         sessionId,
         answering: false,
+        ...(body.type === "approval_request" && body.pendingCoreProposal !== undefined
+          ? { pendingCoreProposal: body.pendingCoreProposal }
+          : {}),
         native,
       });
       yield* emit({ type: "node.updated", driver, node });
@@ -1894,17 +1955,78 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     });
 
     const onPermissionAsked = Effect.fnUntraced(function* (data: Permission.Request) {
-      const turn = threads.get(data.sessionID)?.active;
+      const targetState = threads.get(data.sessionID) ?? ownerOf(data.sessionID);
+      const turn = targetState?.active;
       const toolName =
         data.source === undefined ? undefined : turn?.tools.get(data.source.id)?.name;
       const save = data.save ?? [];
+      const requestKind = openCodePermissionRequestKind(data.action, toolName);
+      const rootPolicy =
+        targetState === undefined ? input.runtimePolicy : rootOf(targetState).policy;
+
+      let pendingCoreProposal: PendingProviderCoreProposal | undefined;
+      if (isPolicyMediated(rootPolicy)) {
+        const sessionID = Session.ID.make(data.sessionID);
+        const requestID = Permission.ID.make(data.id);
+        if (Option.isNone(corePepOption)) {
+          yield* deliver(
+            client.permission
+              .reply({ sessionID, requestID, decision: "reject" })
+              .pipe(Effect.catchTags(permissionGone)),
+          );
+          return;
+        }
+        const toolKind: "read" | "write" | "exec" =
+          requestKind === "file-change" ? "write" : requestKind === "file-read" ? "read" : "exec";
+        const pepVerdict = yield* corePepOption.value.mediateToolRequest({
+          provider: "opencode",
+          sessionOrThreadKey: String(turn?.input.threadId ?? input.threadId),
+          providerSessionId: String(input.providerSessionId),
+          threadId: String(turn?.input.threadId ?? input.threadId),
+          ...(targetState?.subagent === undefined &&
+          (targetState === undefined || targetState.sessionId === data.sessionID)
+            ? {}
+            : { subagentId: data.sessionID }),
+          cwd: targetState?.directory ?? session.cwd,
+          ...(rootPolicy.coreRuntimeGrant?.projectId === undefined
+            ? {}
+            : { projectId: rootPolicy.coreRuntimeGrant.projectId }),
+          permissionMode: rootPolicy.coreRuntimeGrant?.effectiveMode ?? "manual",
+          toolUseOrItemId: data.id,
+          toolKind,
+          toolName: toolName ?? data.action,
+          targetPaths: data.resources,
+          ...(data.resources.length > 0 ? { commandText: data.resources.join(" ") } : {}),
+          rawInput: data,
+          mediated: true,
+        });
+        if (!pepVerdict.allowed) {
+          yield* deliver(
+            client.permission
+              .reply({ sessionID, requestID, decision: "reject" })
+              .pipe(Effect.catchTags(permissionGone)),
+          );
+          return;
+        }
+        if (pepVerdict.coreDecision === "ALLOW") {
+          yield* deliver(
+            client.permission
+              .reply({ sessionID, requestID, decision: "once" })
+              .pipe(Effect.catchTags(permissionGone)),
+          );
+          return;
+        }
+        pendingCoreProposal = pepVerdict.pendingProposal;
+      }
+
       yield* showRequest(
         data.sessionID,
         { type: "permission", id: data.id, action: data.action, resources: data.resources, save },
         {
           type: "approval_request",
-          requestKind: openCodePermissionRequestKind(data.action, toolName),
+          requestKind,
           prompt: data.resources.length === 0 ? data.action : data.resources.join("\n"),
+          ...(pendingCoreProposal === undefined ? {} : { pendingCoreProposal }),
           options: [
             { decision: "cancel", label: "Cancel" },
             { decision: "decline", label: "Decline" },
@@ -2330,6 +2452,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           childOwners.set(event.data.sessionID, owner);
           announced.set(event.data.sessionID, event.data);
           holderOf(event.data.parentID)?.wakes.at(-1)?.children.add(event.data.sessionID);
+          if (isPolicyMediated(rootOf(owner).policy)) {
+            const childPolicy = effectiveRulesPolicy(rootOf(owner).policy, owner.directory);
+            const childRules = yield* rulesFor(
+              { directory: owner.directory, agent: event.data.agent ?? owner.agent, grants: [] },
+              childPolicy,
+              rootOf(owner).providerThread.appThreadId,
+            );
+            yield* client.session
+              .update({
+                sessionID: Session.ID.make(event.data.sessionID),
+                permissions: childRules,
+              })
+              .pipe(Effect.timeout(REQUEST_REPLY_TIMEOUT), Effect.ignore({ log: true }));
+          }
         }
         return;
       }
@@ -2611,8 +2747,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               ? {
                   status: "failed",
                   failure: makeProviderFailure({
-                    message:
-                      "OpenCode ended the turn with an error while Zain was reconnecting.",
+                    message: "OpenCode ended the turn with an error while Zain was reconnecting.",
                     class: "provider_error",
                   }),
                 }
@@ -2749,6 +2884,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         ),
       );
     }
+    if (isPolicyMediated(input.runtimePolicy) && Option.isSome(corePepOption)) {
+      const unregisterInvalidator = yield* corePepOption.value.registerSessionInvalidator({
+        provider: "opencode",
+        providerSessionId: String(input.providerSessionId),
+        threadId: String(input.threadId),
+        closeSession: (detail) => failAll(detail),
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(unregisterInvalidator));
+    }
 
     const readModels = (directory: string) =>
       Effect.suspend(() => {
@@ -2815,15 +2959,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       policy: RulesPolicy,
       appThreadId: string | null,
     ) {
-      const plan = policy.interactionMode === "plan";
+      const effective = effectiveRulesPolicy(policy, thread.directory);
+      const plan = effective.interactionMode === "plan";
       const paths =
-        policy.runtimeMode === "full-access" && !plan
+        effective.runtimeMode === "full-access" && !plan
           ? []
           : yield* pathsFor(thread.directory, plan ? [thread.agent, "plan"] : [thread.agent]);
-      return sessionRules(
-        policy,
+      return openCodeV2SessionRules(
+        effective,
         paths,
-        policy.runtimeMode === "full-access" ? [] : thread.grants,
+        effective.runtimeMode === "full-access" || effective.coreRuntimeGrant?.mediated === true
+          ? []
+          : thread.grants,
         appThreadId === null ? null : yield* mcpServerNameFor(appThreadId),
       );
     });
@@ -3901,7 +4048,72 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           entry.answering = true;
           // Native always grants persist in the asking subagent's project, not its parent's.
           const asker = threads.get(entry.sessionId) ?? entry.state;
-          if (
+          const rootPolicy = rootOf(asker).policy;
+          const sessionID = Session.ID.make(entry.sessionId);
+          let resolvedDecision = decision;
+
+          if (native.type === "permission" && isPolicyMediated(rootPolicy)) {
+            if (Option.isNone(corePepOption) || entry.pendingCoreProposal === undefined) {
+              yield* deliver(
+                client.permission
+                  .reply({
+                    sessionID,
+                    requestID: Permission.ID.make(native.id),
+                    decision: "reject",
+                  })
+                  .pipe(Effect.catchTags(permissionGone)),
+              );
+              yield* forgetRequest(entry);
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail: `OpenCode Core PEP unavailable for mediated request ${requestInput.requestId}`,
+              });
+            }
+            const resolved = yield* corePepOption.value.resolveToolApproval({
+              provider: "opencode",
+              sessionOrThreadKey: String(entry.turn.input.threadId),
+              providerSessionId: String(input.providerSessionId),
+              threadId: String(entry.turn.input.threadId),
+              ...(asker.subagent === undefined ? {} : { subagentId: entry.sessionId }),
+              decision: decision!,
+              pendingProposal: entry.pendingCoreProposal,
+              ...(requestInput.approvedGrantId === undefined
+                ? {}
+                : { approvedGrantId: requestInput.approvedGrantId }),
+              ...(requestInput.approvedScopedGrantId === undefined
+                ? {}
+                : { approvedScopedGrantId: requestInput.approvedScopedGrantId }),
+              ...(requestInput.approvalSubmission === undefined
+                ? {}
+                : { approvalSubmission: requestInput.approvalSubmission }),
+            });
+            if (
+              !resolved.approved &&
+              (decision === "accept" ||
+                decision === "acceptForSession" ||
+                decision === "acceptAlways")
+            ) {
+              yield* deliver(
+                client.permission
+                  .reply({
+                    sessionID,
+                    requestID: Permission.ID.make(native.id),
+                    decision: "reject",
+                  })
+                  .pipe(Effect.catchTags(permissionGone)),
+              );
+              yield* forgetRequest(entry);
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail:
+                  resolved.reason ??
+                  `Core refused OpenCode tool approval ${requestInput.requestId}`,
+              });
+            }
+            resolvedDecision = resolved.wireDecision;
+          } else if (
+            rootPolicy.coreRuntimeGrant?.mediated !== true &&
+            !envMediationEnforced &&
             native.type === "permission" &&
             (decision === "acceptForSession" || decision === "acceptAlways")
           ) {
@@ -3915,10 +4127,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 state.grants.push({ action: native.action, resource, effect: "allow" });
               }
             }
-            yield* writeRules(state, rootOf(state).policy).pipe(Effect.ignore({ log: true }));
+            yield* writeRules(state, rootPolicy).pipe(Effect.ignore({ log: true }));
           }
-          const sessionID = Session.ID.make(entry.sessionId);
-          if (native.type === "permission" && decision === "decline") {
+          if (native.type === "permission" && resolvedDecision === "decline") {
             yield* client.session
               .synthetic({
                 sessionID,
@@ -3934,8 +4145,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                   .reply({
                     sessionID,
                     requestID: Permission.ID.make(native.id),
-                    decision: decision !== undefined && approves(decision) ? "once" : "reject",
-                    ...(decision === "decline" ? { message: DECLINED } : {}),
+                    decision:
+                      resolvedDecision !== undefined && approves(resolvedDecision)
+                        ? "once"
+                        : "reject",
+                    ...(resolvedDecision === "decline" ? { message: DECLINED } : {}),
                   })
                   .pipe(Effect.catchTags(permissionGone)),
               )

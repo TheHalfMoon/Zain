@@ -115,6 +115,10 @@
       "types": "./src/server/ProviderContinuationRequests.ts",
       "import": "./src/server/ProviderContinuationRequests.ts"
     },
+    "./server/ProviderCorePep": {
+      "types": "./src/server/ProviderCorePep.ts",
+      "import": "./src/server/ProviderCorePep.ts"
+    },
     "./server/ProviderEventLoggers": {
       "types": "./src/server/ProviderEventLoggers.ts",
       "import": "./src/server/ProviderEventLoggers.ts"

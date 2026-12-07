@@ -38,6 +38,11 @@ import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderHost from "@thehalfmoon/provider-core/server/ProviderHost";
+import {
+  isEnvironmentCoreMediationEnforced,
+  ProviderCorePepService,
+  type PendingProviderCoreProposal,
+} from "@thehalfmoon/provider-core/server/ProviderCorePep";
 import { providerMessageTextWithAttachmentPaths } from "@thehalfmoon/provider-core/server/attachmentPrompt";
 import { mcpToolPresentation } from "@thehalfmoon/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@thehalfmoon/provider-core/server/McpProviderSessions";
@@ -133,7 +138,7 @@ const PiProviderCapabilitiesV2 = {
   },
   approvals: {
     supportsCommandApproval: true,
-    supportsFileReadApproval: false,
+    supportsFileReadApproval: true,
     supportsFileChangeApproval: true,
     supportsApplyPatchApproval: false,
     approvalsHaveNativeRequestIds: true,
@@ -190,6 +195,7 @@ export interface PiAdapterV2Options {
       request: ProviderContinuationRequests.ProviderContinuationRequest,
     ) => Effect.Effect<void>;
   };
+  readonly allowSessionApprovalCache?: boolean | undefined;
 }
 
 function contentText(content: unknown): string {
@@ -388,10 +394,17 @@ interface PendingPiPrompt {
   runtimeRequest: OrchestrationV2RuntimeRequest;
   readonly node: OrchestrationV2ExecutionNode;
   readonly turnItem: OrchestrationV2TurnItem;
+  readonly pendingCoreProposal?: PendingProviderCoreProposal | undefined;
+  readonly requestThreadId?: string | undefined;
 }
 
-function piApprovalRequestKind(title: string): "command" | "file-change" {
-  const toolName = /^Allow (\S+)\?$/.exec(title)?.[1];
+const PI_READ_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls", "tool_search"]);
+
+function piApprovalRequestKind(title: string): "command" | "file-change" | "file-read" {
+  const toolName = /^Allow (\S+)\?$/.exec(title)?.[1]?.toLowerCase();
+  if (toolName !== undefined && PI_READ_TOOLS.has(toolName)) {
+    return "file-read";
+  }
   return toolName !== undefined &&
     (PI_FILE_CHANGE_TOOLS as ReadonlyArray<string>).includes(toolName)
     ? "file-change"
@@ -449,6 +462,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
     ) {
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
+      const corePepOption = yield* Effect.serviceOption(ProviderCorePepService);
+      const effectiveMediated =
+        input.runtimePolicy.coreRuntimeGrant?.mediated === true ||
+        isEnvironmentCoreMediationEnforced(options.environment) ||
+        (Option.isSome(corePepOption) && corePepOption.value.isMediationEnforced);
       const mcpSession = yield* mcpSessions.read(input.threadId);
       const provideCacheFs = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
         effect.pipe(
@@ -470,12 +488,26 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
       }
+      const isolatedAgentDir =
+        effectiveMediated &&
+        Option.isSome(corePepOption) &&
+        corePepOption.value.allocateIsolatedProviderDirSync !== undefined
+          ? corePepOption.value.allocateIsolatedProviderDirSync({
+              provider: "pi",
+              sessionKey: String(input.providerSessionId),
+            })
+          : undefined;
+      if (isolatedAgentDir !== undefined) {
+        yield* Effect.addFinalizer(() => Effect.sync(() => isolatedAgentDir.cleanupSync()));
+      }
       const launch = buildPiRpcLaunch({
         launchArgs: resolvedLaunchArgs.args,
         environment: options.environment,
         mcpSession,
         extensionPath,
         runtimeMode: input.runtimePolicy.runtimeMode,
+        coreMediated: effectiveMediated,
+        ...(isolatedAgentDir === undefined ? {} : { isolatedAgentDir: isolatedAgentDir.dir }),
       });
       const scopedLaunch = yield* agentScope.wrap({
         command: options.settings.binaryPath || "pi",
@@ -616,6 +648,21 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             providerSession: sessionEntity,
           });
         });
+
+      if (effectiveMediated && Option.isSome(corePepOption)) {
+        const unregisterInvalidator = yield* corePepOption.value.registerSessionInvalidator({
+          provider: "pi",
+          providerSessionId: String(input.providerSessionId),
+          threadId: String(input.threadId),
+          closeSession: Effect.fn("PiAdapter.closeSession")(function* (detail: string) {
+            closed = true;
+            yield* updateProviderSession("error", detail);
+            yield* stopScope;
+            yield* Queue.end(events).pipe(Effect.ignore);
+          }),
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(unregisterInvalidator));
+      }
 
       const updateProviderThread =
         /* Provider events include streaming deltas; avoid a span for each update. */
@@ -1335,7 +1382,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         if (nativeRequestId === undefined) return;
         const approvalTitle = recordString(event, "title") ?? "";
         const approvalKey = `${approvalTitle.length}:${approvalTitle}${recordString(event, "message") ?? ""}`;
-        if (method === "confirm" && sessionApprovals.has(approvalKey)) {
+        if (
+          !effectiveMediated &&
+          options.allowSessionApprovalCache === true &&
+          method === "confirm" &&
+          sessionApprovals.has(approvalKey)
+        ) {
           yield* connection.send({
             type: "extension_ui_response",
             id: nativeRequestId,
@@ -1345,6 +1397,64 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         }
         const state = threadState;
         const turn = state?.activeTurn ?? null;
+        const title = recordString(event, "title") ?? method;
+        const threadId =
+          turn?.turnInput.threadId ?? state?.providerThread.appThreadId ?? input.threadId;
+        const providerThreadId = state?.providerThread.id ?? null;
+        const providerTurnId = turn?.providerTurn.id ?? null;
+
+        let pendingCoreProposal: PendingProviderCoreProposal | undefined;
+        if (method === "confirm" && effectiveMediated) {
+          if (Option.isNone(corePepOption)) {
+            yield* connection.send({
+              type: "extension_ui_response",
+              id: nativeRequestId,
+              confirmed: false,
+            });
+            return;
+          }
+          const parsedToolName = /^Allow (\S+)\?$/.exec(title)?.[1];
+          const reqKind = piApprovalRequestKind(title);
+          const toolKind: "read" | "write" | "exec" =
+            reqKind === "file-change" ? "write" : reqKind === "file-read" ? "read" : "exec";
+          const detailText = recordString(event, "message");
+          const pepVerdict = yield* corePepOption.value.mediateToolRequest({
+            provider: "pi",
+            sessionOrThreadKey: String(threadId),
+            providerSessionId: String(input.providerSessionId),
+            threadId: String(threadId),
+            cwd,
+            ...(input.runtimePolicy.coreRuntimeGrant?.projectId === undefined
+              ? {}
+              : { projectId: input.runtimePolicy.coreRuntimeGrant.projectId }),
+            permissionMode: input.runtimePolicy.coreRuntimeGrant?.effectiveMode ?? "manual",
+            toolUseOrItemId: nativeRequestId,
+            toolKind,
+            toolName: parsedToolName ?? (title || "confirm"),
+            targetPaths: [],
+            ...(detailText === undefined ? {} : { commandText: detailText }),
+            rawInput: event,
+            mediated: true,
+          });
+          if (!pepVerdict.allowed) {
+            yield* connection.send({
+              type: "extension_ui_response",
+              id: nativeRequestId,
+              confirmed: false,
+            });
+            return;
+          }
+          if (pepVerdict.coreDecision === "ALLOW") {
+            yield* connection.send({
+              type: "extension_ui_response",
+              id: nativeRequestId,
+              confirmed: true,
+            });
+            return;
+          }
+          pendingCoreProposal = pepVerdict.pendingProposal;
+        }
+
         const createdAt = yield* DateTime.now;
         const timeout = recordNumber(event, "timeout");
         // Pi treats zero as no timeout and negative durations as immediate expiry.
@@ -1358,17 +1468,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           nativeRequestId,
         });
         const nodeId = idAllocator.derive.approvalNode({ requestId });
-        const title = recordString(event, "title") ?? method;
-        const threadId =
-          turn?.turnInput.threadId ?? state?.providerThread.appThreadId ?? input.threadId;
-        const providerThreadId = state?.providerThread.id ?? null;
-        const providerTurnId = turn?.providerTurn.id ?? null;
         const runtimeRequest: OrchestrationV2RuntimeRequest = {
           id: requestId,
           nodeId,
           providerTurnId,
           nativeRequestRef: providerRef(nativeRequestId),
-          kind: method === "confirm" ? "command" : "user_input",
+          kind: method === "confirm" ? piApprovalRequestKind(title) : "user_input",
           status: "pending",
           responseCapability: { type: "live", providerSessionId: input.providerSessionId },
           createdAt,
@@ -1432,6 +1537,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           runtimeRequest,
           node,
           turnItem,
+          ...(pendingCoreProposal === undefined ? {} : { pendingCoreProposal }),
+          requestThreadId: String(threadId),
         };
         pendingPrompts.set(String(requestId), pending);
         yield* emit({
@@ -2829,7 +2936,59 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 `Pi extension request ${requestInput.requestId} has expired`,
               );
             }
-            const response = piUiResponse(pending, requestInput.decision, requestInput.answers);
+            let effectiveDecision = requestInput.decision;
+            if (pending.method === "confirm" && effectiveMediated) {
+              if (Option.isNone(corePepOption) || pending.pendingCoreProposal === undefined) {
+                yield* connection.send({
+                  type: "extension_ui_response",
+                  id: pending.nativeRequestId,
+                  confirmed: false,
+                });
+                pendingPrompts.delete(String(requestInput.requestId));
+                if (pending.expirationFiber !== null)
+                  yield* Fiber.interrupt(pending.expirationFiber);
+                return yield* protocolError(
+                  `Pi Core PEP unavailable for mediated confirmation ${requestInput.requestId}`,
+                );
+              }
+              const resolved = yield* corePepOption.value.resolveToolApproval({
+                provider: "pi",
+                sessionOrThreadKey: pending.requestThreadId ?? String(input.threadId),
+                providerSessionId: String(input.providerSessionId),
+                threadId: pending.requestThreadId ?? String(input.threadId),
+                decision: requestInput.decision ?? "cancel",
+                pendingProposal: pending.pendingCoreProposal,
+                ...(requestInput.approvedGrantId === undefined
+                  ? {}
+                  : { approvedGrantId: requestInput.approvedGrantId }),
+                ...(requestInput.approvedScopedGrantId === undefined
+                  ? {}
+                  : { approvedScopedGrantId: requestInput.approvedScopedGrantId }),
+                ...(requestInput.approvalSubmission === undefined
+                  ? {}
+                  : { approvalSubmission: requestInput.approvalSubmission }),
+              });
+              if (
+                !resolved.approved &&
+                (requestInput.decision === "accept" ||
+                  requestInput.decision === "acceptForSession" ||
+                  requestInput.decision === "acceptAlways")
+              ) {
+                yield* connection.send({
+                  type: "extension_ui_response",
+                  id: pending.nativeRequestId,
+                  confirmed: false,
+                });
+                pendingPrompts.delete(String(requestInput.requestId));
+                if (pending.expirationFiber !== null)
+                  yield* Fiber.interrupt(pending.expirationFiber);
+                return yield* protocolError(
+                  resolved.reason ?? `Core refused Pi confirmation ${requestInput.requestId}`,
+                );
+              }
+              effectiveDecision = resolved.wireDecision;
+            }
+            const response = piUiResponse(pending, effectiveDecision, requestInput.answers);
             yield* connection.send({
               type: "extension_ui_response",
               id: pending.nativeRequestId,
@@ -2837,7 +2996,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             });
             pendingPrompts.delete(String(requestInput.requestId));
             if (pending.expirationFiber !== null) yield* Fiber.interrupt(pending.expirationFiber);
-            if (pending.method === "confirm" && requestInput.decision === "acceptForSession") {
+            if (
+              !effectiveMediated &&
+              options.allowSessionApprovalCache === true &&
+              pending.method === "confirm" &&
+              requestInput.decision === "acceptForSession"
+            ) {
               sessionApprovals.add(pending.approvalKey);
             }
             const resolvedAt = yield* DateTime.now;
@@ -3433,7 +3597,9 @@ function piUiResponse(
   answers: Record<string, unknown> | undefined,
 ): PiRpcRecord {
   if (pending.method === "confirm") {
-    if (decision === "accept" || decision === "acceptForSession") return { confirmed: true };
+    if (decision === "accept" || decision === "acceptForSession" || decision === "acceptAlways") {
+      return { confirmed: true };
+    }
     if (decision === "decline") return { confirmed: false };
     return { cancelled: true };
   }
