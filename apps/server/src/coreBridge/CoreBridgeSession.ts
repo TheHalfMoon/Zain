@@ -2,6 +2,10 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
+import {
+  derivePlanCoverageForProvider,
+  evaluatePlanWorkerEligibility,
+} from "@thehalfmoon/contracts";
 import type {
   ApprovalCredentialSummary,
   ApprovalDisplayLevel,
@@ -32,6 +36,13 @@ import type {
   LedgerVerifyReport,
   LedgerVerifyRequest,
   ModelRoleKind,
+  PlanEnforcementCoverage,
+  PlanSessionCloseRequest,
+  PlanSessionInvalidateRequest,
+  PlanSessionOpenRequest,
+  PlanSessionResponse,
+  PlanSessionSnapshot,
+  PlanSessionState,
   RolePinListRequest,
   RolePinListResult,
   RolePinSetInput,
@@ -109,6 +120,13 @@ export type CoreEffectProposeInput = {
   readonly explicitDecision?: "ALLOW" | "DENY";
   readonly authorizationGrantId?: string;
   readonly ttlMs?: number;
+  readonly planSessionId?: string;
+};
+
+export type CorePlanSessionGetInput = {
+  readonly projectId: string;
+  readonly sessionId?: string | undefined;
+  readonly threadId?: string | undefined;
 };
 
 export type CoreEffectProposeResult = {
@@ -596,6 +614,7 @@ export class CoreBridgeSession {
         ? { authorization_grant_id: input.authorizationGrantId }
         : {}),
       ...(input.ttlMs !== undefined ? { ttl_ms: input.ttlMs } : {}),
+      ...(input.planSessionId !== undefined ? { plan_session_id: input.planSessionId } : {}),
     });
     if (!isRecord(frame.payload)) {
       throw new CoreBridgeError("malformed_response", "effect.propose response missing payload");
@@ -1224,6 +1243,64 @@ export class CoreBridgeSession {
         : {}),
       fencingEpoch: readNumber(p, "fencing_epoch", "role.pin.verify_independence"),
     };
+  }
+
+  async openPlanSession(input: PlanSessionOpenRequest): Promise<PlanSessionResponse> {
+    if (input.providerKind !== undefined || input.executionTransport !== undefined) {
+      const eligibility = evaluatePlanWorkerEligibility({
+        providerKind: input.providerKind ?? "unknown",
+        executionTransport: input.executionTransport,
+      });
+      if (!eligibility.eligible) {
+        throw new CoreBridgeError(
+          "policy_denied",
+          eligibility.reason ?? "PTY CLI and unmediated workers are refused in Plan Mode (N10).",
+        );
+      }
+    }
+    const derivedCoverage: PlanEnforcementCoverage =
+      input.providerKind !== undefined
+        ? derivePlanCoverageForProvider(input.providerKind, input.executionTransport)
+        : "UNKNOWN";
+    const coverageStatus: PlanEnforcementCoverage =
+      input.coverageStatus === "UNKNOWN" ? "UNKNOWN" : derivedCoverage;
+    const frame = await this.#request("plan.session.open", {
+      project_id: input.projectId,
+      thread_id: input.threadId,
+      workspace_root: input.workspaceRoot,
+      plan_path: input.planPath,
+      base_commit: input.baseCommit,
+      coverage_status: coverageStatus,
+    });
+    return decodePlanSessionResponse(frame.payload, "plan.session.open");
+  }
+
+  async getPlanSession(input: CorePlanSessionGetInput): Promise<PlanSessionResponse> {
+    const frame = await this.#request("plan.session.get", {
+      project_id: input.projectId,
+      ...(input.sessionId !== undefined ? { session_id: input.sessionId } : {}),
+      ...(input.threadId !== undefined ? { thread_id: input.threadId } : {}),
+    });
+    return decodePlanSessionResponse(frame.payload, "plan.session.get");
+  }
+
+  async invalidatePlanSession(input: PlanSessionInvalidateRequest): Promise<PlanSessionResponse> {
+    const frame = await this.#request("plan.session.invalidate", {
+      project_id: input.projectId,
+      session_id: input.sessionId,
+      reason: input.reason,
+      violated_paths: [...input.violatedPaths],
+    });
+    return decodePlanSessionResponse(frame.payload, "plan.session.invalidate");
+  }
+
+  async closePlanSession(input: PlanSessionCloseRequest): Promise<PlanSessionResponse> {
+    const frame = await this.#request("plan.session.close", {
+      project_id: input.projectId,
+      session_id: input.sessionId,
+      ...(input.reason !== undefined ? { reason: input.reason } : {}),
+    });
+    return decodePlanSessionResponse(frame.payload, "plan.session.close");
   }
 
   async getCoreMode(): Promise<CoreModeStatus> {
@@ -1867,5 +1944,54 @@ const decodeGrantSummary = (value: unknown, ctx: string): CoreGrantSummary => {
     consumedChildCount: readNumber(value, "consumed_child_count", ctx),
     revoked: Boolean(value.revoked),
     createdSeq: readNumber(value, "created_seq", ctx),
+  };
+};
+
+const decodePlanSessionSnapshot = (value: unknown, ctx: string): PlanSessionSnapshot => {
+  if (!isRecord(value)) {
+    throw new CoreBridgeError("malformed_response", `${ctx} plan session entry invalid`);
+  }
+  const state = readString(value, "state", ctx);
+  if (state !== "ACTIVE" && state !== "INVALIDATED" && state !== "CLOSED") {
+    throw new CoreBridgeError("malformed_response", `${ctx} unexpected plan state \`${state}\``);
+  }
+  const coverageStatus = readString(value, "coverage_status", ctx);
+  if (coverageStatus !== "MEDIATED_ONLY" && coverageStatus !== "UNKNOWN") {
+    throw new CoreBridgeError(
+      "malformed_response",
+      `${ctx} unexpected plan coverage \`${coverageStatus}\``,
+    );
+  }
+  return {
+    sessionId: readString(value, "session_id", ctx),
+    projectId: readString(value, "project_id", ctx),
+    threadId: readString(value, "thread_id", ctx),
+    workspaceRoot: readString(value, "workspace_root", ctx),
+    planPath: readString(value, "plan_path", ctx),
+    baseCommit: readString(value, "base_commit", ctx),
+    state: state as PlanSessionState,
+    coverageStatus: coverageStatus as PlanEnforcementCoverage,
+    fencingEpoch: readNumber(value, "fencing_epoch", ctx),
+    ...(typeof value.violation_reason === "string"
+      ? { violationReason: value.violation_reason }
+      : {}),
+    violatedPaths: Array.isArray(value.violated_paths)
+      ? readStringArray(value, "violated_paths", ctx)
+      : [],
+    ledgerSeq: readNumber(value, "ledger_seq", ctx),
+    ledgerHash: readString(value, "ledger_hash", ctx),
+  };
+};
+
+const decodePlanSessionResponse = (value: unknown, ctx: string): PlanSessionResponse => {
+  if (!isRecord(value)) {
+    throw new CoreBridgeError("malformed_response", `${ctx} response missing payload`);
+  }
+  return {
+    ...(value.session !== undefined && value.session !== null
+      ? { session: decodePlanSessionSnapshot(value.session, `${ctx}.session`) }
+      : {}),
+    ...(typeof value.ledger_seq === "number" ? { ledgerSeq: value.ledger_seq } : {}),
+    ...(typeof value.ledger_hash === "string" ? { ledgerHash: value.ledger_hash } : {}),
   };
 };

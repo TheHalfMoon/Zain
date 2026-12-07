@@ -19,6 +19,7 @@ pub mod identity;
 pub mod inbox;
 pub mod ledger;
 pub mod ledger_anchor;
+pub mod plan_mode;
 pub mod policy;
 pub mod process_host;
 pub mod project;
@@ -60,9 +61,14 @@ pub use core_mode::{
 pub use effect_engine::{
     ContentObservation, EffectError, ExecutionOutcome, ReplayClass as EffectReplayClass,
     compute_allow_grant_id, dispatch_effect, list_grants, list_open_dispatches, propose_effect,
-    propose_effect_with_reviewer_floor_control, reconcile_effects, reconcile_effects_with_controls,
-    report_effect, resolve_approved_proposal_in_tx_args,
-    resolve_approved_proposal_in_tx_args_with_expiry, revoke_grants, set_project_policy,
+    propose_effect_with_plan_controls, propose_effect_with_reviewer_floor_control,
+    reconcile_effects, reconcile_effects_with_controls, report_effect,
+    resolve_approved_proposal_in_tx_args, resolve_approved_proposal_in_tx_args_with_expiry,
+    revoke_grants, set_project_policy,
+};
+pub use plan_mode::{
+    PlanReadonlyMutationControls, close_plan_session, evaluate_plan_readonly_effect_with_controls,
+    get_plan_session, invalidate_plan_session, is_plan_readonly_safe_read, open_plan_session,
 };
 pub use effect_spike::{
     DecisionKind, DispatchRequest, DispatchResult, EFFECT_CLASS_ACP_FS_WRITE,
@@ -93,7 +99,8 @@ pub use ledger::{
     LedgerStoreError, StoredApprovalChallenge, StoredApprovalConfig, StoredApprovalCredential,
     StoredDispatch, StoredExecutionContext, StoredGrant, StoredInboxExpiredItem,
     StoredInboxOutcomeRecord, StoredInboxPendingApproval, StoredInboxUnknownOutcome,
-    StoredLocalAnchor, StoredMediatedWrite, StoredPolicy, envelope_hash, genesis_prev_hash,
+    StoredLocalAnchor, StoredMediatedWrite, StoredPlanSession, StoredPolicy, envelope_hash,
+    genesis_prev_hash,
     payload_digest, verify_envelope_hash,
 };
 pub use ledger_anchor::{

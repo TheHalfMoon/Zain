@@ -18,7 +18,14 @@ import {
   LedgerAnchorResultSchema,
   LedgerVerifyReportSchema,
   LedgerVerifyRequestSchema,
+  PlanSessionCloseRequestSchema,
+  PlanSessionInvalidateRequestSchema,
+  PlanSessionOpenRequestSchema,
+  PlanSessionResponseSchema,
   R1BoundedClaimsStatementSchema,
+  computePlanEnforcementDisplay,
+  derivePlanCoverageForProvider,
+  type PlanEnforcementCoverage,
   RolePinListRequestSchema,
   RolePinListResultSchema,
   RolePinSetInputSchema,
@@ -39,6 +46,7 @@ import { authenticateRawRouteWithScope } from "../http.ts";
 import { ProviderSessionManagerV2 } from "../orchestration-v2/ProviderSessionManager.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { propagateFencingEpochBump, propagateGrantRevocation } from "./GrantLifecycle.ts";
+import { assertPlanWorkerEligible, isPlanWorkerRefusedError } from "./PlanModeEnforcement.ts";
 import { ProviderApprovalMediationBypassService } from "./ProviderApprovalMediation.ts";
 import {
   buildLiveR1BoundedClaims,
@@ -85,6 +93,22 @@ const decodeRolePinSetJson = Schema.decodeUnknownEffect(
 const decodeRolePinVerifyJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(RolePinVerifyInputSchema),
 );
+const decodePlanOpenJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(PlanSessionOpenRequestSchema),
+);
+const decodePlanInvalidateJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(PlanSessionInvalidateRequestSchema),
+);
+const decodePlanCloseJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(PlanSessionCloseRequestSchema),
+);
+const decodePlanStatusQuery = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    projectId: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
+    sessionId: Schema.optionalKey(Schema.String),
+    threadId: Schema.optionalKey(Schema.String),
+  }),
+);
 
 const encodeStatus = Schema.encodeSync(Schema.fromJsonString(CoreApprovalStatusSchema));
 const encodeChallengeBundle = Schema.encodeSync(
@@ -108,6 +132,9 @@ const encodeRolePinSetResult = Schema.encodeSync(Schema.fromJsonString(RolePinSe
 const encodeRolePinListResult = Schema.encodeSync(Schema.fromJsonString(RolePinListResultSchema));
 const encodeRolePinVerifyResult = Schema.encodeSync(
   Schema.fromJsonString(RolePinVerifyResultSchema),
+);
+const encodePlanSessionResponse = Schema.encodeSync(
+  Schema.fromJsonString(PlanSessionResponseSchema),
 );
 const encodeErrorResponse = Schema.encodeSync(Schema.fromJsonString(ApprovalErrorResponseSchema));
 
@@ -158,6 +185,9 @@ const mapRouteFailure = (error: unknown) => {
   if (error instanceof CoreBridgeError) {
     const status = CORE_BRIDGE_HTTP_STATUS[error.reason] ?? 400;
     return Effect.succeed(errorJsonResponse(error.reason, error.message, status));
+  }
+  if (isPlanWorkerRefusedError(error)) {
+    return Effect.succeed(errorJsonResponse("plan_worker_refused", error.message, 403));
   }
   const message = error instanceof Error ? error.message : String(error);
   return Effect.succeed(errorJsonResponse("invalid_request", message, 400));
@@ -518,6 +548,115 @@ export const layerRolePinsVerifyRoute = HttpRouter.add(
   ),
 );
 
+const withPlanDisplay = (result: typeof PlanSessionResponseSchema.Type) =>
+  result.session === undefined
+    ? result
+    : {
+        ...result,
+        enforcementDisplay: computePlanEnforcementDisplay({
+          state: result.session.state,
+          coreMediated: true,
+          coverageStatus: result.session.coverageStatus,
+          ...(result.session.violationReason === undefined
+            ? {}
+            : { violationReason: result.session.violationReason }),
+          violatedPaths: result.session.violatedPaths,
+        }),
+      };
+
+export const layerPlanSessionOpenRoute = HttpRouter.add(
+  "POST",
+  "/api/core/plan/open",
+  makeApprovalRoute(
+    AuthOrchestrationOperateScope,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const bodyText = yield* request.text;
+      const input = yield* decodePlanOpenJson(bodyText);
+      if (input.providerKind !== undefined || input.executionTransport !== undefined) {
+        yield* assertPlanWorkerEligible({
+          providerKind: input.providerKind ?? "unknown",
+          executionTransport: input.executionTransport,
+        });
+      }
+      const derivedCoverage: PlanEnforcementCoverage =
+        input.providerKind !== undefined
+          ? derivePlanCoverageForProvider(input.providerKind, input.executionTransport)
+          : "UNKNOWN";
+      const clampedCoverage: PlanEnforcementCoverage =
+        input.coverageStatus === "UNKNOWN" ? "UNKNOWN" : derivedCoverage;
+      const bridge = yield* CoreBridgeService;
+      const result = yield* bridge.openPlanSession({
+        ...input,
+        coverageStatus: clampedCoverage,
+      });
+      return jsonResponse(encodePlanSessionResponse(withPlanDisplay(result)));
+    }),
+  ),
+);
+
+export const layerPlanSessionStatusRoute = HttpRouter.add(
+  "GET",
+  "/api/core/plan/status",
+  makeApprovalRoute(
+    AuthOrchestrationReadScope,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const parsedUrl = requestUrl(request);
+      const searchParams = Option.isSome(parsedUrl)
+        ? parsedUrl.value.searchParams
+        : new URLSearchParams();
+      const rawProjectId = searchParams.get("projectId");
+      const rawSessionId = searchParams.get("sessionId");
+      const rawThreadId = searchParams.get("threadId");
+      const queryPayload = yield* decodePlanStatusQuery({
+        projectId: rawProjectId !== null ? rawProjectId.trim() : "",
+        ...(rawSessionId !== null && rawSessionId.trim().length > 0
+          ? { sessionId: rawSessionId.trim() }
+          : {}),
+        ...(rawThreadId !== null && rawThreadId.trim().length > 0
+          ? { threadId: rawThreadId.trim() }
+          : {}),
+      });
+      const bridge = yield* CoreBridgeService;
+      const result = yield* bridge.getPlanSession(queryPayload);
+      return jsonResponse(encodePlanSessionResponse(withPlanDisplay(result)));
+    }),
+  ),
+);
+
+export const layerPlanSessionInvalidateRoute = HttpRouter.add(
+  "POST",
+  "/api/core/plan/invalidate",
+  makeApprovalRoute(
+    AuthOrchestrationOperateScope,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const bodyText = yield* request.text;
+      const input = yield* decodePlanInvalidateJson(bodyText);
+      const bridge = yield* CoreBridgeService;
+      const result = yield* bridge.invalidatePlanSession(input);
+      return jsonResponse(encodePlanSessionResponse(withPlanDisplay(result)));
+    }),
+  ),
+);
+
+export const layerPlanSessionCloseRoute = HttpRouter.add(
+  "POST",
+  "/api/core/plan/close",
+  makeApprovalRoute(
+    AuthOrchestrationOperateScope,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const bodyText = yield* request.text;
+      const input = yield* decodePlanCloseJson(bodyText);
+      const bridge = yield* CoreBridgeService;
+      const result = yield* bridge.closePlanSession(input);
+      return jsonResponse(encodePlanSessionResponse(withPlanDisplay(result)));
+    }),
+  ),
+);
+
 export const layer = Layer.mergeAll(
   layerApprovalStatusRoute,
   layerApprovalPrepareRoute,
@@ -533,4 +672,8 @@ export const layer = Layer.mergeAll(
   layerRolePinsListRoute,
   layerRolePinsSetRoute,
   layerRolePinsVerifyRoute,
+  layerPlanSessionOpenRoute,
+  layerPlanSessionStatusRoute,
+  layerPlanSessionInvalidateRoute,
+  layerPlanSessionCloseRoute,
 );

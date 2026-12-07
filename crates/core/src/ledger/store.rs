@@ -183,6 +183,24 @@ pub struct StoredRolePin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPlanSession {
+    pub session_id: String,
+    pub project_id: String,
+    pub thread_id: String,
+    pub workspace_root: String,
+    pub plan_path: String,
+    pub base_commit: String,
+    pub state: String,
+    pub coverage_status: String,
+    pub fencing_epoch: u64,
+    pub violation_reason: Option<String>,
+    pub violated_paths_json: String,
+    pub created_seq: u64,
+    pub updated_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredExecutionContext {
     pub project_id: String,
     pub mission_id: String,
@@ -493,6 +511,23 @@ CREATE TABLE IF NOT EXISTS ledger_role_pins (
   updated_seq INTEGER NOT NULL,
   PRIMARY KEY (project_id, role)
 );
+
+CREATE TABLE IF NOT EXISTS ledger_plan_sessions (
+  session_id TEXT PRIMARY KEY NOT NULL,
+  project_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  workspace_root TEXT NOT NULL,
+  plan_path TEXT NOT NULL,
+  base_commit TEXT NOT NULL,
+  state TEXT NOT NULL,
+  coverage_status TEXT NOT NULL,
+  fencing_epoch INTEGER NOT NULL,
+  violation_reason TEXT,
+  violated_paths_json TEXT NOT NULL,
+  created_seq INTEGER NOT NULL,
+  updated_seq INTEGER NOT NULL,
+  ledger_hash TEXT NOT NULL
+);
 ";
 
 const V2_AUX_PROJECTION_TABLES_SQL: &str = "
@@ -600,6 +635,23 @@ CREATE TABLE IF NOT EXISTS ledger_role_pins (
   account_ref TEXT,
   updated_seq INTEGER NOT NULL,
   PRIMARY KEY (project_id, role)
+);
+
+CREATE TABLE IF NOT EXISTS ledger_plan_sessions (
+  session_id TEXT PRIMARY KEY NOT NULL,
+  project_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  workspace_root TEXT NOT NULL,
+  plan_path TEXT NOT NULL,
+  base_commit TEXT NOT NULL,
+  state TEXT NOT NULL,
+  coverage_status TEXT NOT NULL,
+  fencing_epoch INTEGER NOT NULL,
+  violation_reason TEXT,
+  violated_paths_json TEXT NOT NULL,
+  created_seq INTEGER NOT NULL,
+  updated_seq INTEGER NOT NULL,
+  ledger_hash TEXT NOT NULL
 );
 ";
 
@@ -1324,6 +1376,83 @@ impl LedgerStore {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub fn get_plan_session_by_id(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<StoredPlanSession>, LedgerStoreError> {
+        self.conn
+            .query_row(
+                "
+                SELECT session_id, project_id, thread_id, workspace_root, plan_path,
+                       base_commit, state, coverage_status, fencing_epoch, violation_reason,
+                       violated_paths_json, created_seq, updated_seq, ledger_hash
+                FROM ledger_plan_sessions
+                WHERE session_id = ?1
+                ",
+                [session_id],
+                |row| {
+                    Ok(StoredPlanSession {
+                        session_id: row.get(0)?,
+                        project_id: row.get(1)?,
+                        thread_id: row.get(2)?,
+                        workspace_root: row.get(3)?,
+                        plan_path: row.get(4)?,
+                        base_commit: row.get(5)?,
+                        state: row.get(6)?,
+                        coverage_status: row.get(7)?,
+                        fencing_epoch: row.get::<_, i64>(8)? as u64,
+                        violation_reason: row.get(9)?,
+                        violated_paths_json: row.get(10)?,
+                        created_seq: row.get::<_, i64>(11)? as u64,
+                        updated_seq: row.get::<_, i64>(12)? as u64,
+                        ledger_hash: row.get(13)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(LedgerStoreError::from)
+    }
+
+    pub fn get_latest_plan_session_by_thread(
+        &self,
+        project_id: &str,
+        thread_id: &str,
+    ) -> Result<Option<StoredPlanSession>, LedgerStoreError> {
+        self.conn
+            .query_row(
+                "
+                SELECT session_id, project_id, thread_id, workspace_root, plan_path,
+                       base_commit, state, coverage_status, fencing_epoch, violation_reason,
+                       violated_paths_json, created_seq, updated_seq, ledger_hash
+                FROM ledger_plan_sessions
+                WHERE project_id = ?1 AND thread_id = ?2
+                ORDER BY created_seq DESC
+                LIMIT 1
+                ",
+                [project_id, thread_id],
+                |row| {
+                    Ok(StoredPlanSession {
+                        session_id: row.get(0)?,
+                        project_id: row.get(1)?,
+                        thread_id: row.get(2)?,
+                        workspace_root: row.get(3)?,
+                        plan_path: row.get(4)?,
+                        base_commit: row.get(5)?,
+                        state: row.get(6)?,
+                        coverage_status: row.get(7)?,
+                        fencing_epoch: row.get::<_, i64>(8)? as u64,
+                        violation_reason: row.get(9)?,
+                        violated_paths_json: row.get(10)?,
+                        created_seq: row.get::<_, i64>(11)? as u64,
+                        updated_seq: row.get::<_, i64>(12)? as u64,
+                        ledger_hash: row.get(13)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(LedgerStoreError::from)
     }
 
     pub fn get_event_payload_json(&self, seq: u64) -> Result<Option<String>, LedgerStoreError> {
@@ -2255,6 +2384,7 @@ fn rebuild_projections_tx(tx: &Transaction<'_>) -> Result<(), LedgerStoreError> 
         DELETE FROM ledger_dispatches;
         DELETE FROM ledger_policies;
         DELETE FROM ledger_role_pins;
+        DELETE FROM ledger_plan_sessions;
         DELETE FROM ledger_execution_contexts;
         DELETE FROM ledger_mediated_writes;
         DELETE FROM ledger_approval_credentials;
@@ -2520,6 +2650,109 @@ fn apply_projection_event_tx(
                     account_ref,
                     seq as i64,
                 ],
+            )?;
+        }
+        "plan.session.opened" => {
+            let (
+                Some(session_id),
+                Some(thread_id),
+                Some(workspace_root),
+                Some(plan_path),
+                Some(base_commit),
+                Some(coverage_status),
+            ) = (
+                value.get("session_id").and_then(|v| v.as_str()),
+                value.get("thread_id").and_then(|v| v.as_str()),
+                value.get("workspace_root").and_then(|v| v.as_str()),
+                value.get("plan_path").and_then(|v| v.as_str()),
+                value.get("base_commit").and_then(|v| v.as_str()),
+                value.get("coverage_status").and_then(|v| v.as_str()),
+            ) else {
+                return Ok(());
+            };
+            let fencing_epoch = value
+                .get("fencing_epoch")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            tx.execute(
+                "
+                INSERT INTO ledger_plan_sessions(
+                  session_id, project_id, thread_id, workspace_root, plan_path,
+                  base_commit, state, coverage_status, fencing_epoch, violation_reason,
+                  violated_paths_json, created_seq, updated_seq, ledger_hash
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'ACTIVE', ?7, ?8, NULL, '[]', ?9, ?9, ?10)
+                ON CONFLICT(session_id) DO UPDATE SET
+                  workspace_root = excluded.workspace_root,
+                  plan_path = excluded.plan_path,
+                  base_commit = excluded.base_commit,
+                  state = 'ACTIVE',
+                  coverage_status = excluded.coverage_status,
+                  fencing_epoch = excluded.fencing_epoch,
+                  violation_reason = NULL,
+                  violated_paths_json = '[]',
+                  updated_seq = excluded.updated_seq,
+                  ledger_hash = excluded.ledger_hash
+                ",
+                rusqlite::params![
+                    session_id,
+                    project_id,
+                    thread_id,
+                    workspace_root,
+                    plan_path,
+                    base_commit,
+                    coverage_status,
+                    fencing_epoch as i64,
+                    seq as i64,
+                    hash,
+                ],
+            )?;
+        }
+        "PLAN_PROFILE_VIOLATION" => {
+            let Some(session_id) = value.get("session_id").and_then(|v| v.as_str()) else {
+                return Ok(());
+            };
+            let reason = value
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("out_of_path_violation");
+            let violated_paths_json = value
+                .get("violated_paths")
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "[]".to_string());
+            tx.execute(
+                "
+                UPDATE ledger_plan_sessions
+                SET state = 'INVALIDATED',
+                    violation_reason = ?2,
+                    violated_paths_json = ?3,
+                    updated_seq = ?4,
+                    ledger_hash = ?5
+                WHERE session_id = ?1 AND project_id = ?6
+                ",
+                rusqlite::params![
+                    session_id,
+                    reason,
+                    violated_paths_json,
+                    seq as i64,
+                    hash,
+                    project_id,
+                ],
+            )?;
+        }
+        "plan.session.closed" => {
+            let Some(session_id) = value.get("session_id").and_then(|v| v.as_str()) else {
+                return Ok(());
+            };
+            tx.execute(
+                "
+                UPDATE ledger_plan_sessions
+                SET state = CASE WHEN state = 'INVALIDATED' THEN 'INVALIDATED' ELSE 'CLOSED' END,
+                    updated_seq = ?2,
+                    ledger_hash = ?3
+                WHERE session_id = ?1 AND project_id = ?4
+                ",
+                rusqlite::params![session_id, seq as i64, hash, project_id],
             )?;
         }
         "effect.propose" => {

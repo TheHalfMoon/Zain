@@ -137,6 +137,18 @@ fn outbound_envelope_meta(
             ::zain_contracts::ResponseEnvelope::RolePinVerifyIndependence(f) => {
                 Some((f.protocol_version, f.principal, f.launch_id))
             }
+            ::zain_contracts::ResponseEnvelope::PlanSessionOpen(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
+            ::zain_contracts::ResponseEnvelope::PlanSessionGet(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
+            ::zain_contracts::ResponseEnvelope::PlanSessionInvalidate(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
+            ::zain_contracts::ResponseEnvelope::PlanSessionClose(f) => {
+                Some((f.protocol_version, f.principal, f.launch_id))
+            }
         },
         ::zain_contracts::ProtocolEnvelope::Event(event) => match event {
             ::zain_contracts::EventEnvelope::ObserveHealth(f) => {
@@ -225,6 +237,7 @@ fn core_state(
         ::zain_contracts::Capability::InboxQuery,
         ::zain_contracts::Capability::GrantManage,
         ::zain_contracts::Capability::RolePinManage,
+        ::zain_contracts::Capability::PlanModeManage,
     ])
     .expect("V2 capability set must remain within the frozen protocol budget");
     let profile = ::zain_core::CoreProfile::with_v2_capabilities(
@@ -317,6 +330,18 @@ fn request_header(
             (f.protocol_version, f.principal, f.launch_id, f.request_id)
         }
         ::zain_contracts::RequestEnvelope::RolePinVerifyIndependence(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
+        ::zain_contracts::RequestEnvelope::PlanSessionOpen(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
+        ::zain_contracts::RequestEnvelope::PlanSessionGet(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
+        ::zain_contracts::RequestEnvelope::PlanSessionInvalidate(f) => {
+            (f.protocol_version, f.principal, f.launch_id, f.request_id)
+        }
+        ::zain_contracts::RequestEnvelope::PlanSessionClose(f) => {
             (f.protocol_version, f.principal, f.launch_id, f.request_id)
         }
     }
@@ -744,6 +769,70 @@ fn handle_external_request(
                 .map_err(map_effect_err)?;
             Ok((
                 ::zain_contracts::ResponseEnvelope::RolePinVerifyIndependence(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
+            ))
+        }
+        ::zain_core::PendingPayload::PlanSessionOpen(payload) => {
+            let resp = ::zain_core::open_plan_session(store, fencing_epoch, payload, principal_wire)
+                .map_err(map_effect_err)?;
+            Ok((
+                ::zain_contracts::ResponseEnvelope::PlanSessionOpen(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
+            ))
+        }
+        ::zain_core::PendingPayload::PlanSessionGet(payload) => {
+            let resp = ::zain_core::get_plan_session(store, payload).map_err(map_effect_err)?;
+            Ok((
+                ::zain_contracts::ResponseEnvelope::PlanSessionGet(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
+            ))
+        }
+        ::zain_core::PendingPayload::PlanSessionInvalidate(payload) => {
+            let resp =
+                ::zain_core::invalidate_plan_session(store, payload, principal_wire)
+                    .map_err(map_effect_err)?;
+            Ok((
+                ::zain_contracts::ResponseEnvelope::PlanSessionInvalidate(
+                    ::zain_contracts::ResponseFields {
+                        protocol_version: pv,
+                        principal,
+                        launch_id,
+                        request_id,
+                        payload: resp,
+                    },
+                ),
+                None,
+            ))
+        }
+        ::zain_core::PendingPayload::PlanSessionClose(payload) => {
+            let resp = ::zain_core::close_plan_session(store, payload, principal_wire)
+                .map_err(map_effect_err)?;
+            Ok((
+                ::zain_contracts::ResponseEnvelope::PlanSessionClose(
                     ::zain_contracts::ResponseFields {
                         protocol_version: pv,
                         principal,

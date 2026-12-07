@@ -10,7 +10,9 @@ use zain_contracts::{
     HealthResponsePayload, HealthStatus,
     IdReplayError, IdReplayGuard, LedgerAnchorRequestPayload, LedgerExportRequestPayload,
     LedgerVerifyRequestPayload, ObserveHealthResponsePayload, OpenDispatchesRequestPayload,
-    PolicySetRequestPayload, Principal, ProtocolVersion, RequestEnvelope, ResponseEnvelope,
+    PlanSessionCloseRequestPayload, PlanSessionGetRequestPayload,
+    PlanSessionInvalidateRequestPayload, PlanSessionOpenRequestPayload, PolicySetRequestPayload,
+    Principal, ProtocolVersion, RequestEnvelope, ResponseEnvelope,
     ResponseFields, RolePinListRequestPayload, RolePinSetRequestPayload,
     RolePinVerifyIndependenceRequestPayload, VersionResponsePayload,
 };
@@ -101,6 +103,10 @@ enum OperationKind {
     RolePinSet,
     RolePinList,
     RolePinVerifyIndependence,
+    PlanSessionOpen,
+    PlanSessionGet,
+    PlanSessionInvalidate,
+    PlanSessionClose,
 }
 
 impl OperationKind {
@@ -123,6 +129,10 @@ impl OperationKind {
                 | Self::RolePinSet
                 | Self::RolePinList
                 | Self::RolePinVerifyIndependence
+                | Self::PlanSessionOpen
+                | Self::PlanSessionGet
+                | Self::PlanSessionInvalidate
+                | Self::PlanSessionClose
         )
     }
 
@@ -152,6 +162,10 @@ impl OperationKind {
                 | Self::RolePinSet
                 | Self::RolePinList
                 | Self::RolePinVerifyIndependence
+                | Self::PlanSessionOpen
+                | Self::PlanSessionGet
+                | Self::PlanSessionInvalidate
+                | Self::PlanSessionClose
         )
     }
 }
@@ -178,6 +192,10 @@ pub enum PendingPayload {
     RolePinSet(RolePinSetRequestPayload),
     RolePinList(RolePinListRequestPayload),
     RolePinVerifyIndependence(RolePinVerifyIndependenceRequestPayload),
+    PlanSessionOpen(PlanSessionOpenRequestPayload),
+    PlanSessionGet(PlanSessionGetRequestPayload),
+    PlanSessionInvalidate(PlanSessionInvalidateRequestPayload),
+    PlanSessionClose(PlanSessionCloseRequestPayload),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -938,6 +956,38 @@ fn extract_request_parts(
             fields.request_id,
             OperationKind::RolePinVerifyIndependence,
             PendingPayload::RolePinVerifyIndependence(fields.payload),
+        ),
+        RequestEnvelope::PlanSessionOpen(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::PlanSessionOpen,
+            PendingPayload::PlanSessionOpen(fields.payload),
+        ),
+        RequestEnvelope::PlanSessionGet(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::PlanSessionGet,
+            PendingPayload::PlanSessionGet(fields.payload),
+        ),
+        RequestEnvelope::PlanSessionInvalidate(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::PlanSessionInvalidate,
+            PendingPayload::PlanSessionInvalidate(fields.payload),
+        ),
+        RequestEnvelope::PlanSessionClose(fields) => (
+            fields.protocol_version,
+            fields.launch_id,
+            fields.fencing_epoch,
+            fields.request_id,
+            OperationKind::PlanSessionClose,
+            PendingPayload::PlanSessionClose(fields.payload),
         ),
     }
 }

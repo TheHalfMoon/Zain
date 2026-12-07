@@ -45,15 +45,25 @@ impl ReplayClass {
                 | "fs.read"
                 | "acp.fs.read_text_file"
                 | "git.status"
+                | "git.read"
+                | "git.log"
+                | "git.diff"
+                | "git.blame"
+                | "git.show"
+                | "brain.query"
                 | "review.run"
                 | "review.disposition"
         ) || effect_class.starts_with("read.")
+            || effect_class.starts_with("code_index.")
         {
             Self::Safe
         } else if matches!(
             effect_class,
             "acp.fs.write"
+                | "acp.fs.write_text_file"
                 | "fs.write"
+                | "fs.create"
+                | "fs.rename"
                 | "fs.edit"
                 | "fs.move"
                 | "fs.delete"
@@ -726,6 +736,30 @@ pub fn propose_effect(
         true,
         true,
         false,
+        crate::plan_mode::PlanReadonlyMutationControls::STRICT,
+    )
+}
+
+pub fn propose_effect_with_plan_controls(
+    store: &mut LedgerStore,
+    protocol_version: ProtocolVersion,
+    fencing_epoch: FencingEpoch,
+    payload: &EffectProposeRequestPayload,
+    principal_wire: &str,
+    data_root: Option<&Path>,
+    plan_controls: crate::plan_mode::PlanReadonlyMutationControls,
+) -> Result<EffectProposeResponsePayload, EffectError> {
+    propose_effect_impl(
+        store,
+        protocol_version,
+        fencing_epoch,
+        payload,
+        principal_wire,
+        data_root,
+        true,
+        true,
+        false,
+        plan_controls,
     )
 }
 
@@ -748,6 +782,7 @@ pub fn propose_effect_with_reviewer_floor_control(
         true,
         true,
         skip_reviewer_readonly_floor,
+        crate::plan_mode::PlanReadonlyMutationControls::STRICT,
     )
 }
 
@@ -762,6 +797,7 @@ fn propose_effect_impl(
     enforce_secret_guard: bool,
     enforce_opid_conflict_guard: bool,
     skip_reviewer_readonly_floor: bool,
+    plan_controls: crate::plan_mode::PlanReadonlyMutationControls,
 ) -> Result<EffectProposeResponsePayload, EffectError> {
     let project_id = require_nonempty("project_id", &payload.project_id)?;
     let effect_class = require_nonempty("effect_class", &payload.effect_class)?;
@@ -962,12 +998,33 @@ fn propose_effect_impl(
         }
     }
 
+    let resolved_plan = crate::plan_mode::resolve_and_evaluate_propose_with_plan_session(
+        store,
+        project_id,
+        payload.mission_id.as_deref().unwrap_or(""),
+        payload.plan_session_id.as_deref(),
+        effect_class,
+        exact_target,
+        &scopes,
+        plan_controls,
+    )?;
+    let effective_plan_session_id = resolved_plan.session_id.clone();
+
     // OPID-01 / 17 §6: check existing grant for logical_operation_id before evaluating or writing.
     if let Some(existing) = existing {
         let existing_scopes: Vec<String> =
             serde_json::from_str(&existing.scopes_json).unwrap_or_default();
         let existing_handles: Vec<String> =
             serde_json::from_str(&existing.secret_handles_json).unwrap_or_default();
+        let existing_plan_session_id = store
+            .get_event_payload_json(existing.created_seq)?
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|value| {
+                value
+                    .get("plan_session_id")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            });
         if enforce_opid_conflict_guard
             && (existing.project_id != project_id
                 || existing.effect_class != effect_class
@@ -976,7 +1033,8 @@ fn propose_effect_impl(
                 || existing.principal_id != caller_principal_id
                 || existing.mediation != mediation
                 || existing_scopes != scopes
-                || existing_handles != handles)
+                || existing_handles != handles
+                || existing_plan_session_id.as_deref() != effective_plan_session_id.as_deref())
         {
             return Err(EffectError::OperationInputConflict {
                 logical_operation_id,
@@ -989,6 +1047,22 @@ fn propose_effect_impl(
             {
                 return Err(EffectError::OperationInputConflict {
                     logical_operation_id,
+                });
+            }
+            if existing.decision == "ALLOW"
+                && let Some(PolicyDecision::Deny { reason, .. }) = &resolved_plan.decision
+            {
+                return Ok(EffectProposeResponsePayload {
+                    decision: "DENY".to_string(),
+                    grant_id: String::new(),
+                    replay_class: existing.replay_class,
+                    ledger_seq: existing.created_seq,
+                    ledger_hash: existing.created_hash,
+                    logical_operation_id: Some(existing.logical_operation_id),
+                    policy_reason: Some(reason.clone()),
+                    proposal_id: None,
+                    core_mode: None,
+                    observed_would_decide: None,
                 });
             }
             let proposal_id = (existing.decision == "REQUIRE_APPROVAL").then(|| existing.grant_id.clone());
@@ -1024,7 +1098,7 @@ fn propose_effect_impl(
         )
     } else {
         let policy = load_project_policy(store, project_id)?;
-        let decision = evaluate_policy_with_reviewer_floor_flag(
+        let base_decision = evaluate_policy_with_reviewer_floor_flag(
             &policy,
             &PolicyEvalInput {
                 protocol_version,
@@ -1037,6 +1111,15 @@ fn propose_effect_impl(
             },
             skip_reviewer_readonly_floor,
         );
+        let plan_decision = resolved_plan.decision;
+        let base_denies = matches!(&base_decision, PolicyDecision::Deny { .. });
+        let decision = if base_denies {
+            base_decision
+        } else if let Some(plan_dec) = plan_decision {
+            plan_dec
+        } else {
+            base_decision
+        };
 
         #[allow(unused_mut)]
         let (mut decision_str, mut policy_reason, hard_floor) = match &decision {
@@ -1111,6 +1194,7 @@ fn propose_effect_impl(
         "approval_level": approval_level_tag,
         "core_mode": response_core_mode,
         "observed_would_decide": response_observed_would_decide,
+        "plan_session_id": effective_plan_session_id,
     })
     .to_string();
 
@@ -1151,15 +1235,23 @@ fn revalidate_grant_against_policy(
         .explicit_decision
         .as_deref()
         .and_then(|s| ExplicitDecision::parse(s).ok());
-    let grant_requested_mode = store
+    let grant_event_json = store
         .get_event_payload_json(grant.created_seq)?
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let grant_requested_mode = grant_event_json
+        .as_ref()
         .and_then(|value| {
             value
                 .get("permission_mode")
                 .and_then(|v| v.as_str())
                 .and_then(PermissionMode::parse)
         });
+    let grant_plan_session_id = grant_event_json.as_ref().and_then(|value| {
+        value
+            .get("plan_session_id")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string)
+    });
     if let Some(underlying) = grant.effect_class.strip_prefix("provider.grant.") {
         let underlying_decision = evaluate_policy(
             &current_policy,
@@ -1177,7 +1269,7 @@ fn revalidate_grant_against_policy(
             return Ok(underlying_decision);
         }
     }
-    Ok(evaluate_policy(
+    let base_reval = evaluate_policy(
         &current_policy,
         &PolicyEvalInput {
             protocol_version,
@@ -1188,7 +1280,21 @@ fn revalidate_grant_against_policy(
             explicit_decision: explicit,
             data_root,
         },
-    ))
+    );
+    if matches!(&base_reval, PolicyDecision::Deny { .. }) {
+        return Ok(base_reval);
+    }
+    let plan_reval = crate::plan_mode::resolve_and_evaluate_propose_with_plan_session(
+        store,
+        project_id,
+        &grant.mission_id,
+        grant_plan_session_id.as_deref(),
+        &grant.effect_class,
+        &grant.exact_target,
+        &scopes,
+        crate::plan_mode::PlanReadonlyMutationControls::STRICT,
+    )?;
+    Ok(plan_reval.decision.unwrap_or(base_reval))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2225,6 +2331,7 @@ mod tests {
             false,
             true,
             false,
+            crate::plan_mode::PlanReadonlyMutationControls::STRICT,
         )
         .expect("mutation control: disabling secret guard allows raw secret write");
         assert_eq!(bypassed.decision, "ALLOW");
@@ -2279,6 +2386,7 @@ mod tests {
             true,
             false,
             false,
+            crate::plan_mode::PlanReadonlyMutationControls::STRICT,
         )
         .expect("mutation control: disabling OPID-01 guard skips conflict error");
         assert_eq!(bypassed.grant_id, r1.grant_id);

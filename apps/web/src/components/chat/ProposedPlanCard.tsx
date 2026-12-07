@@ -11,6 +11,7 @@ import {
 import {
   AuthFilesystemWriteScope,
   type EnvironmentId,
+  type PlanEnforcementDisplay,
   type ScopedThreadRef,
 } from "@thehalfmoon/contracts";
 import {
@@ -48,6 +49,8 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   cwd,
   workspaceRoot,
   findActive = false,
+  planEnforcement,
+  onApprovePlan,
 }: {
   planMarkdown: string;
   environmentId: EnvironmentId;
@@ -55,6 +58,8 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   cwd: string | undefined;
   workspaceRoot: string | undefined;
   findActive?: boolean;
+  planEnforcement?: PlanEnforcementDisplay | undefined;
+  onApprovePlan?: (() => void) | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
   const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
@@ -168,35 +173,74 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
           <Badge
             variant="outline"
             size="sm"
-            data-testid="proposed-plan-unenforced-badge"
-            title="Plan mode in R1 is instruction-only and not yet read-only enforced by Trusted Core"
+            data-testid={
+              planEnforcement === undefined
+                ? "proposed-plan-unenforced-badge"
+                : planEnforcement.invalidated
+                  ? "proposed-plan-invalidated-badge"
+                  : planEnforcement.enforced
+                    ? "proposed-plan-enforced-badge"
+                    : "proposed-plan-unenforced-badge"
+            }
+            title={
+              planEnforcement?.modeLabel ??
+              "Plan mode in R1 is instruction-only and not yet read-only enforced by Trusted Core"
+            }
           >
-            Not yet enforced · Instruction-only
+            {planEnforcement?.badgeLabel ?? "Not yet enforced · Instruction-only"}
           </Badge>
           <h3 data-thread-find-text="true" className="truncate text-sm font-medium text-foreground">
             {title}
           </h3>
         </div>
-        <Menu>
-          <MenuTrigger
-            render={<Button aria-label="Plan actions" size="icon-xs" variant="outline" />}
-          >
-            <EllipsisIcon aria-hidden="true" className="size-4" />
-          </MenuTrigger>
-          <MenuPopup align="end">
-            <MenuItem onClick={handleCopyPlan}>
-              {isCopied ? "Copied!" : "Copy to clipboard"}
-            </MenuItem>
-            <MenuItem onClick={handleDownload}>Download as markdown</MenuItem>
-            <MenuItem
-              onClick={openSaveDialog}
-              disabled={!canWriteFiles || !workspaceRoot || isSavingToWorkspace}
+        <div className="flex items-center gap-2">
+          {onApprovePlan !== undefined ? (
+            <Button
+              size="xs"
+              variant="default"
+              data-testid="proposed-plan-approve-button"
+              disabled={planEnforcement !== undefined && !planEnforcement.canApprove}
+              onClick={onApprovePlan}
             >
-              Save to workspace
-            </MenuItem>
-          </MenuPopup>
-        </Menu>
+              Approve plan
+            </Button>
+          ) : null}
+          <Menu>
+            <MenuTrigger
+              render={<Button aria-label="Plan actions" size="icon-xs" variant="outline" />}
+            >
+              <EllipsisIcon aria-hidden="true" className="size-4" />
+            </MenuTrigger>
+            <MenuPopup align="end">
+              <MenuItem onClick={handleCopyPlan}>
+                {isCopied ? "Copied!" : "Copy to clipboard"}
+              </MenuItem>
+              <MenuItem onClick={handleDownload}>Download as markdown</MenuItem>
+              <MenuItem
+                onClick={openSaveDialog}
+                disabled={!canWriteFiles || !workspaceRoot || isSavingToWorkspace}
+              >
+                Save to workspace
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+        </div>
       </div>
+      {planEnforcement?.invalidated ? (
+        <div
+          role="alert"
+          data-testid="proposed-plan-violation-alert"
+          className="mt-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          <p className="font-medium">
+            {planEnforcement.violationReason ??
+              "Plan mode invalidated due to out-of-plan workspace mutation."}
+          </p>
+          {planEnforcement.violatedPaths.length > 0 ? (
+            <p className="mt-1 font-mono">{planEnforcement.violatedPaths.join(", ")}</p>
+          ) : null}
+        </div>
+      ) : null}
       <div className="mt-4">
         <div
           ref={revealRef}

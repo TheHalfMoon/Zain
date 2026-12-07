@@ -457,6 +457,7 @@ pub enum Capability {
     InboxQuery,
     GrantManage,
     RolePinManage,
+    PlanModeManage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1058,6 +1059,8 @@ pub struct EffectProposeRequestPayload {
     pub authorization_grant_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1919,6 +1922,77 @@ pub struct RolePinVerifyIndependenceResponsePayload {
     pub fencing_epoch: u64,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSessionOpenRequestPayload {
+    pub project_id: String,
+    pub thread_id: String,
+    pub workspace_root: String,
+    pub plan_path: String,
+    pub base_commit: String,
+    pub coverage_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_id: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSessionGetRequestPayload {
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSessionInvalidateRequestPayload {
+    pub project_id: String,
+    pub session_id: String,
+    pub reason: String,
+    pub violated_paths: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSessionCloseRequestPayload {
+    pub project_id: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSessionWire {
+    pub session_id: String,
+    pub project_id: String,
+    pub thread_id: String,
+    pub workspace_root: String,
+    pub plan_path: String,
+    pub base_commit: String,
+    pub state: String,
+    pub coverage_status: String,
+    pub fencing_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub violation_reason: Option<String>,
+    pub violated_paths: Vec<String>,
+    pub ledger_seq: u64,
+    pub ledger_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSessionResponsePayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<PlanSessionWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_hash: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum RequestEnvelope {
@@ -1964,6 +2038,14 @@ pub enum RequestEnvelope {
     RolePinList(RequestFields<RolePinListRequestPayload>),
     #[serde(rename = "role.pin.verify_independence")]
     RolePinVerifyIndependence(RequestFields<RolePinVerifyIndependenceRequestPayload>),
+    #[serde(rename = "plan.session.open")]
+    PlanSessionOpen(RequestFields<PlanSessionOpenRequestPayload>),
+    #[serde(rename = "plan.session.get")]
+    PlanSessionGet(RequestFields<PlanSessionGetRequestPayload>),
+    #[serde(rename = "plan.session.invalidate")]
+    PlanSessionInvalidate(RequestFields<PlanSessionInvalidateRequestPayload>),
+    #[serde(rename = "plan.session.close")]
+    PlanSessionClose(RequestFields<PlanSessionCloseRequestPayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2012,6 +2094,14 @@ pub enum ResponseEnvelope {
     RolePinList(ResponseFields<RolePinListResponsePayload>),
     #[serde(rename = "role.pin.verify_independence")]
     RolePinVerifyIndependence(ResponseFields<RolePinVerifyIndependenceResponsePayload>),
+    #[serde(rename = "plan.session.open")]
+    PlanSessionOpen(ResponseFields<PlanSessionResponsePayload>),
+    #[serde(rename = "plan.session.get")]
+    PlanSessionGet(ResponseFields<PlanSessionResponsePayload>),
+    #[serde(rename = "plan.session.invalidate")]
+    PlanSessionInvalidate(ResponseFields<PlanSessionResponsePayload>),
+    #[serde(rename = "plan.session.close")]
+    PlanSessionClose(ResponseFields<PlanSessionResponsePayload>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -11,8 +11,8 @@ pub use store::{
     LedgerStore, LedgerStoreError, StoredApprovalChallenge, StoredApprovalConfig,
     StoredApprovalCredential, StoredDispatch, StoredExecutionContext, StoredGrant,
     StoredInboxExpiredItem, StoredInboxOutcomeRecord, StoredInboxPendingApproval,
-    StoredInboxUnknownOutcome, StoredLocalAnchor, StoredMediatedWrite, StoredPolicy,
-    StoredRolePin,
+    StoredInboxUnknownOutcome, StoredLocalAnchor, StoredMediatedWrite, StoredPlanSession,
+    StoredPolicy, StoredRolePin,
 };
 
 use sha2::{Digest, Sha256};

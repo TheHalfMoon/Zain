@@ -1,5 +1,6 @@
 import type {
   ModelSelection,
+  PlanEnforcementDisplay,
   ProviderInstanceId,
   ProviderInteractionMode,
   RuntimeMode,
@@ -40,6 +41,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   accessDisplay?: "label" | "icon" | "hidden";
   /** Draw the icon in the label color, not muted (the mode differs from the user's default). */
   emphasized?: boolean;
+  planEnforcement?: PlanEnforcementDisplay | undefined;
   onToggleInteractionMode: () => void;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
 }) {
@@ -52,10 +54,24 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
     props.runtimeModeOptions.find((option) => option.mode === props.runtimeMode) ??
     supervisedRuntimeModeOption;
   const RuntimeModeIcon = runtimeModeOption.icon;
+  const enforcement = props.planEnforcement;
   const interactionModeTooltip =
     props.interactionMode === "plan"
-      ? "Plan mode (not yet enforced: instruction-only in R1). Click to return to Build mode"
-      : "Build mode. Click to enter Plan mode (not yet enforced: instruction-only)";
+      ? enforcement !== undefined
+        ? `${enforcement.modeLabel}. Click to return to Build mode`
+        : "Plan mode (not yet enforced: instruction-only in R1). Click to return to Build mode"
+      : enforcement !== undefined
+        ? "Build mode. Click to enter Plan mode"
+        : "Build mode. Click to enter Plan mode (not yet enforced: instruction-only)";
+  const planBadgeTestId =
+    enforcement === undefined
+      ? "plan-mode-unenforced-badge"
+      : enforcement.invalidated
+        ? "plan-mode-invalidated-badge"
+        : enforcement.enforced
+          ? "plan-mode-enforced-badge"
+          : "plan-mode-unenforced-badge";
+  const planBadgeLabel = enforcement !== undefined ? enforcement.badgeLabel : "Unenforced";
 
   const interactionModeToggle = props.showInteractionModeToggle ? (
     <Tooltip>
@@ -91,8 +107,8 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
         >
           {props.interactionMode === "plan" ? "Plan" : "Build"}
           {props.interactionMode === "plan" ? (
-            <span data-testid="plan-mode-unenforced-badge" className="ml-1 text-2xs opacity-75">
-              · Unenforced
+            <span data-testid={planBadgeTestId} className="ml-1 text-2xs opacity-75">
+              · {planBadgeLabel}
             </span>
           ) : null}
         </span>

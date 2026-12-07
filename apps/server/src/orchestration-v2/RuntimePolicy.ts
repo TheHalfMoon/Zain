@@ -5,6 +5,7 @@ import {
   OrchestrationV2AppThread,
   ProjectId,
   ProviderInstanceId,
+  type ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
 } from "@thehalfmoon/contracts";
@@ -20,12 +21,14 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as ProviderAdapter from "@thehalfmoon/provider-core/server/ProviderAdapter";
 import { randomUuidV4 } from "@thehalfmoon/provider-core/server/randomUuid";
 import { syncProjectCorePolicyIfConfigured } from "../security/CorePolicyCompiler.ts";
+import { assertPlanWorkerEligible } from "../security/PlanModeEnforcement.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
-/** Test-only bypass switches for POL-02 mutation control; zero production callers. */
+/** Test-only bypass switches for POL-02 & L-03 mutation controls; zero production callers. */
 export interface S1BypassFlags {
   readonly skipCoreRuntimeClamp?: boolean | undefined;
+  readonly skipPlanWorkerRefusal?: boolean | undefined;
 }
 
 const sha256Hex = (raw: string): Effect.Effect<string> =>
@@ -158,11 +161,35 @@ export const layerEnforcingCeiling: Layer.Layer<
   }),
 );
 
+function inferPlanExecutionTransport(providerKind: string): "pty-cli" | undefined {
+  const normalized = providerKind.trim().toLowerCase();
+  if (
+    normalized === "cli" ||
+    normalized === "terminal" ||
+    normalized === "terminal-cli" ||
+    normalized === "pty" ||
+    normalized === "pty-cli" ||
+    normalized === "cli_agent" ||
+    normalized === "opencode" ||
+    normalized === "pi" ||
+    normalized.startsWith("pty:") ||
+    normalized.startsWith("cli:") ||
+    normalized.startsWith("opencode:") ||
+    normalized.startsWith("pi:") ||
+    normalized.startsWith("terminal:") ||
+    normalized.startsWith("cli_agent:")
+  ) {
+    return "pty-cli";
+  }
+  return undefined;
+}
+
 const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(function* (input: {
   readonly bridge: CoreBridgeServiceShape;
   readonly projectId: ProjectId;
   readonly providerInstanceId: ProviderInstanceId;
   readonly threadId: ThreadId;
+  readonly interactionMode: ProviderInteractionMode;
   readonly cwd: string | null;
   readonly candidateMode: RuntimeMode;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
@@ -177,6 +204,7 @@ const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(functio
     projectId,
     providerInstanceId,
     threadId,
+    interactionMode,
     cwd,
     candidateMode,
     supportedRuntimeModes,
@@ -207,11 +235,35 @@ const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(functio
     };
   }
 
+  let activePlanSessionId: string | undefined;
+  if (interactionMode === "plan") {
+    const planResp = yield* bridge
+      .getPlanSession({ projectId, threadId })
+      .pipe(Effect.mapError(mapCoreError));
+    if (planResp.session?.state === "INVALIDATED") {
+      return yield* new RuntimePolicyResolveError({
+        projectId,
+        providerInstanceId,
+        cause:
+          planResp.session.violationReason ??
+          "Plan session is INVALIDATED; explicit re-validation required before resuming turns.",
+      });
+    }
+    if (planResp.session?.state === "ACTIVE") {
+      activePlanSessionId = planResp.session.sessionId;
+    }
+  }
+
+  const effectiveCandidateMode: RuntimeMode =
+    interactionMode === "plan" ? "approval-required" : candidateMode;
+
   const exactTarget = cwd ?? threadId;
-  const inputDigest = yield* sha256Hex(`${projectId}:${threadId}:${candidateMode}:${exactTarget}`);
+  const inputDigest = yield* sha256Hex(
+    `${projectId}:${threadId}:${effectiveCandidateMode}:${exactTarget}`,
+  );
   const nonce = yield* randomUuidV4;
 
-  if (candidateMode === "full-access") {
+  if (effectiveCandidateMode === "full-access") {
     // CRITICAL: omit permissionMode on bypass probe so unconfigured Core projects default to Manual.
     const bypassProposed = yield* bridge
       .proposeEffect({
@@ -293,8 +345,8 @@ const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(functio
     };
   }
 
-  if (candidateMode === "auto" || candidateMode === "auto-accept-edits") {
-    if (candidateMode === "auto" && preferSkipMediated === true) {
+  if (effectiveCandidateMode === "auto" || effectiveCandidateMode === "auto-accept-edits") {
+    if (effectiveCandidateMode === "auto" && preferSkipMediated === true) {
       // Omit permissionMode so Core authorizes mediated Skip only when the project policy grants it.
       const skipMediatedProposed = yield* bridge
         .proposeEffect({
@@ -310,7 +362,7 @@ const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(functio
         .pipe(Effect.mapError(mapCoreError));
       if (skipMediatedProposed.decision === "ALLOW" && skipMediatedProposed.grantId.length > 0) {
         return {
-          runtimeMode: candidateMode,
+          runtimeMode: effectiveCandidateMode,
           coreRuntimeGrant: {
             mediated: true,
             grantId: skipMediatedProposed.grantId,
@@ -336,7 +388,7 @@ const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(functio
       .pipe(Effect.mapError(mapCoreError));
     if (autoProposed.decision === "ALLOW" && autoProposed.grantId.length > 0) {
       return {
-        runtimeMode: candidateMode,
+        runtimeMode: effectiveCandidateMode,
         coreRuntimeGrant: {
           mediated: true,
           grantId: autoProposed.grantId,
@@ -368,6 +420,7 @@ const resolveS1WithCore = Effect.fn("RuntimePolicyV2.resolveS1WithCore")(functio
       principalId: "server-s1",
       missionId: threadId,
       permissionMode: "manual",
+      ...(activePlanSessionId === undefined ? {} : { planSessionId: activePlanSessionId }),
     })
     .pipe(Effect.mapError(mapCoreError));
   if (manualProposed.decision === "DENY") {
@@ -416,10 +469,29 @@ export function makeLayerFromProjectStore(
         resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
           yield* refuseAboveCeiling(managedPolicy, input.thread);
           const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
-          const supportedRuntimeModes =
-            instance === undefined
-              ? undefined
-              : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
+          const instanceSnapshot =
+            instance === undefined ? undefined : yield* instance.snapshot.getSnapshot;
+          const supportedRuntimeModes = instanceSnapshot?.supportedRuntimeModes;
+          if (input.thread.interactionMode === "plan") {
+            const providerKind =
+              instance?.driverKind ??
+              instanceSnapshot?.driver ??
+              String(input.modelSelection.instanceId);
+            const executionTransport = inferPlanExecutionTransport(providerKind);
+            yield* assertPlanWorkerEligible(
+              { providerKind, ...(executionTransport === undefined ? {} : { executionTransport }) },
+              { skipPlanWorkerRefusal: bypass.skipPlanWorkerRefusal },
+            ).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new RuntimePolicyResolveError({
+                    projectId: input.thread.projectId,
+                    providerInstanceId: input.modelSelection.instanceId,
+                    cause,
+                  }),
+              ),
+            );
+          }
           const cwd =
             input.thread.worktreePath ??
             (yield* projects.get(input.thread.projectId).pipe(
@@ -445,10 +517,14 @@ export function makeLayerFromProjectStore(
                 }),
               ),
             ));
-          const candidateMode = providerRuntimeMode(
+          const rawCandidateMode = providerRuntimeMode(
             input.thread.runtimeMode,
             supportedRuntimeModes,
           );
+          const candidateMode: RuntimeMode =
+            input.thread.interactionMode === "plan" && bypass.skipCoreRuntimeClamp !== true
+              ? "approval-required"
+              : rawCandidateMode;
           if (Option.isSome(maybeCoreBridge) && bypass.skipCoreRuntimeClamp !== true) {
             const currentSettings = yield* serverSettings.getSettings.pipe(
               Effect.mapError(
@@ -479,6 +555,7 @@ export function makeLayerFromProjectStore(
               projectId: input.thread.projectId,
               providerInstanceId: input.modelSelection.instanceId,
               threadId: input.thread.id,
+              interactionMode: input.thread.interactionMode,
               cwd,
               candidateMode,
               supportedRuntimeModes,

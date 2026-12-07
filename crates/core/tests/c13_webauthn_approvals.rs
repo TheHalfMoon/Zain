@@ -86,6 +86,7 @@ fn propose_shell(
             explicit_decision: explicit.map(ToString::to_string),
             authorization_grant_id: auth_grant.map(ToString::to_string),
             ttl_ms: None,
+            plan_session_id: None,
         },
         "desktop_host",
         None,

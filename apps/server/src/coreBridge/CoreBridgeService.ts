@@ -15,6 +15,10 @@ import type {
   LedgerAnchorRequest,
   LedgerAnchorResult,
   LedgerVerifyRequest,
+  PlanSessionCloseRequest,
+  PlanSessionInvalidateRequest,
+  PlanSessionOpenRequest,
+  PlanSessionResponse,
   RolePinListRequest,
   RolePinListResult,
   RolePinSetInput,
@@ -46,6 +50,7 @@ import {
   type CoreLedgerExportResult,
   type CoreLedgerVerifyResult,
   type CoreOpenDispatchRecord,
+  type CorePlanSessionGetInput,
   type CorePolicySetInput,
   type CorePolicySetResult,
   type CoreReconciledDispatchOutcome,
@@ -142,6 +147,18 @@ export interface CoreBridgeServiceShape {
   readonly setCoreMode: (
     input: CoreModeSetRequest,
   ) => Effect.Effect<CoreModeStatus, CoreBridgeError>;
+  readonly openPlanSession: (
+    input: PlanSessionOpenRequest,
+  ) => Effect.Effect<PlanSessionResponse, CoreBridgeError>;
+  readonly getPlanSession: (
+    input: CorePlanSessionGetInput,
+  ) => Effect.Effect<PlanSessionResponse, CoreBridgeError>;
+  readonly invalidatePlanSession: (
+    input: PlanSessionInvalidateRequest,
+  ) => Effect.Effect<PlanSessionResponse, CoreBridgeError>;
+  readonly closePlanSession: (
+    input: PlanSessionCloseRequest,
+  ) => Effect.Effect<PlanSessionResponse, CoreBridgeError>;
   /** C-10 / W9 barrier: ensures Core `process_loss` reconciliation ran and returns unsettled open dispatches from crash recovery. */
   readonly reconcileProcessLossBarrier: Effect.Effect<
     ReadonlyArray<CoreOpenDispatchRecord>,
@@ -383,6 +400,14 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
           runWithSession("verifyRoleIndependence", (live) => live.verifyRoleIndependence(input)),
         getCoreMode: runWithSession("getCoreMode", (live) => live.getCoreMode()),
         setCoreMode: (input) => runWithSession("setCoreMode", (live) => live.setCoreMode(input)),
+        openPlanSession: (input) =>
+          runWithSession("openPlanSession", (live) => live.openPlanSession(input)),
+        getPlanSession: (input) =>
+          runWithSession("getPlanSession", (live) => live.getPlanSession(input)),
+        invalidatePlanSession: (input) =>
+          runWithSession("invalidatePlanSession", (live) => live.invalidatePlanSession(input)),
+        closePlanSession: (input) =>
+          runWithSession("closePlanSession", (live) => live.closePlanSession(input)),
         reconcileProcessLossBarrier: semaphore.withPermits(1)(
           Effect.gen(function* () {
             if (!available || session.state !== "running") {
@@ -456,6 +481,10 @@ export class CoreBridgeService extends Context.Service<CoreBridgeService, CoreBr
       verifyRoleIndependence: unavailableCall,
       getCoreMode: unavailable,
       setCoreMode: unavailableCall,
+      openPlanSession: unavailableCall,
+      getPlanSession: unavailableCall,
+      invalidatePlanSession: unavailableCall,
+      closePlanSession: unavailableCall,
       reconcileProcessLossBarrier: unavailable,
       killChildForTesting: Effect.void,
     });
