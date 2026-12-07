@@ -1049,7 +1049,7 @@ mod platform {
 mod platform {
     use super::{
         Arc, ProcessHostBypassFlags, ProcessHostError, ProcessIdentity, QuiescenceStatus,
-        SpawnContainedOptions,
+        SpawnContainedOptions, io,
     };
     use std::fs::File;
     use std::os::unix::process::CommandExt as _;

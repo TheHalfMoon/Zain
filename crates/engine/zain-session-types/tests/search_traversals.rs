@@ -126,6 +126,7 @@ fn cpu() -> u128 {
 #[test]
 #[ignore = "optimized alternating Linux thread CPU probe"]
 #[cfg(target_os = "linux")]
+#[allow(clippy::assertions_on_constants)]
 fn search_traversal_probe() {
     assert!(!cfg!(debug_assertions));
     let cases = [
