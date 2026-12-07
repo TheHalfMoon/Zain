@@ -44,6 +44,16 @@ export const BULK_DELETE_ENTRY_THRESHOLD = 25;
 export const MIN_DISK_RESERVE_BYTES = 5_000_000_000;
 export const DELETE_QUARANTINE_DIR_NAME = QUARANTINE_DIR_NAME;
 
+/** Canonical `fs.delete` input digest payload shared between `quarantineAndDeletePath` and callers. */
+export function buildQuarantineDeleteInputPayload(input: {
+  readonly resolvedTarget: string;
+  readonly entryCount: number;
+  readonly requiredScopes: ReadonlyArray<string>;
+  readonly trackedRelativePathCount: number;
+}): string {
+  return `${input.resolvedTarget}:${input.entryCount}:${input.requiredScopes.join(",")}:${input.trackedRelativePathCount}`;
+}
+
 /** Compute `max(5 GB, 10% of volume)` (`Z-19` / `19-INCIDENT-CLOSEOUT.md §5 R1`). */
 export function computeDiskReserveBytes(totalBytes: number): number {
   const tenPercent = Math.floor(totalBytes / 10);
@@ -1097,7 +1107,12 @@ export const quarantineAndDeletePath = Effect.fn(
     effectClass:
       bulkThresholdEntryCount > BULK_DELETE_ENTRY_THRESHOLD ? "fs.delete.bulk" : "fs.delete",
     exactTarget: resolvedTarget,
-    inputPayload: `${resolvedTarget}:${collected.entryCount}:${requiredScopes.join(",")}:${input.trackedRelativePaths?.length ?? 0}`,
+    inputPayload: buildQuarantineDeleteInputPayload({
+      resolvedTarget,
+      entryCount: collected.entryCount,
+      requiredScopes,
+      trackedRelativePathCount: input.trackedRelativePaths?.length ?? 0,
+    }),
     scopes: policyScopes,
     ...(requiredScopes.length > 0 ? { requireExplicitGrant: true } : {}),
     ...(input.explicitApprovalGrantId !== undefined

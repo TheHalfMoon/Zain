@@ -18,6 +18,7 @@ import {
   LedgerAnchorResultSchema,
   LedgerVerifyReportSchema,
   LedgerVerifyRequestSchema,
+  R1BoundedClaimsStatementSchema,
   RolePinListRequestSchema,
   RolePinListResultSchema,
   RolePinSetInputSchema,
@@ -39,6 +40,10 @@ import { ProviderSessionManagerV2 } from "../orchestration-v2/ProviderSessionMan
 import { requestUrl } from "../requestUrl.ts";
 import { propagateFencingEpochBump, propagateGrantRevocation } from "./GrantLifecycle.ts";
 import { ProviderApprovalMediationBypassService } from "./ProviderApprovalMediation.ts";
+import {
+  buildLiveR1BoundedClaims,
+  R1QualificationManifestOverride,
+} from "./R1QualificationManifest.ts";
 
 const ApprovalErrorResponseSchema = Schema.Struct({
   error: Schema.Struct({
@@ -94,6 +99,9 @@ const encodeGrantRevokeResult = Schema.encodeSync(
 );
 const encodeCoreModeStatus = Schema.encodeSync(Schema.fromJsonString(CoreModeStatusSchema));
 const encodeInboxSnapshot = Schema.encodeSync(Schema.fromJsonString(CoreInboxSnapshotSchema));
+const encodeBoundedClaimsStatement = Schema.encodeSync(
+  Schema.fromJsonString(R1BoundedClaimsStatementSchema),
+);
 const encodeLedgerVerifyReport = Schema.encodeSync(Schema.fromJsonString(LedgerVerifyReportSchema));
 const encodeLedgerAnchorResult = Schema.encodeSync(Schema.fromJsonString(LedgerAnchorResultSchema));
 const encodeRolePinSetResult = Schema.encodeSync(Schema.fromJsonString(RolePinSetResultSchema));
@@ -281,40 +289,76 @@ export const layerCoreModeSetRoute = HttpRouter.add(
   ),
 );
 
+const readInboxSnapshotRequest = Effect.fn("CoreApprovalHttp.readInboxSnapshotRequest")(function* (
+  defaultLimit?: number,
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const parsedUrl = requestUrl(request);
+  const searchParams = Option.isSome(parsedUrl)
+    ? parsedUrl.value.searchParams
+    : new URLSearchParams();
+  const rawProjectId = searchParams.get("projectId");
+  const rawRepoPath = searchParams.get("repoPath");
+  const rawAllowedSigners = searchParams.get("allowedSignersPath");
+  const rawLimit = searchParams.get("limit");
+  const parsedLimit =
+    rawLimit !== null && rawLimit.trim().length > 0 ? Number(rawLimit) : defaultLimit;
+  return yield* decodeInboxRequest({
+    ...(rawProjectId !== null && rawProjectId.trim().length > 0
+      ? { projectId: rawProjectId.trim() }
+      : {}),
+    ...(rawRepoPath !== null && rawRepoPath.trim().length > 0
+      ? { repoPath: rawRepoPath.trim() }
+      : {}),
+    ...(rawAllowedSigners !== null && rawAllowedSigners.trim().length > 0
+      ? { allowedSignersPath: rawAllowedSigners.trim() }
+      : {}),
+    ...(parsedLimit !== undefined && Number.isFinite(parsedLimit) ? { limit: parsedLimit } : {}),
+  });
+});
+
 export const layerCoreInboxGetRoute = HttpRouter.add(
   "GET",
   "/api/core/inbox",
   makeApprovalRoute(
     AuthOrchestrationReadScope,
     Effect.gen(function* () {
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const parsedUrl = requestUrl(request);
-      const searchParams = Option.isSome(parsedUrl)
-        ? parsedUrl.value.searchParams
-        : new URLSearchParams();
-      const rawProjectId = searchParams.get("projectId");
-      const rawRepoPath = searchParams.get("repoPath");
-      const rawAllowedSigners = searchParams.get("allowedSignersPath");
-      const rawLimit = searchParams.get("limit");
-      const parsedLimit =
-        rawLimit !== null && rawLimit.trim().length > 0 ? Number(rawLimit) : undefined;
-      const queryPayload = yield* decodeInboxRequest({
-        ...(rawProjectId !== null && rawProjectId.trim().length > 0
-          ? { projectId: rawProjectId.trim() }
-          : {}),
-        ...(rawRepoPath !== null && rawRepoPath.trim().length > 0
-          ? { repoPath: rawRepoPath.trim() }
-          : {}),
-        ...(rawAllowedSigners !== null && rawAllowedSigners.trim().length > 0
-          ? { allowedSignersPath: rawAllowedSigners.trim() }
-          : {}),
-        ...(parsedLimit !== undefined && Number.isFinite(parsedLimit)
-          ? { limit: parsedLimit }
-          : {}),
-      });
+      const queryPayload = yield* readInboxSnapshotRequest();
       const bridge = yield* CoreBridgeService;
       const snapshot = yield* bridge.inboxSnapshot(queryPayload);
-      return jsonResponse(encodeInboxSnapshot(snapshot));
+      const maybeOverride = yield* Effect.serviceOption(R1QualificationManifestOverride);
+      const boundedClaims = buildLiveR1BoundedClaims(
+        snapshot.trustIndicator,
+        Option.getOrUndefined(maybeOverride),
+      );
+      return jsonResponse(
+        encodeInboxSnapshot({
+          ...snapshot,
+          trustIndicator: {
+            ...snapshot.trustIndicator,
+            boundedClaims,
+          },
+        }),
+      );
+    }),
+  ),
+);
+
+export const layerCoreBoundedClaimsGetRoute = HttpRouter.add(
+  "GET",
+  "/api/core/bounded-claims",
+  makeApprovalRoute(
+    AuthOrchestrationReadScope,
+    Effect.gen(function* () {
+      const queryPayload = yield* readInboxSnapshotRequest(1);
+      const bridge = yield* CoreBridgeService;
+      const snapshot = yield* bridge.inboxSnapshot(queryPayload);
+      const maybeOverride = yield* Effect.serviceOption(R1QualificationManifestOverride);
+      const boundedClaims = buildLiveR1BoundedClaims(
+        snapshot.trustIndicator,
+        Option.getOrUndefined(maybeOverride),
+      );
+      return jsonResponse(encodeBoundedClaimsStatement(boundedClaims));
     }),
   ),
 );
@@ -481,6 +525,7 @@ export const layer = Layer.mergeAll(
   layerCoreModeGetRoute,
   layerCoreModeSetRoute,
   layerCoreInboxGetRoute,
+  layerCoreBoundedClaimsGetRoute,
   layerLedgerVerifyRoute,
   layerLedgerAnchorRoute,
   layerGrantsListRoute,

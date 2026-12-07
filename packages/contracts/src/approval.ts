@@ -1,24 +1,28 @@
 import * as Schema from "effect/Schema";
 
+import {
+  APPROVAL_CLAIM_TEMPLATES,
+  APPROVAL_NOT_CLAIMED_TEMPLATES,
+  ApprovalDisplayLevel,
+  ApprovalLevel,
+  CoreOperatingMode,
+  LedgerAnchorStatus,
+  LedgerVerifyReportSchema,
+  type LedgerVerifyReport,
+} from "./approvalPrimitives.ts";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { R1BoundedClaimsStatementSchema } from "./boundedClaims.ts";
 
-export const ApprovalLevel = Schema.Literals(["A1", "A2", "A3"]);
-export type ApprovalLevel = typeof ApprovalLevel.Type;
-
-export const ApprovalDisplayLevel = Schema.Literals(["A1", "A2", "A3", "UNENROLLED"]);
-export type ApprovalDisplayLevel = typeof ApprovalDisplayLevel.Type;
-
-/** Exact §17.4.5 human-facing claim templates rendered for each verified approval level. */
-export const APPROVAL_CLAIM_TEMPLATES = {
-  A1: "Approved with your device authenticator in a window drawn by Zain Core; the text you saw is bound to the approval.",
-  A2: "Approved with your device authenticator in an isolated Zain window; the desktop process is trusted for what you saw.",
-  A3: "Approved with a one-time code. No device-bound user presence; codes can be phished.",
-  UNENROLLED:
-    "Unenrolled fallback mode (Server-trusted development compatibility only; enroll WebAuthn for hardware-bound approvals).",
-} as const satisfies Record<ApprovalDisplayLevel, string>;
-
-export const CoreOperatingMode = Schema.Literals(["ENFORCE", "OBSERVE"]);
-export type CoreOperatingMode = typeof CoreOperatingMode.Type;
+export {
+  APPROVAL_CLAIM_TEMPLATES,
+  APPROVAL_NOT_CLAIMED_TEMPLATES,
+  ApprovalDisplayLevel,
+  ApprovalLevel,
+  CoreOperatingMode,
+  LedgerAnchorStatus,
+  LedgerVerifyReportSchema,
+  type LedgerVerifyReport,
+};
 
 export const ApprovalOpKind = Schema.Literals([
   "approve",
@@ -217,40 +221,11 @@ export const DesktopApprovalCeremonyResultSchema = Schema.Struct({
 });
 export type DesktopApprovalCeremonyResult = typeof DesktopApprovalCeremonyResultSchema.Type;
 
-export const LedgerAnchorStatus = Schema.Literals([
-  "UNANCHORED",
-  "ANCHORED_COMPLETE",
-  "ANCHORED_PARTIAL",
-  "DIVERGED_PREFIX_REWRITTEN",
-  "DIVERGED_TRUNCATED_BELOW_ANCHOR",
-  "ANCHOR_SIGNATURE_INVALID",
-]);
-export type LedgerAnchorStatus = typeof LedgerAnchorStatus.Type;
-
 export const LedgerVerifyRequestSchema = Schema.Struct({
   repoPath: Schema.optionalKey(Schema.String),
   allowedSignersPath: Schema.optionalKey(Schema.String),
 });
 export type LedgerVerifyRequest = typeof LedgerVerifyRequestSchema.Type;
-
-export const LedgerVerifyReportSchema = Schema.Struct({
-  valid: Schema.Boolean,
-  eventCount: Schema.Number,
-  headSeq: Schema.Number,
-  headHash: Schema.String,
-  anchorStatus: LedgerAnchorStatus,
-  anchoredThroughSeq: Schema.Number,
-  anchoredHeadHash: Schema.optionalKey(Schema.String),
-  anchoredAtMs: Schema.optionalKey(Schema.Number),
-  anchoredTag: Schema.optionalKey(Schema.String),
-  unanchoredStartSeq: Schema.optionalKey(Schema.Number),
-  unanchoredEndSeq: Schema.optionalKey(Schema.Number),
-  unanchoredEventCount: Schema.Number,
-  unanchoredChainTamperDetectable: Schema.Boolean,
-  integrityNotice: Schema.String,
-  invalidAnchorTags: Schema.Array(Schema.String),
-});
-export type LedgerVerifyReport = typeof LedgerVerifyReportSchema.Type;
 
 export const LedgerAnchorRequestSchema = Schema.Struct({
   repoPath: TrimmedNonEmptyString,
@@ -282,6 +257,7 @@ export const CoreTrustIndicatorSchema = Schema.Struct({
   downgradedFrom: Schema.optionalKey(ApprovalLevel),
   recoveryBannerUntilMs: Schema.optionalKey(Schema.Number),
   ledgerIntegrity: LedgerVerifyReportSchema,
+  boundedClaims: Schema.optionalKey(R1BoundedClaimsStatementSchema),
 });
 export type CoreTrustIndicator = typeof CoreTrustIndicatorSchema.Type;
 

@@ -1,4 +1,10 @@
-import { APPROVAL_CLAIM_TEMPLATES, type CoreInboxSnapshot } from "@thehalfmoon/contracts";
+import {
+  APPROVAL_CLAIM_TEMPLATES,
+  R1_REQUIRED_PEM_CELL_IDS,
+  generateR1BoundedClaimsStatement,
+  type CoreInboxSnapshot,
+  type PemQualificationCell,
+} from "@thehalfmoon/contracts";
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -375,5 +381,180 @@ describe("CoreInboxPage & TrustIndicatorPill browser (`INBOX-01`, `A11Y-04`)", (
 
     await screen.getByRole("button", { name: "Dismiss" }).click();
     expect(screen.getByTestId("inbox-resolve-error").query()).toBeNull();
+  });
+
+  it("X-01 CLM-01/CLM-02: renders generated R1 bounded-claims statement, reflects active approval level changes, and withholds failing PEM cells in UI DOM", async () => {
+    using _env = acquireInboxTestEnv();
+    const cells: Array<PemQualificationCell> = R1_REQUIRED_PEM_CELL_IDS.map((cellId) => ({
+      cellId,
+      provider: cellId.startsWith("PEM-CDX")
+        ? "codex"
+        : cellId.startsWith("PEM-ACP")
+          ? "acp"
+          : "claude",
+      operationLabel:
+        cellId === "PEM-CLA-02"
+          ? "Claude Bash launch (PreToolUse)"
+          : `Qualified operation ${cellId}`,
+      status: cellId === "PEM-CLA-02" ? "FAIL" : "PASS",
+      evidenceRef: "apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts",
+    }));
+
+    const a2DegradedClaims = generateR1BoundedClaimsStatement({
+      coreMode: "ENFORCE",
+      enrolled: true,
+      activeLevel: "A2",
+      cells,
+      subsystems: {
+        outcomesQualified: true,
+        coverageQualified: true,
+        ledgerQualified: true,
+        browserBlockedInR1: true,
+        reviewQualified: true,
+      },
+    });
+
+    const baseSnapshot = makeInboxSnapshot();
+    const snapshotA2: CoreInboxSnapshot = {
+      ...baseSnapshot,
+      trustIndicator: {
+        ...baseSnapshot.trustIndicator,
+        activeLevel: "A2",
+        claimTemplate: APPROVAL_CLAIM_TEMPLATES.A2,
+        boundedClaims: a2DegradedClaims,
+      },
+    };
+    seedCoreInboxStoreForTest(snapshotA2, { fetchEnabled: false });
+
+    await using screen = await render(
+      <StrictMode>
+        <div>
+          <TrustIndicatorPill />
+          <CoreInboxPage />
+        </div>
+      </StrictMode>,
+      { router: "/" },
+    );
+
+    // CLM-01: failing PEM-CLA-02 must NOT be in Decisions clause 1, MUST appear in Not claimed list.
+    await expect.element(screen.getByTestId("r1-claims-approval-level")).toHaveTextContent("A2");
+    await expect
+      .element(screen.getByTestId("r1-claims-cell-counts"))
+      .toHaveTextContent("17 qualified · 1 withheld");
+    const decisionsClause = screen.getByTestId("r1-claim-clause-decisions");
+    await expect
+      .element(decisionsClause)
+      .not.toMatchTextContent(/Claude Bash launch \(PreToolUse\)/);
+    await expect
+      .element(screen.getByTestId("r1-not-claimed-list"))
+      .toMatchTextContent(/PEM-CLA-02.*Claude Bash launch \(PreToolUse\)/);
+
+    const literalRegex = (text: string) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
+
+    // CLM-02: A2 exact template displayed in Inbox Approvals clause and TrustIndicatorPill popover.
+    const approvalsClause = screen.getByTestId("r1-claim-clause-approvals");
+    await expect
+      .element(approvalsClause)
+      .toMatchTextContent(literalRegex(APPROVAL_CLAIM_TEMPLATES.A2));
+    await expect
+      .element(approvalsClause)
+      .not.toMatchTextContent(literalRegex(APPROVAL_CLAIM_TEMPLATES.A1));
+
+    await userEvent.click(screen.getByTestId("trust-indicator-trigger"));
+    await expect
+      .element(page.getByTestId("trust-indicator-bounded-claims-summary"))
+      .toMatchTextContent(/17\/18 PEM cells qualified \(1 withheld\) · Level A2/);
+    await expect
+      .element(page.getByTestId("trust-indicator-not-claimed"))
+      .toMatchTextContent(
+        /protection from a compromised desktop main, Server or same-user malware/,
+      );
+
+    // Switch live active level to A3 with 17 passing and 1 EXCLUDED cell -> excluded cell also withheld in counts & popover!
+    const excludedCells = cells.map((cell) =>
+      cell.cellId === "PEM-CLA-02" ? { ...cell, status: "EXCLUDED" as const } : cell,
+    );
+    const a3ExcludedClaims = generateR1BoundedClaimsStatement({
+      coreMode: "ENFORCE",
+      enrolled: true,
+      activeLevel: "A3",
+      cells: excludedCells,
+      subsystems: {
+        outcomesQualified: true,
+        coverageQualified: true,
+        ledgerQualified: true,
+        browserBlockedInR1: true,
+        reviewQualified: true,
+      },
+    });
+    seedCoreInboxStoreForTest(
+      {
+        ...baseSnapshot,
+        trustIndicator: {
+          ...baseSnapshot.trustIndicator,
+          activeLevel: "A3",
+          claimTemplate: APPROVAL_CLAIM_TEMPLATES.A3,
+          boundedClaims: a3ExcludedClaims,
+        },
+      },
+      { fetchEnabled: false },
+    );
+
+    await expect.element(screen.getByTestId("r1-claims-approval-level")).toHaveTextContent("A3");
+    await expect
+      .element(screen.getByTestId("r1-claims-cell-counts"))
+      .toHaveTextContent("17 qualified · 1 withheld");
+    await expect
+      .element(approvalsClause)
+      .toMatchTextContent(literalRegex(APPROVAL_CLAIM_TEMPLATES.A3));
+    await expect
+      .element(approvalsClause)
+      .not.toMatchTextContent(literalRegex(APPROVAL_CLAIM_TEMPLATES.A1));
+    await expect
+      .element(page.getByTestId("trust-indicator-bounded-claims"))
+      .toMatchTextContent(/Withheld: PEM-CLA-02/);
+
+    // Switch to all 18 cells passing -> 18 qualified · 0 withheld and Clause 1 includes Claude Bash launch.
+    const allPassCells = cells.map((cell) => ({ ...cell, status: "PASS" as const }));
+    const a3PassClaims = generateR1BoundedClaimsStatement({
+      coreMode: "ENFORCE",
+      enrolled: true,
+      activeLevel: "A3",
+      cells: allPassCells,
+      subsystems: {
+        outcomesQualified: true,
+        coverageQualified: true,
+        ledgerQualified: true,
+        browserBlockedInR1: true,
+        reviewQualified: true,
+      },
+    });
+    seedCoreInboxStoreForTest(
+      {
+        ...baseSnapshot,
+        trustIndicator: {
+          ...baseSnapshot.trustIndicator,
+          activeLevel: "A3",
+          claimTemplate: APPROVAL_CLAIM_TEMPLATES.A3,
+          boundedClaims: a3PassClaims,
+        },
+      },
+      { fetchEnabled: false },
+    );
+
+    await expect.element(screen.getByTestId("r1-claims-approval-level")).toHaveTextContent("A3");
+    await expect
+      .element(screen.getByTestId("r1-claims-cell-counts"))
+      .toHaveTextContent("18 qualified · 0 withheld");
+    await expect.element(decisionsClause).toMatchTextContent(/Claude Bash launch \(PreToolUse\)/);
+    await expect
+      .element(approvalsClause)
+      .toMatchTextContent(literalRegex(APPROVAL_CLAIM_TEMPLATES.A3));
+    await expect
+      .element(approvalsClause)
+      .not.toMatchTextContent(literalRegex(APPROVAL_CLAIM_TEMPLATES.A1));
+    await expect
+      .element(page.getByTestId("trust-indicator-bounded-claims-summary"))
+      .toMatchTextContent(/18\/18 PEM cells qualified · Level A3/);
   });
 });

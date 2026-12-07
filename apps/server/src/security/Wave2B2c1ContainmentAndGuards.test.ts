@@ -109,6 +109,7 @@ import {
   DestructiveGuardError,
   DiskSpaceProbe,
   MIN_DISK_RESERVE_BYTES,
+  buildQuarantineDeleteInputPayload,
   checkVolumeDiskReserve,
   computeDiskReserveBytes,
   quarantineAndDeletePath,
@@ -333,7 +334,14 @@ describe("Wave 2B-2c-1 Z-19 + C-16 destructive guards, containment floor, and Pr
               logicalOperationId: "z19-approve-tracked-delete",
               effectClass: "fs.delete",
               exactTarget: NodePath.resolve(trackedDir),
-              inputDigest: yield* sha256Hex("tracked-delete"),
+              inputDigest: yield* sha256Hex(
+                buildQuarantineDeleteInputPayload({
+                  resolvedTarget: NodePath.resolve(trackedDir),
+                  entryCount: 1,
+                  requiredScopes: ["tracked_tree_delete"],
+                  trackedRelativePathCount: 1,
+                }),
+              ),
               principalId: "workbench-user",
               permissionMode: "manual",
               scopes: ["tracked_tree_delete"],
@@ -367,7 +375,14 @@ describe("Wave 2B-2c-1 Z-19 + C-16 destructive guards, containment floor, and Pr
               logicalOperationId: "z19-approve-outside-delete",
               effectClass: "fs.delete",
               exactTarget: NodePath.resolve(outsideDir),
-              inputDigest: yield* sha256Hex("outside-delete"),
+              inputDigest: yield* sha256Hex(
+                buildQuarantineDeleteInputPayload({
+                  resolvedTarget: NodePath.resolve(outsideDir),
+                  entryCount: 1,
+                  requiredScopes: ["out_of_worktree_write"],
+                  trackedRelativePathCount: 0,
+                }),
+              ),
               principalId: "workbench-user",
               permissionMode: "manual",
               scopes: ["out_of_worktree_write"],
@@ -960,7 +975,7 @@ describe("Wave 2B-2c-1 Z-19 + C-16 destructive guards, containment floor, and Pr
             const liveRequiredReserve = computeDiskReserveBytes(liveSnapshot.totalBytes);
             const exhaustingWriteBytes = Math.max(
               1,
-              liveSnapshot.availableBytes - liveRequiredReserve + 1,
+              liveSnapshot.availableBytes - liveRequiredReserve + 64 * 1024 * 1024,
             );
             const liveOsFail = yield* Effect.exit(
               checkVolumeDiskReserve(wsRoot, exhaustingWriteBytes, "test.live-os-probe").pipe(

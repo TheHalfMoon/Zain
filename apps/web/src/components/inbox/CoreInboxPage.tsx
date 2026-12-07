@@ -216,6 +216,10 @@ export function CoreInboxPage({
 
   const view = inbox.view;
   const trust = view?.trustIndicator ?? null;
+  const boundedClaims = trust?.boundedClaims ?? null;
+  const withheldClaimCount = boundedClaims
+    ? boundedClaims.failingCellIds.length + boundedClaims.excludedCellIds.length
+    : 0;
   const anchorSummary = trust ? formatAnchorCoverageSummary(trust.ledgerIntegrity) : null;
 
   const hasDesktopCeremony =
@@ -465,6 +469,103 @@ export function CoreInboxPage({
               </p>
             )}
           </section>
+
+          {trust ? (
+            <section
+              aria-labelledby="inbox-bounded-claims-heading"
+              className="rounded-lg border border-border/70 bg-card/50 p-4"
+              data-testid="r1-bounded-claims-section"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2
+                  className="font-semibold text-sm text-foreground"
+                  id="inbox-bounded-claims-heading"
+                >
+                  R1 Bounded-Claims Statement (21 §3)
+                </h2>
+                {boundedClaims ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge size="sm" variant="outline">
+                      {boundedClaims.releaseName}
+                    </Badge>
+                    <Badge
+                      data-testid="r1-claims-approval-level"
+                      size="sm"
+                      variant={boundedClaims.activeLevel === "A1" ? "success" : "secondary"}
+                    >
+                      {boundedClaims.enrolled ? boundedClaims.activeLevel : "UNENROLLED"}
+                    </Badge>
+                    <Badge
+                      data-testid="r1-claims-cell-counts"
+                      size="sm"
+                      variant={
+                        withheldClaimCount > 0 || boundedClaims.coreMode === "OBSERVE"
+                          ? "warning"
+                          : "success"
+                      }
+                    >
+                      {boundedClaims.passingCellIds.length} qualified · {withheldClaimCount}{" "}
+                      withheld
+                    </Badge>
+                  </div>
+                ) : null}
+              </div>
+
+              {boundedClaims ? (
+                <div className="mt-3 space-y-3 text-xs">
+                  <p className="text-muted-foreground">{boundedClaims.shortSummary}</p>
+
+                  <ol className="space-y-2">
+                    {boundedClaims.clauses.map((clause) => (
+                      <li
+                        className="rounded-md border border-border/50 bg-background/50 p-2.5"
+                        data-testid={`r1-claim-clause-${clause.id}`}
+                        key={clause.id}
+                      >
+                        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-foreground">
+                            {clause.number}. {clause.title}
+                          </span>
+                          <Badge size="sm" variant={clause.claimed ? "success" : "warning"}>
+                            {clause.claimed ? "Claimed" : "Withheld"}
+                          </Badge>
+                        </div>
+                        <p className="text-muted-foreground leading-relaxed">{clause.text}</p>
+                      </li>
+                    ))}
+                  </ol>
+
+                  <div
+                    className="rounded-md border border-border/60 bg-muted/30 p-3"
+                    data-testid="r1-not-claimed-list"
+                  >
+                    <h3 className="font-medium text-foreground">Not claimed</h3>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-muted-foreground">
+                      {boundedClaims.notClaimed.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <details className="rounded-md border border-border/50 bg-background/40 p-2.5">
+                    <summary className="cursor-pointer font-medium text-foreground">
+                      Canonical 21 §3 Statement Text
+                    </summary>
+                    <pre
+                      className="mt-2 whitespace-pre-wrap break-words font-mono text-2xs text-muted-foreground"
+                      data-testid="r1-bounded-claims-rendered-text"
+                    >
+                      {boundedClaims.renderedText}
+                    </pre>
+                  </details>
+                </div>
+              ) : (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Bounded-claims manifest not attached by server.
+                </p>
+              )}
+            </section>
+          ) : null}
 
           <section aria-label="Security Inbox records" className="flex flex-col gap-3">
             <div

@@ -18,6 +18,15 @@ export function TrustIndicatorPill() {
   const [open, setOpen] = useState(false);
 
   const trust = inbox.view?.trustIndicator ?? null;
+  const boundedClaims = trust?.boundedClaims ?? null;
+  const pemTotalCount = boundedClaims
+    ? boundedClaims.passingCellIds.length +
+      boundedClaims.failingCellIds.length +
+      boundedClaims.excludedCellIds.length
+    : 0;
+  const pemHasFailure = boundedClaims
+    ? boundedClaims.failingCellIds.length > 0 || boundedClaims.excludedCellIds.length > 0
+    : false;
   const actionableCount = computeActionableInboxCount(inbox.view);
   const anchorSummary = trust ? formatAnchorCoverageSummary(trust.ledgerIntegrity) : null;
 
@@ -26,6 +35,7 @@ export function TrustIndicatorPill() {
   const isWarning =
     isUnavailable ||
     isObserve ||
+    pemHasFailure ||
     (trust !== null && (trust.bannerRequired || !trust.ledgerIntegrity.valid));
 
   const StatusIcon = isUnavailable ? ShieldOffIcon : isWarning ? ShieldAlertIcon : ShieldCheckIcon;
@@ -110,10 +120,52 @@ export function TrustIndicatorPill() {
 
             {trust ? (
               <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/30 p-2">
-                <div className="font-medium text-foreground">
+                <div
+                  className="font-medium text-foreground"
+                  data-testid="trust-indicator-approval-level"
+                >
                   Approval Guarantee ({trust.enrolled ? trust.activeLevel : "Unenrolled"})
                 </div>
-                <p className="text-muted-foreground leading-relaxed">{trust.claimTemplate}</p>
+                <p
+                  className="text-muted-foreground leading-relaxed"
+                  data-testid="trust-indicator-claim-template"
+                >
+                  {trust.claimTemplate}
+                </p>
+              </div>
+            ) : null}
+
+            {boundedClaims ? (
+              <div
+                className="space-y-1 rounded-md border border-border/60 bg-muted/30 p-2"
+                data-testid="trust-indicator-bounded-claims"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">
+                    {boundedClaims.releaseName} Scope
+                  </span>
+                  <Badge size="sm" variant={pemHasFailure || isObserve ? "warning" : "success"}>
+                    {boundedClaims.passingCellIds.length}/{pemTotalCount} R1 PEM
+                  </Badge>
+                </div>
+                <p
+                  className="text-muted-foreground leading-relaxed"
+                  data-testid="trust-indicator-bounded-claims-summary"
+                >
+                  {boundedClaims.shortSummary}
+                </p>
+                <p
+                  className="text-muted-foreground leading-relaxed"
+                  data-testid="trust-indicator-not-claimed"
+                >
+                  Not claimed: {boundedClaims.approvalNotClaimed}.
+                </p>
+                {boundedClaims.failingCellIds.length + boundedClaims.excludedCellIds.length > 0 ? (
+                  <p className="text-warning-foreground leading-relaxed">
+                    Withheld:{" "}
+                    {[...boundedClaims.failingCellIds, ...boundedClaims.excludedCellIds].join(", ")}
+                  </p>
+                ) : null}
               </div>
             ) : null}
 
