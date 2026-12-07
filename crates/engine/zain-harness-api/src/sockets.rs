@@ -27,7 +27,7 @@ fn runtime_user_discriminator() -> String {
         .ok()
         .or_else(|| std::env::var("USER").ok())
         .map(sanitize)
-        .unwrap_or_else(|_| "user".to_string())
+        .unwrap_or_else(|| "user".to_string())
 }
 
 #[cfg(not(unix))]

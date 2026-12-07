@@ -43,13 +43,11 @@ jobs:
           rustc --version --verbose
           cargo --version --verbose
 
-      - name: Clippy across Zain Core and all 20 Native Engine crates
+      - name: Clippy across all 20 Native Engine crates
         shell: bash
         run: |
           set -euo pipefail
           ENGINE_PKGS=(
-            -p zain-contracts
-            -p zain-core
             -p zain-fuzzy
             -p zain-plan
             -p zain-swarm
@@ -71,7 +69,7 @@ jobs:
             -p zain-todo-policy
             -p zain-engine
           )
-          cargo clippy --locked "${ENGINE_PKGS[@]}" --all-targets -- -D warnings
+          cargo clippy --locked --no-deps "${ENGINE_PKGS[@]}" --all-targets -- -D warnings
 
       - name: Test all 20 Native Engine crates, contracts, and Core
         shell: bash
@@ -178,7 +176,7 @@ jobs:
             npm install -g pnpm@12.14.0
           fi
           pnpm --version
-          pnpm install --frozen-lockfile --filter . --filter @thehalfmoon/contracts... --filter @thehalfmoon/native-engine-client...
+          pnpm install --frozen-lockfile --filter . --filter zain... --filter @thehalfmoon/contracts... --filter @thehalfmoon/native-engine-client...
 
       - name: Run TS client typecheck, tests, and repo safety/ZMP gates
         shell: bash

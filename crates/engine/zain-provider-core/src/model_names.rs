@@ -33,7 +33,7 @@ pub fn pretty_model_display_name(model: &str) -> String {
     }
 
     // Preserve bracketed route suffixes (`[1m]`, `[web]`) and re-attach them as
-    // a parenthetical, since they are jcode-side route markers rather than part
+    // a parenthetical, since they are engine-side route markers rather than part
     // of the upstream family/version name.
     let (core, bracket_suffix) = split_bracket_suffix(model);
     // Dated snapshots (`-20251001`) stay visible so a snapshot row is never
