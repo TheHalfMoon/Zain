@@ -1,4 +1,8 @@
+use crate::context::{CompactionOutcome, compact_history, effective_budget_for, inspect_context};
 use crate::routing::{FailoverRecommendRequest, recommend_failover};
+use crate::search_rank::{
+    FuzzyRankRequest, MemoryNormalizeRequest, normalize_memory_payload, rank_candidates_fuzzy,
+};
 use crate::swarm::{
     CoordinatorSwarm, MAX_CONCURRENT_WORKERS, PlanGraphSnapshot, SwarmPlanInput, SwarmWorkerRecord,
 };
@@ -42,6 +46,8 @@ pub struct ManagedSession {
     pub subscribers: HashMap<u64, mpsc::Sender<ServerFrame>>,
     pub pending_tools: HashMap<String, oneshot::Sender<PendingToolResult>>,
     pub plan_definition: Option<SwarmPlanDefinition>,
+    pub max_context_tokens: Option<usize>,
+    pub compaction_count: u64,
 }
 
 impl ManagedSession {
@@ -172,6 +178,8 @@ impl EngineState {
             subscribers,
             pending_tools: HashMap::new(),
             plan_definition: None,
+            max_context_tokens: None,
+            compaction_count: 0,
         };
         let info = session.info();
         self.sessions
@@ -289,6 +297,8 @@ impl EngineState {
             subscribers,
             pending_tools: HashMap::new(),
             plan_definition: None,
+            max_context_tokens: None,
+            compaction_count: 0,
         };
         let info = forked.info();
         self.sessions
@@ -330,6 +340,35 @@ impl EngineState {
         Some(())
     }
 
+    pub async fn set_context_cap(
+        &self,
+        session_id: &str,
+        max_context_tokens: Option<usize>,
+    ) -> Option<(Option<usize>, usize)> {
+        let arc = self.get_session(session_id).await?;
+        let mut guard = arc.lock().await;
+        guard.max_context_tokens = max_context_tokens.filter(|&v| v > 0);
+        guard.updated_at_ms = Self::now_ms();
+        let effective = effective_budget_for(guard.max_context_tokens);
+        Some((guard.max_context_tokens, effective))
+    }
+
+    pub async fn compact_session(
+        &self,
+        session_id: &str,
+        keep_recent: Option<usize>,
+    ) -> Option<CompactionOutcome> {
+        let arc = self.get_session(session_id).await?;
+        let mut guard = arc.lock().await;
+        let max_ctx = guard.max_context_tokens;
+        let outcome = compact_history(&mut guard.history, max_ctx, keep_recent);
+        if outcome.compacted {
+            guard.compaction_count += 1;
+            guard.updated_at_ms = Self::now_ms();
+        }
+        Some(outcome)
+    }
+
     async fn get_or_create_swarm(&self, coordinator_id: &str) -> Arc<Mutex<CoordinatorSwarm>> {
         if let Some(existing) = self.swarms.read().await.get(coordinator_id).cloned() {
             return existing;
@@ -364,6 +403,8 @@ impl EngineState {
             subscribers,
             pending_tools: HashMap::new(),
             plan_definition: None,
+            max_context_tokens: None,
+            compaction_count: 0,
         };
         let info = session.info();
         self.sessions
@@ -758,6 +799,161 @@ impl EngineState {
                     other => ApiEvent::Error {
                         code: ErrorCode::InvalidRequest,
                         message: format!("unsupported swarm subcommand: {other}"),
+                    },
+                }
+            }
+            RuntimeCommand::Context => {
+                let subcommand = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match subcommand {
+                    "status" => {
+                        let guard = coord_session.lock().await;
+                        let snapshot = inspect_context(
+                            &guard.history,
+                            guard.max_context_tokens,
+                            guard.compaction_count,
+                        );
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!(
+                                "context ~{} / {} tokens ({:.1}%)",
+                                snapshot.tokens_estimate,
+                                snapshot.effective_budget,
+                                snapshot.utilization_pct
+                            ),
+                            data: serde_json::to_value(&snapshot).unwrap_or(Value::Null),
+                        }
+                    }
+                    "compact" => {
+                        let keep_recent = match args.get(1) {
+                            Some(raw) => match serde_json::from_str::<Value>(raw) {
+                                Ok(v) => match v.get("keep_recent") {
+                                    None => None,
+                                    Some(val) => match val.as_u64() {
+                                        Some(n) if n > 0 => Some(n as usize),
+                                        _ => {
+                                            return ApiEvent::Error {
+                                                code: ErrorCode::InvalidRequest,
+                                                message: "context compact keep_recent must be a positive integer".to_string(),
+                                            };
+                                        }
+                                    },
+                                },
+                                Err(err) => {
+                                    return ApiEvent::Error {
+                                        code: ErrorCode::InvalidRequest,
+                                        message: format!("invalid context compact payload: {err}"),
+                                    };
+                                }
+                            },
+                            None => None,
+                        };
+                        let Some(outcome) = self.compact_session(session_id, keep_recent).await
+                        else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::UnknownSession,
+                                message: format!("unknown session: {session_id}"),
+                            };
+                        };
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: if outcome.compacted {
+                                format!(
+                                    "compacted {} -> {} tokens in {:.2}ms (anchors preserved: {})",
+                                    outcome.tokens_before,
+                                    outcome.tokens_after,
+                                    outcome.duration_ms,
+                                    outcome.preserved_anchors
+                                )
+                            } else {
+                                "compaction skipped (history already within kept tail)".to_string()
+                            },
+                            data: serde_json::to_value(&outcome).unwrap_or(Value::Null),
+                        }
+                    }
+                    "fuzzy_rank" => {
+                        let Some(raw) = args.get(1) else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: "context fuzzy_rank requires JSON payload in args[1]"
+                                    .to_string(),
+                            };
+                        };
+                        let req: FuzzyRankRequest = match serde_json::from_str(raw) {
+                            Ok(parsed) => parsed,
+                            Err(err) => {
+                                return ApiEvent::Error {
+                                    code: ErrorCode::InvalidRequest,
+                                    message: format!("invalid fuzzy_rank payload: {err}"),
+                                };
+                            }
+                        };
+                        let hits = match rank_candidates_fuzzy(
+                            &req.query,
+                            &req.candidates,
+                            req.limit,
+                        ) {
+                            Ok(hits) => hits,
+                            Err(err) => {
+                                return ApiEvent::Error {
+                                    code: ErrorCode::InvalidRequest,
+                                    message: err,
+                                };
+                            }
+                        };
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!("fuzzy ranked {} candidate hit(s)", hits.len()),
+                            data: serde_json::json!({
+                                "count": hits.len(),
+                                "hits": hits,
+                            }),
+                        }
+                    }
+                    other => ApiEvent::Error {
+                        code: ErrorCode::InvalidRequest,
+                        message: format!("unsupported context subcommand: {other}"),
+                    },
+                }
+            }
+            RuntimeCommand::Memory => {
+                let subcommand = args.first().map(|s| s.as_str()).unwrap_or("normalize");
+                match subcommand {
+                    "normalize" => {
+                        let Some(raw) = args.get(1) else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: "memory normalize requires JSON payload in args[1]"
+                                    .to_string(),
+                            };
+                        };
+                        let req: MemoryNormalizeRequest = match serde_json::from_str(raw) {
+                            Ok(parsed) => parsed,
+                            Err(err) => {
+                                return ApiEvent::Error {
+                                    code: ErrorCode::InvalidRequest,
+                                    message: format!("invalid memory normalize payload: {err}"),
+                                };
+                            }
+                        };
+                        match normalize_memory_payload(&req) {
+                            Ok(normalized) => ApiEvent::RuntimeCommandResult {
+                                session_id: session_id.to_string(),
+                                command,
+                                message: "normalized memory payload".to_string(),
+                                data: serde_json::to_value(&normalized).unwrap_or(Value::Null),
+                            },
+                            Err(err) => ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: err,
+                            },
+                        }
+                    }
+                    other => ApiEvent::Error {
+                        code: ErrorCode::InvalidRequest,
+                        message: format!("unsupported memory subcommand: {other}"),
                     },
                 }
             }
@@ -1157,6 +1353,16 @@ fn default_builtin_tools() -> Vec<SessionToolDefinition> {
         SessionToolDefinition {
             name: "fs_list".to_string(),
             description: "List directory entries through Zain Trusted Core FsGate".to_string(),
+            parameters: empty_obj.clone(),
+        },
+        SessionToolDefinition {
+            name: "search_text".to_string(),
+            description: "Search file contents through Zain Trusted Core DeskGate H-04".to_string(),
+            parameters: empty_obj.clone(),
+        },
+        SessionToolDefinition {
+            name: "find_files".to_string(),
+            description: "Find workspace files through Zain Trusted Core DeskGate H-04".to_string(),
             parameters: empty_obj.clone(),
         },
         SessionToolDefinition {

@@ -119,6 +119,16 @@ export interface NativeEngineServiceShape {
     { readonly data: Record<string, unknown>; readonly message: string },
     NativeEngineError
   >;
+  readonly setContextCap: (
+    sessionId: string,
+    maxContextTokens: number | null,
+  ) => Effect.Effect<
+    { readonly maxContextTokens?: number | null; readonly effectiveBudget: number },
+    NativeEngineError
+  >;
+  readonly compactSession: (
+    sessionId: string,
+  ) => Effect.Effect<{ readonly message: string }, NativeEngineError>;
   /** Fail-closed Core mediation helper proving direct engine mutations cannot bypass Core. */
   readonly dispatchDirectEngineEffect: (
     input: NativeEngineDirectEffectInput,
@@ -448,6 +458,46 @@ export class NativeEngineService extends Context.Service<
                 });
                 receipt = res.receipt;
                 return encodeUnknownJson(res.entries);
+              }
+              case "search_text":
+              case "find_files": {
+                const pathVal = typeof sanitizedArgs.path === "string" ? sanitizedArgs.path : ".";
+                const rawPattern =
+                  typeof sanitizedArgs.pattern === "string"
+                    ? sanitizedArgs.pattern
+                    : typeof sanitizedArgs.query === "string"
+                      ? sanitizedArgs.query
+                      : "";
+                if (input.name === "search_text" && rawPattern.trim().length === 0) {
+                  return yield* new DeskGateError({
+                    code: "invalid_argument",
+                    message: "search_text requires non-empty string 'pattern' or 'query'",
+                  });
+                }
+                const searchType = input.name === "find_files" ? "files" : "content";
+                const maxResults =
+                  typeof sanitizedArgs.max_results === "number" &&
+                  Number.isFinite(sanitizedArgs.max_results)
+                    ? Math.max(1, Math.min(100, Math.floor(sanitizedArgs.max_results)))
+                    : 30;
+                const res = yield* deskGate.startSearch(input.caller, {
+                  path: pathVal,
+                  pattern: rawPattern,
+                  searchType,
+                  maxResults,
+                  ignoreCase: true,
+                  literalSearch: true,
+                  ...(typeof sanitizedArgs.file_pattern === "string"
+                    ? { filePattern: sanitizedArgs.file_pattern }
+                    : {}),
+                  ...authFields,
+                });
+                receipt = res.receipt;
+                return encodeUnknownJson({
+                  results: res.results,
+                  totalResults: res.totalResults,
+                  truncated: res.truncated,
+                });
               }
               case "exec":
               case "shell":
@@ -794,6 +844,31 @@ export class NativeEngineService extends Context.Service<
         return { data: res.data, message: res.message };
       });
 
+      const setContextCap = Effect.fn("NativeEngineService.setContextCap")(function* (
+        sessionId: string,
+        maxContextTokens: number | null,
+      ) {
+        const res = yield* Effect.tryPromise({
+          try: () => client.setContextCap(sessionId, maxContextTokens),
+          catch: (err) =>
+            new NativeEngineError("protocol_error", `setContextCap failed: ${String(err)}`, err),
+        });
+        return {
+          ...(res.max_context_tokens !== undefined
+            ? { maxContextTokens: res.max_context_tokens }
+            : {}),
+          effectiveBudget: res.effective_budget,
+        };
+      });
+
+      const compactSession = Effect.fn("NativeEngineService.compactSession")((sessionId: string) =>
+        Effect.tryPromise({
+          try: () => client.compact(sessionId),
+          catch: (err) =>
+            new NativeEngineError("protocol_error", `compact failed: ${String(err)}`, err),
+        }).pipe(Effect.map((res) => ({ message: res.message }))),
+      );
+
       return {
         endpoint,
         socketPath,
@@ -811,6 +886,8 @@ export class NativeEngineService extends Context.Service<
         sendTurn,
         cancelSession,
         runtimeCommand,
+        setContextCap,
+        compactSession,
         dispatchDirectEngineEffect,
       };
     }),

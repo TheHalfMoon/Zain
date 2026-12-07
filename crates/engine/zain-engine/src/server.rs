@@ -287,6 +287,9 @@ async fn handle_connection(
                 "runtime_commands".to_string(),
                 "swarm_coordinator".to_string(),
                 "advisory_failover".to_string(),
+                "compaction".to_string(),
+                "context_cap".to_string(),
+                "fuzzy_rerank".to_string(),
             ],
         },
     );
@@ -496,6 +499,38 @@ async fn dispatch_authenticated_request(
         ApiRequest::Cancel { session_id } => match state.cancel_session(&session_id).await {
             Ok(()) => ApiEvent::Ok,
             Err((code, message)) => ApiEvent::Error { code, message },
+        },
+        ApiRequest::SetContextCap {
+            session_id,
+            max_context_tokens,
+        } => match state.set_context_cap(&session_id, max_context_tokens).await {
+            Some((resolved_cap, effective_budget)) => ApiEvent::ContextCapChanged {
+                session_id,
+                max_context_tokens: resolved_cap,
+                effective_budget,
+            },
+            None => ApiEvent::Error {
+                code: ErrorCode::UnknownSession,
+                message: format!("unknown session: {session_id}"),
+            },
+        },
+        ApiRequest::Compact { session_id } => match state.compact_session(&session_id, None).await
+        {
+            Some(outcome) => ApiEvent::Compacted {
+                session_id,
+                message: if outcome.compacted {
+                    format!(
+                        "compacted {} -> {} tokens in {:.2}ms",
+                        outcome.tokens_before, outcome.tokens_after, outcome.duration_ms
+                    )
+                } else {
+                    "compaction skipped (history already within kept tail)".to_string()
+                },
+            },
+            None => ApiEvent::Error {
+                code: ErrorCode::UnknownSession,
+                message: format!("unknown session: {session_id}"),
+            },
         },
         ApiRequest::RuntimeCommand {
             session_id,

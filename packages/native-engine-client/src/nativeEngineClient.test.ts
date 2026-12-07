@@ -222,6 +222,25 @@ describe("@thehalfmoon/native-engine-client", () => {
           models: ["claude-sonnet-4-5"],
           current: "claude-sonnet-4-5",
         });
+      } else if (req.req === "set_context_cap") {
+        push({
+          v: 1,
+          reply_to: id,
+          ev: "context_cap_changed",
+          session_id: String(req.session_id),
+          max_context_tokens:
+            typeof req.max_context_tokens === "number" ? req.max_context_tokens : null,
+          effective_budget:
+            typeof req.max_context_tokens === "number" ? req.max_context_tokens : 200_000,
+        });
+      } else if (req.req === "compact") {
+        push({
+          v: 1,
+          reply_to: id,
+          ev: "compacted",
+          session_id: String(req.session_id),
+          message: "compacted 128000 -> 4200 tokens in 3.20ms",
+        });
       }
     };
 
@@ -234,6 +253,12 @@ describe("@thehalfmoon/native-engine-client", () => {
 
     const models = await client.listModels("sess-1");
     expect(models.models).toEqual(["claude-sonnet-4-5"]);
+
+    const cap = await client.setContextCap("sess-1", 128_000);
+    expect(cap.effective_budget).toBe(128_000);
+
+    const compacted = await client.compact("sess-1");
+    expect(compacted.message).toContain("compacted");
 
     await expect(client.runtimeCommand("sess-1", "skills")).rejects.toMatchObject({
       code: "protocol_error",

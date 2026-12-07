@@ -14,7 +14,9 @@
 
 pub mod auth;
 pub mod config;
+pub mod context;
 pub mod routing;
+pub mod search_rank;
 pub mod server;
 pub mod state;
 pub mod swarm;

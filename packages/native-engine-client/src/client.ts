@@ -413,6 +413,24 @@ export class ZainEngineClient {
     return this.requestOrThrow({ req: "list_models", session_id: sessionId }, "models");
   }
 
+  async setContextCap(
+    sessionId: string,
+    maxContextTokens: number | null,
+  ): Promise<Extract<ServerFrame, { ev: "context_cap_changed" }>> {
+    return this.requestOrThrow(
+      {
+        req: "set_context_cap",
+        session_id: sessionId,
+        max_context_tokens: maxContextTokens,
+      },
+      "context_cap_changed",
+    );
+  }
+
+  async compact(sessionId: string): Promise<Extract<ServerFrame, { ev: "compacted" }>> {
+    return this.requestOrThrow({ req: "compact", session_id: sessionId }, "compacted");
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;

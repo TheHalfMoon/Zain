@@ -149,6 +149,12 @@ export type ApiRequest =
     }
   | { readonly req: "cancel"; readonly session_id: string }
   | {
+      readonly req: "set_context_cap";
+      readonly session_id: string;
+      readonly max_context_tokens?: number | null;
+    }
+  | { readonly req: "compact"; readonly session_id: string }
+  | {
       readonly req: "runtime_command";
       readonly session_id: string;
       readonly command: RuntimeCommand;
@@ -214,6 +220,13 @@ export type ApiEvent =
       readonly message: string;
     }
   | { readonly ev: "turn_done"; readonly session_id: string }
+  | {
+      readonly ev: "context_cap_changed";
+      readonly session_id: string;
+      readonly max_context_tokens?: number | null;
+      readonly effective_budget: number;
+    }
+  | { readonly ev: "compacted"; readonly session_id: string; readonly message: string }
   | {
       readonly ev: "runtime_command_result";
       readonly session_id: string;
