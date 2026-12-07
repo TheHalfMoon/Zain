@@ -77,17 +77,17 @@ pub fn record_session_edit(dir: &Path, id: &str, delta: SessionEditStats) -> std
     file.write_all(&serde_json::to_vec(&stats)?)?;
     file.sync_all()?;
     drop(file);
+    #[cfg(windows)]
     if let Err(err) = std::fs::rename(&tmp, &path) {
-        #[cfg(windows)]
         if err.kind() == std::io::ErrorKind::AlreadyExists || path.exists() {
             let _ = std::fs::remove_file(&path);
             std::fs::rename(&tmp, &path)?;
         } else {
             return Err(err);
         }
-        #[cfg(not(windows))]
-        return Err(err);
     }
+    #[cfg(not(windows))]
+    std::fs::rename(&tmp, &path)?;
     Ok(())
 }
 

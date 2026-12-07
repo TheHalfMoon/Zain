@@ -5,38 +5,38 @@
 
 ## 1. Qualified R1 Provider × Operation Surface (`18 §4`)
 
-| Cell ID      | Provider | Status     | Qualified Operation                                                | Evidence Reference                                          |
-| ------------ | -------- | ---------- | ------------------------------------------------------------------ | ----------------------------------------------------------- |
-| `PEM-CLA-01` | claude   | `PASS`     | Claude file read and edit (PreToolUse)                             | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-CLA-02` | claude   | `PASS`     | Claude Bash launch (PreToolUse)                                    | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-CLA-03` | claude   | `PASS`     | Claude WebFetch/WebSearch (PreToolUse)                             | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-CLA-04` | claude   | `PASS`     | Claude Zain MCP tool calls (PreToolUse)                            | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-CLA-05` | claude   | `PASS`     | Claude subagent inherited tool checks (PreToolUse)                 | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-CDX-01` | codex    | `PASS`     | Codex command execution approval (untrusted policy)                | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-CDX-02` | codex    | `PASS`     | Codex file change / patch approval                                 | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-CDX-03` | codex    | `PASS`     | Codex permission escalation approval                               | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-CDX-04` | codex    | `PASS`     | Codex repeated command re-approval without cache                   | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-CDX-05` | codex    | `PASS`     | Codex approval response normalization (no session allowance)       | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-CDX-06` | codex    | `PASS`     | Codex isolated CODEX_HOME and MCP config                           | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-ACP-01` | acp      | `PASS`     | ACP fs/* client methods via Core                                   | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-ACP-02` | acp      | `PASS`     | ACP terminal/create launch via Core                                | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-ACP-03` | acp      | `PASS`     | ACP session/request_permission without client cache                | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
-| `PEM-GEN-01` | claude   | `PASS`     | Core grant revocation stops execution and restarts cached sessions | `apps/server/src/security/Wave2C4GrantLifecycle.test.ts`    |
-| `PEM-GEN-02` | codex    | `PASS`     | Core grant expiry enforced on dispatch                             | `apps/server/src/security/Wave2C4GrantLifecycle.test.ts`    |
-| `PEM-GEN-03` | acp      | `PASS`     | Core restart fencing epoch invalidates prior grants                | `apps/server/src/security/Wave2C4GrantLifecycle.test.ts`    |
-| `PEM-GEN-04` | claude   | `PASS`     | One-time (once) grant consumed after single dispatch               | `apps/server/src/security/Wave2C4GrantLifecycle.test.ts`    |
-| `EXCLUDED`   | opencode | `EXCLUDED` | All operations (untrusted worker until C-24 in R2)                 | `18 §4`                                                     |
-| `EXCLUDED`   | pi       | `EXCLUDED` | All operations (untrusted worker until C-24 in R2)                 | `18 §4`                                                     |
+| Cell ID | Provider | Status | Qualified Operation | Evidence Reference |
+|---|---|---|---|---|
+| `PEM-CLA-01` | claude | `PASS` | Claude file read and edit (PreToolUse) | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-CLA-02` | claude | `PASS` | Claude Bash launch (PreToolUse) | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-CLA-03` | claude | `PASS` | Claude WebFetch/WebSearch (PreToolUse) | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-CLA-04` | claude | `PASS` | Claude Zain MCP tool calls (PreToolUse) | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-CLA-05` | claude | `PASS` | Claude subagent inherited tool checks (PreToolUse) | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-CDX-01` | codex | `PASS` | Codex command execution approval (untrusted policy) | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-CDX-02` | codex | `PASS` | Codex file change / patch approval | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-CDX-03` | codex | `PASS` | Codex permission escalation approval | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-CDX-04` | codex | `PASS` | Codex repeated command re-approval without cache | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-CDX-05` | codex | `PASS` | Codex approval response normalization (no session allowance) | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-CDX-06` | codex | `PASS` | Codex isolated CODEX_HOME and MCP config | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-ACP-01` | acp | `PASS` | ACP fs/* client methods via Core | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-ACP-02` | acp | `PASS` | ACP terminal/create launch via Core | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-ACP-03` | acp | `PASS` | ACP session/request_permission without client cache | `apps/server/src/security/Wave2B2c2S2TaggingAndB13.test.ts` |
+| `PEM-GEN-01` | claude | `PASS` | Core grant revocation stops execution and restarts cached sessions | `apps/server/src/security/Wave2C4GrantLifecycle.test.ts` |
+| `PEM-GEN-02` | codex | `PASS` | Core grant expiry enforced on dispatch | `apps/server/src/security/Wave2C4GrantLifecycle.test.ts` |
+| `PEM-GEN-03` | acp | `PASS` | Core restart fencing epoch invalidates prior grants | `apps/server/src/security/Wave2C4GrantLifecycle.test.ts` |
+| `PEM-GEN-04` | claude | `PASS` | One-time (once) grant consumed after single dispatch | `apps/server/src/security/Wave2C4GrantLifecycle.test.ts` |
+| `EXCLUDED` | opencode | `EXCLUDED` | All operations (untrusted worker until C-24 in R2) | `18 §4` |
+| `EXCLUDED` | pi | `EXCLUDED` | All operations (untrusted worker until C-24 in R2) | `18 §4` |
 
 ## 2. Subsystem Qualification Evidence (`21 §3` Clauses 4–8)
 
-| Clause             | Subsystem                          | Qualified | Evidence Reference                                                 |
-| ------------------ | ---------------------------------- | --------- | ------------------------------------------------------------------ |
-| Outcomes (17 §1)   | Reconciliation contracts           | `true`    | `apps/server/src/security/Wave2C4RecoveryHarness.test.ts`          |
-| Coverage (17 §2)   | Shell/descendant UNKNOWN tracking  | `true`    | `apps/server/src/security/Wave2C1PolicyAndCoverage.test.ts`        |
-| Ledger (17 §5)     | Hash chain & external anchors      | `true`    | `apps/server/src/security/Wave2C3InboxAndLedgerAnchor.test.ts`     |
-| Browser (R1)       | Agent browser access blocked       | `true`    | `apps/server/src/security/Wave2B2c1ContainmentAndGuards.test.ts`   |
-| Review (K-04/K-08) | Snapshot-isolated delegated review | `true`    | `apps/server/src/review/Wave2C6CodeReviewCoreAndDelegated.test.ts` |
+| Clause | Subsystem | Qualified | Evidence Reference |
+|---|---|---|---|
+| Outcomes (17 §1) | Reconciliation contracts | `true` | `apps/server/src/security/Wave2C4RecoveryHarness.test.ts` |
+| Coverage (17 §2) | Shell/descendant UNKNOWN tracking | `true` | `apps/server/src/security/Wave2C1PolicyAndCoverage.test.ts` |
+| Ledger (17 §5) | Hash chain & external anchors | `true` | `apps/server/src/security/Wave2C3InboxAndLedgerAnchor.test.ts` |
+| Browser (R1) | Agent browser access blocked | `true` | `apps/server/src/security/Wave2B2c1ContainmentAndGuards.test.ts` |
+| Review (K-04/K-08) | Snapshot-isolated delegated review | `true` | `apps/server/src/review/Wave2C6CodeReviewCoreAndDelegated.test.ts` |
 
 ## 3. Canonical Bounded-Claims Statements by Active Approval Level (`17 §4.5` & `21 §3`)
 
