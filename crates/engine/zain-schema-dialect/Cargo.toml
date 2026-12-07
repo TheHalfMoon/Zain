@@ -1,0 +1,26 @@
+[package]
+name = "zain-schema-dialect"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "zain_schema_dialect"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+
+[features]
+# Exposes the per-thread quirk-store redirect so integration tests (which see
+# the crate as an external dependency) can isolate themselves from the real
+# ~/.zain store.
+test-support = []
+
+[dev-dependencies]
+tempfile = "3"
+zain-schema-dialect = { path = ".", features = ["test-support"] }
+
+[lints]
+workspace = true

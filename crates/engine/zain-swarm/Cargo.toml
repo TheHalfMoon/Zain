@@ -1,0 +1,12 @@
+[package]
+name = "zain-swarm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+zain-plan = { path = "../zain-plan" }
+serde = { version = "=1.0.229", features = ["derive"] }
+
+[lints]
+workspace = true

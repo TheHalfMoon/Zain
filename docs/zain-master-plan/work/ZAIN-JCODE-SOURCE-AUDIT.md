@@ -5,7 +5,7 @@
 **Donor Source:** `https://github.com/1jehuang/jcode`
 **Pinned Donor Commit:** `ac93e870127dbe67ce4583a62c7759156e264656` (`2026-12-07T09:08:41Z`, Cargo workspace `1.5.0`, tag `v1.4.0`)
 **Archive Verification:** `D:\zain-build\donors\jcode-ac93e870127d.tar.gz` (`185,992,108` bytes, SHA-256 `c04ff22f820fea3d2733637fea00bee374b5b1dd31efec4c24ffcc7a95a27773`)
-**License:** MIT (`Copyright (c) 2025 Jeremy Huang`), verbatim preserved at [`LICENSE`](file:///D:/Zain-Dev/THIRD_PARTY/jcode/LICENSE)
+**License:** MIT (`Copyright (c) 2025 Jeremy Huang`), verbatim preserved at [`LICENSE`](file:///D:/Zain-Dev/third_party/jcode/LICENSE)
 
 ---
 

@@ -26,8 +26,8 @@ This document formally admits the **audited lean pure-Rust domain foundation sub
 | Archive SHA-256                    | `c04ff22f820fea3d2733637fea00bee374b5b1dd31efec4c24ffcc7a95a27773`                       |
 | Upstream License                   | `MIT License`                                                                            |
 | Copyright Holder                   | `Copyright (c) 2025 Jeremy Huang`                                                        |
-| Zain Verbatim Notice File          | [`THIRD_PARTY/jcode/LICENSE`](file:///D:/Zain-Dev/THIRD_PARTY/jcode/LICENSE)             |
-| Zain Provenance File               | [`THIRD_PARTY/jcode/PROVENANCE.md`](file:///D:/Zain-Dev/THIRD_PARTY/jcode/PROVENANCE.md) |
+| Zain Verbatim Notice File          | [`third_party/jcode/LICENSE`](file:///D:/Zain-Dev/third_party/jcode/LICENSE)             |
+| Zain Provenance File               | [`third_party/jcode/PROVENANCE.md`](file:///D:/Zain-Dev/third_party/jcode/PROVENANCE.md) |
 | Zain Project License Compatibility | Zain (`apps/server/package.json`) is `MIT` — 100% compatible                             |
 
 ---
@@ -38,7 +38,7 @@ This document formally admits the **audited lean pure-Rust domain foundation sub
 2. **Trusted Core Invariant Gate (`ADR-007`):** `crates/core` (`zain-core`) MUST remain `#![forbid(unsafe_code)]` at crate CLI/entry level, zero-`tokio`, zero-HTTP, and sole Policy Decision Point + Ledger + `FsGate` + `ProcessHost`.
 3. **Single Authority Gate (`ADR-004`):** `apps/server` (`orchestration-v2` + `statev2.sqlite`) and `crates/core` (`LedgerStore`) remain the single durable sources of truth. Competing session/mission SQLite stores (`jcode-storage` / `jcode-base`) are forbidden.
 4. **Provider Neutrality & Local-First Gate (`ADR-Z02`, `ADR-006`):** Hardcoded upstream model defaults, silent cloud fallbacks, and local ONNX embedding pipelines (`jcode-embedding`) are stripped/rejected. Zain Model Gateway data-class routing (`Z-11`) and `rg` + `web-tree-sitter` + FTS5 local index (`Z-28`) remain authoritative.
-5. **Rebranding & Provenance Gate:** Every admitted crate uses `crates/engine/zain-*` package naming, `ZAIN_ENGINE_*` / `ZAIN_HARNESS_*` environment variables, and retains MIT attribution in `THIRD_PARTY/jcode/` plus crate headers. Product-facing `jcode` identifiers are scrubbed and verified by CI check.
+5. **Rebranding & Provenance Gate:** Every admitted crate uses `crates/engine/zain-*` package naming, `ZAIN_ENGINE_*` / `ZAIN_HARNESS_*` environment variables, and retains MIT attribution in `third_party/jcode/` plus crate headers. Product-facing `jcode` identifiers are scrubbed and verified by CI check.
 6. **Hardware & Disk Safety Gate (`3.478 GB` free `D:\`):** Admitted closures must keep incremental Cargo build overhead `< 600 MB`, introduce no duplicate `links = "sqlite3"` version (`rusqlite` stays `=0.43.0`), and require zero undocumented `unsafe` blocks on Windows 11 x64.
 
 ---

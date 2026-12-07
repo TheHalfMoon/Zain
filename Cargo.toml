@@ -1,3 +1,30 @@
 [workspace]
 resolver = "2"
-members = ["crates/contracts", "crates/core", "native/resource-monitor"]
+members = [
+  "crates/contracts",
+  "crates/core",
+  "native/resource-monitor",
+  "crates/engine/zain-fuzzy",
+  "crates/engine/zain-plan",
+  "crates/engine/zain-swarm",
+  "crates/engine/zain-message-types",
+  "crates/engine/zain-session-types",
+  "crates/engine/zain-tool-types",
+  "crates/engine/zain-compaction",
+  "crates/engine/zain-task-types",
+  "crates/engine/zain-memory-types",
+  "crates/engine/zain-usage-types",
+  "crates/engine/zain-schema-dialect",
+  "crates/engine/zain-provider-metadata",
+  "crates/engine/zain-command-risk",
+  "crates/engine/zain-agent-runtime",
+  "crates/engine/zain-tool-core",
+  "crates/engine/zain-transport",
+  "crates/engine/zain-harness-api",
+]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"

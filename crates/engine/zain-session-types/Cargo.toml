@@ -1,0 +1,15 @@
+[package]
+name = "zain-session-types"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+zain-message-types = { path = "../zain-message-types" }
+memchr = "2"
+serde = { version = "=1.0.229", features = ["derive", "rc"] }
+
+
+[lints]
+workspace = true
