@@ -112,6 +112,7 @@ import {
   PersistChatAttachmentsInput,
   PersistChatAttachmentsResult,
 } from "./chatAttachment.ts";
+import { NativeEngineInspectInput, NativeEngineInspectResult } from "./nativeEngine.ts";
 import {
   ModelGatewayListRoutesInput,
   ModelGatewayListRoutesResult,
@@ -450,6 +451,8 @@ export const WS_METHODS = {
   modelGatewayListRoutes: "modelGateway.listRoutes",
   /** Z-11: probe a local OpenAI-compatible route (Settings Probe action). */
   modelGatewayProbeRoute: "modelGateway.probeRoute",
+  /** Wave J-5: inspect headless Native Engine status, Swarm DAG, and Context/Autonomy snapshot. */
+  nativeEngineInspect: "nativeEngine.inspect",
 
   providerUploadFeedback: "provider.uploadFeedback",
   providerAuthStart: "provider.auth.start",
@@ -1458,6 +1461,12 @@ const WsModelGatewayProbeRouteRpc = Rpc.make(WS_METHODS.modelGatewayProbeRoute, 
   error: Schema.Union([ModelGatewayProbeRouteError, EnvironmentAuthorizationError]),
 });
 
+const WsNativeEngineInspectRpc = Rpc.make(WS_METHODS.nativeEngineInspect, {
+  payload: NativeEngineInspectInput,
+  success: NativeEngineInspectResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsMcpAppsUpdateModelContextRpc = Rpc.make(WS_METHODS.mcpAppsUpdateModelContext, {
   payload: McpAppUpdateModelContextInput,
   error: Schema.Union([McpAppRequestError, EnvironmentAuthorizationError]),
@@ -2182,6 +2191,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpAppsUpdateModelContextRpc,
   WsModelGatewayListRoutesRpc,
   WsModelGatewayProbeRouteRpc,
+  WsNativeEngineInspectRpc,
   WsProviderUploadFeedbackRpc,
   WsSubscribeVcsStatusRpc,
   WsSubscribeWorktreeSetupRpc,

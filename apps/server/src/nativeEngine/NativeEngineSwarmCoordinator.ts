@@ -23,6 +23,10 @@ import {
   type TaskCapabilityNeed,
 } from "../modelGateway/ModelRouteRegistry.ts";
 import type { RoleRouteCandidate } from "../modelGateway/RoleRoutePinning.ts";
+import {
+  recordNativeEngineSwarmPlan,
+  updateNativeEngineSwarmNode,
+} from "./NativeEngineInspector.ts";
 import { NativeEngineError, NativeEngineService } from "./NativeEngineService.ts";
 
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -178,8 +182,21 @@ export const submitSwarmPlan = Effect.fn("NativeEngineSwarmCoordinator.submitSwa
       command: "swarm",
       args: ["plan", payload],
     });
+    const version = Number(res.data.version ?? 0);
+    recordNativeEngineSwarmPlan({
+      version,
+      nodes: input.items.map((item) => ({
+        id: item.id,
+        content: item.content,
+        status: "pending",
+        priority: item.priority ?? "medium",
+        blockedBy: [...(item.blocked_by ?? [])],
+        fileScope: [...(item.file_scope ?? [])],
+        ...(item.subsystem !== undefined ? { subsystem: item.subsystem } : {}),
+      })),
+    });
     return {
-      version: Number(res.data.version ?? 0),
+      version,
       dispatchableIds: readStringArray(res.data.dispatchable_ids),
       conflictDeferredIds: readStringArray(res.data.conflict_deferred_ids),
       graph: res.data.graph as Record<string, unknown>,
@@ -237,6 +254,14 @@ export const spawnSwarmWorker = Effect.fn("NativeEngineSwarmCoordinator.spawnSwa
       );
     }
 
+    if (input.taskId !== undefined) {
+      updateNativeEngineSwarmNode({
+        taskId: input.taskId,
+        status: "in_progress",
+        assignedTo: workerSessionId,
+      });
+    }
+
     return {
       workerSessionId,
       parentSessionId: readOptionalString(res.data.parent_session_id),
@@ -262,10 +287,18 @@ export const completeSwarmTask = Effect.fn("NativeEngineSwarmCoordinator.complet
       command: "swarm",
       args: ["complete", payload],
     });
+    const taskId = readOptionalString(res.data.task_id) ?? input.taskId;
+    const status = readOptionalString(res.data.status) ?? input.status ?? "completed";
+    const workerSessionId = readOptionalString(res.data.worker_session_id);
+    updateNativeEngineSwarmNode({
+      taskId,
+      status,
+      ...(workerSessionId !== undefined ? { assignedTo: workerSessionId } : {}),
+    });
     return {
-      taskId: readOptionalString(res.data.task_id) ?? input.taskId,
-      status: readOptionalString(res.data.status) ?? input.status ?? "completed",
-      workerSessionId: readOptionalString(res.data.worker_session_id),
+      taskId,
+      status,
+      workerSessionId,
       dispatchableIds: readStringArray(res.data.dispatchable_ids),
       conflictDeferredIds: readStringArray(res.data.conflict_deferred_ids),
     };

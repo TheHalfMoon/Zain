@@ -27,6 +27,7 @@ export type RuntimeCommand =
   | "memory"
   | "swarm"
   | "agents"
+  | "autonomy"
   | "subagent_model"
   | "autoreview"
   | "autojudge"

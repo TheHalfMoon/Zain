@@ -106,6 +106,7 @@ import {
 import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
+import { getNativeEngineStatusSnapshot } from "./nativeEngine/NativeEngineInspector.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ModelRouteGate from "./modelGateway/ModelRouteGate.ts";
 import * as ServerConfig from "./config.ts";
@@ -2514,6 +2515,8 @@ export const layerWsRpc = (
                   ),
             ),
           ),
+        [WS_METHODS.nativeEngineInspect]: (input) =>
+          Effect.sync(() => getNativeEngineStatusSnapshot(input.sessionId)),
         [WS_METHODS.peerLinksList]: (_input) =>
           peerLinks.list.pipe(Effect.map((links) => ({ links }))),
         [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),

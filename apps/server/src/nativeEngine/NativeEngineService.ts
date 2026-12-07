@@ -20,7 +20,9 @@ import {
   type SessionInfo,
 } from "@thehalfmoon/native-engine-client";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -28,6 +30,12 @@ import * as Schema from "effect/Schema";
 import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
 import { ProcessHost, type ContainedProcessHandle } from "../process/ProcessHost.ts";
 import { recordGrantUsage, registerAdapterGrantInvalidator } from "../security/GrantLifecycle.ts";
+import { resolveDeskGateShell, type ResolvedDeskGateShell } from "../terminal/shellResolve.ts";
+import {
+  parseAutonomySummaryFromRuntimeData,
+  recordNativeEngineDaemonState,
+  recordNativeEngineSessionSnapshot,
+} from "./NativeEngineInspector.ts";
 import { resolveZainEnginePath, ZainEnginePathError } from "./resolveZainEnginePath.ts";
 
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -40,7 +48,8 @@ export type NativeEngineErrorCode =
   | "core_denied"
   | "stale_epoch"
   | "protocol_error"
-  | "timeout";
+  | "timeout"
+  | "verification_failed";
 
 export class NativeEngineError extends Error {
   readonly code: NativeEngineErrorCode;
@@ -86,6 +95,9 @@ export interface NativeEngineDirectEffectInput {
   readonly target: string;
   readonly content?: string | undefined;
   readonly command?: string | undefined;
+  readonly cwd?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly waitForExit?: boolean | undefined;
   readonly auth?: DeskGateEffectAuth | undefined;
 }
 
@@ -130,15 +142,36 @@ export interface NativeEngineServiceShape {
     sessionId: string,
   ) => Effect.Effect<{ readonly message: string }, NativeEngineError>;
   /** Fail-closed Core mediation helper proving direct engine mutations cannot bypass Core. */
-  readonly dispatchDirectEngineEffect: (
-    input: NativeEngineDirectEffectInput,
-  ) => Effect.Effect<{ readonly receipt: DeskGateReceipt }, NativeEngineError>;
+  readonly dispatchDirectEngineEffect: (input: NativeEngineDirectEffectInput) => Effect.Effect<
+    {
+      readonly receipt: DeskGateReceipt;
+      readonly process?: {
+        readonly sessionId: string;
+        readonly shell: string;
+        readonly state: string;
+        readonly exitCode: number | null;
+        readonly output: string;
+      };
+    },
+    NativeEngineError
+  >;
 }
 
 interface ActiveTurnState {
   readonly sessionId: string;
   stale: boolean;
   staleReason?: string | undefined;
+}
+
+function wrapOneShotExitCommand(command: string, shellKind: ResolvedDeskGateShell["kind"]): string {
+  const trimmed = command.replace(/[\r\n]+$/u, "").trim();
+  if (shellKind === "pwsh" || shellKind === "powershell") {
+    return `$global:LASTEXITCODE = $null; ${trimmed}; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE } elseif ($?) { exit 0 } else { exit 1 }`;
+  }
+  if (shellKind === "cmd") {
+    return `(${trimmed}) && exit 0 || exit 1`;
+  }
+  return `{ ${trimmed}; }; exit $?`;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -335,9 +368,21 @@ export class NativeEngineService extends Context.Service<
           }),
       });
 
+      const initialMediationEnforced = yield* coreBridge.isMediationEnforced;
+      const initialFencingEpoch = yield* coreBridge.fencingEpoch;
+      recordNativeEngineDaemonState({
+        daemonRunning: true,
+        engineBinaryFound: true,
+        coreMediationEnforced: initialMediationEnforced,
+        fencingEpoch: initialFencingEpoch,
+        env,
+        platform,
+      });
+
       yield* Effect.addFinalizer(() =>
         Effect.promise(async () => {
           unregisterGrantInvalidator();
+          recordNativeEngineDaemonState({ daemonRunning: false });
           await cleanupProcessAndSocket(client);
         }),
       );
@@ -603,7 +648,17 @@ export class NativeEngineService extends Context.Service<
             try: () => client.createSession(options),
             catch: (err) =>
               new NativeEngineError("protocol_error", `createSession failed: ${String(err)}`, err),
-          }),
+          }).pipe(
+            Effect.tap((session) =>
+              Effect.sync(() => {
+                recordNativeEngineSessionSnapshot({
+                  sessionId: session.session_id,
+                  ...(session.title !== undefined ? { title: session.title } : {}),
+                  status: session.status,
+                });
+              }),
+            ),
+          ),
       );
 
       const listSessions = Effect.fn("NativeEngineService.listSessions")(
@@ -815,10 +870,37 @@ export class NativeEngineService extends Context.Service<
             );
           return { receipt: res.receipt };
         }
+        const rawCommand = input.command ?? input.target;
+        const oneShotRequestedShell = platform === "win32" ? (env.ComSpec ?? "cmd.exe") : undefined;
+        const resolvedShell =
+          input.waitForExit === true
+            ? yield* Effect.try({
+                try: () =>
+                  resolveDeskGateShell({
+                    requestedShell: oneShotRequestedShell,
+                    platform,
+                    env,
+                  }),
+                catch: (err) =>
+                  new NativeEngineError(
+                    "verification_failed",
+                    `Failed to resolve verification shell: ${err instanceof Error ? err.message : String(err)}`,
+                    err,
+                  ),
+              })
+            : null;
+        const launchCommand =
+          resolvedShell !== null
+            ? wrapOneShotExitCommand(rawCommand, resolvedShell.kind)
+            : rawCommand;
+        const waitTimeoutMs = input.timeoutMs ?? 5_000;
+
         const res = yield* deskGate
           .startProcess(input.caller, {
-            command: input.command ?? input.target,
-            timeoutMs: 5_000,
+            command: launchCommand,
+            timeoutMs: waitTimeoutMs,
+            ...(resolvedShell !== null ? { shell: resolvedShell.shell } : {}),
+            ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
             ...input.auth,
           })
           .pipe(
@@ -828,7 +910,75 @@ export class NativeEngineService extends Context.Service<
               return new NativeEngineError(code, err.message, err);
             }),
           );
-        return { receipt: res.receipt };
+
+        let procState: string = res.state;
+        let procExitCode: number | null = res.exitCode;
+        let procOutput: string = res.output;
+
+        if (input.waitForExit === true) {
+          let nowMs = yield* Clock.currentTimeMillis;
+          const deadline = nowMs + waitTimeoutMs;
+          while (procState !== "exited" && nowMs < deadline) {
+            const remainingMs = Math.max(50, Math.min(500, deadline - nowMs));
+            const poll = yield* deskGate
+              .readProcessOutput(input.caller, {
+                sessionId: res.sessionId,
+                timeoutMs: remainingMs,
+              })
+              .pipe(
+                Effect.mapError((err) => {
+                  const code: NativeEngineErrorCode =
+                    err.code === "core_unavailable" ? "core_unavailable" : "core_denied";
+                  return new NativeEngineError(code, err.message, err);
+                }),
+              );
+            procState = poll.state;
+            procExitCode = poll.exitCode;
+            if (poll.output.length > 0) {
+              procOutput = poll.output;
+            }
+            nowMs = yield* Clock.currentTimeMillis;
+            if (procState !== "exited" && nowMs < deadline) {
+              yield* Effect.sleep(Duration.millis(40));
+              nowMs = yield* Clock.currentTimeMillis;
+            }
+          }
+
+          if (procState !== "exited") {
+            yield* deskGate
+              .forceTerminate(input.caller, {
+                sessionId: res.sessionId,
+                ...input.auth,
+              })
+              .pipe(Effect.ignore);
+            return yield* Effect.fail(
+              new NativeEngineError(
+                "timeout",
+                `Verification command did not exit within ${waitTimeoutMs} ms (state=${procState})`,
+              ),
+            );
+          }
+
+          if (procExitCode !== 0) {
+            return yield* Effect.fail(
+              new NativeEngineError(
+                "verification_failed",
+                `Verification process exited with non-zero status ${String(procExitCode)}`,
+              ),
+            );
+          }
+        }
+
+        return {
+          receipt: res.receipt,
+          process: {
+            sessionId: res.sessionId,
+            shell: res.shell,
+            state: procState,
+            exitCode: procExitCode,
+            output: procOutput,
+          },
+        };
       });
 
       const runtimeCommand = Effect.fn("NativeEngineService.runtimeCommand")(function* (input: {
@@ -841,6 +991,40 @@ export class NativeEngineService extends Context.Service<
           catch: (err) =>
             new NativeEngineError("protocol_error", `runtimeCommand failed: ${String(err)}`, err),
         });
+        if (input.command === "context") {
+          const subcommand = input.args?.[0] ?? "status";
+          if (subcommand === "status") {
+            recordNativeEngineSessionSnapshot({
+              sessionId: input.sessionId,
+              tokensEstimate: Number(res.data.tokens_estimate ?? 0),
+              effectiveBudget: Number(res.data.effective_budget ?? 128_000),
+              utilizationPct: Number(res.data.utilization_pct ?? 0),
+              compactionCount: Number(res.data.compaction_count ?? 0),
+              preservedAnchors: Number(res.data.preserved_anchors ?? 0),
+            });
+          } else if (subcommand === "compact") {
+            recordNativeEngineSessionSnapshot({
+              sessionId: input.sessionId,
+              tokensEstimate: Number(res.data.tokens_after ?? 0),
+              ...(typeof res.data.preserved_anchors === "number"
+                ? { preservedAnchors: res.data.preserved_anchors }
+                : {}),
+            });
+          }
+        } else if (input.command === "autonomy") {
+          const subcommand = input.args?.[0] ?? "status";
+          if (
+            subcommand === "status" ||
+            subcommand === "set_plan" ||
+            subcommand === "record_verification" ||
+            subcommand === "gate_approval"
+          ) {
+            recordNativeEngineSessionSnapshot({
+              sessionId: input.sessionId,
+              autonomy: parseAutonomySummaryFromRuntimeData(res.data),
+            });
+          }
+        }
         return { data: res.data, message: res.message };
       });
 

@@ -152,7 +152,9 @@ export const fuzzyRankCandidates = Effect.fn("NativeEngineContextSearch.fuzzyRan
 export const retrieveEngineContext = Effect.fn("NativeEngineContextSearch.retrieveEngineContext")(
   function* (input: RetrieveEngineContextInput) {
     const deskGate = yield* DeskGateHost;
-    const limit = Math.max(1, Math.min(50, input.limit ?? 10));
+    const rawLimit =
+      typeof input.limit === "number" && Number.isFinite(input.limit) ? input.limit : 10;
+    const limit = Math.max(1, Math.min(50, Math.floor(rawLimit)));
 
     // Step 1: Prefilter workspace files through H-04 Core-mediated DeskGate search.
     const searchRes = yield* deskGate.startSearch(input.caller, {

@@ -1401,6 +1401,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:model-gateway:probe-route",
       tag: WS_METHODS.modelGatewayProbeRoute,
     }),
+    inspectNativeEngine: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:native-engine:inspect",
+      tag: WS_METHODS.nativeEngineInspect,
+    }),
     refreshProviders: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:refresh-providers",
       tag: WS_METHODS.serverRefreshProviders,

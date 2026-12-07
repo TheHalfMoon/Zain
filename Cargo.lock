@@ -1480,6 +1480,8 @@ dependencies = [
  "zain-provider-core",
  "zain-session-types",
  "zain-swarm",
+ "zain-task-types",
+ "zain-todo-policy",
  "zain-transport",
  "zain-usage-types",
 ]
@@ -1593,6 +1595,16 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "zain-todo-policy"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "zain-task-types",
 ]
 
 [[package]]

@@ -242,8 +242,9 @@ fn collect_unique_anchors(messages: &[Message]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut anchor_lines = Vec::new();
 
-    for msg in messages {
-        if msg.content.len() == 1
+    for (idx, msg) in messages.iter().enumerate() {
+        if idx == 0
+            && msg.content.len() == 1
             && let Some(ContentBlock::Text { text, .. }) = msg.content.first()
             && let Some((_, prior_anchors)) = unwrap_previous_compacted_summary(text)
         {
@@ -476,5 +477,39 @@ mod tests {
                 outcome.duration_ms
             );
         }
+    }
+
+    #[test]
+    fn preserves_core_effect_anchors_in_non_leading_messages_with_summary_heading() {
+        let mut history = Vec::new();
+        history.push(HistoryMessage {
+            response_stats: None,
+            role: "user".to_string(),
+            content: "initial ask".to_string(),
+            tool: None,
+        });
+        history.push(HistoryMessage {
+            response_stats: None,
+            role: "assistant".to_string(),
+            content: format!(
+                "{SUMMARY_HEADER_PREFIX}\nDocument notes:\n[CORE_EFFECT] dispatch_id=disp-non-lead fencing_epoch=5"
+            ),
+            tool: None,
+        });
+        for i in 0..8 {
+            history.push(HistoryMessage {
+                response_stats: None,
+                role: if i % 2 == 0 { "user" } else { "assistant" }.to_string(),
+                content: format!("turn-{i} {}", "padding ".repeat(80)),
+                tool: None,
+            });
+        }
+        let outcome = compact_history(&mut history, None, Some(2));
+        assert!(outcome.compacted);
+        assert!(
+            history[0]
+                .content
+                .contains("[CORE_EFFECT] dispatch_id=disp-non-lead fencing_epoch=5")
+        );
     }
 }

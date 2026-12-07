@@ -77,3 +77,4 @@ export * from "./clientRpcPermissions.ts";
 export * from "./approval.ts";
 export * from "./boundedClaims.ts";
 export * from "./planMode.ts";
+export * from "./nativeEngine.ts";

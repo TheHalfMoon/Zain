@@ -1,3 +1,7 @@
+use crate::autonomy::{
+    AutonomousLoopState, EvaluateStepRequest, GateApprovalRequest, RecordVerificationRequest,
+    SetAutonomousPlanRequest,
+};
 use crate::context::{CompactionOutcome, compact_history, effective_budget_for, inspect_context};
 use crate::routing::{FailoverRecommendRequest, recommend_failover};
 use crate::search_rank::{
@@ -48,6 +52,7 @@ pub struct ManagedSession {
     pub plan_definition: Option<SwarmPlanDefinition>,
     pub max_context_tokens: Option<usize>,
     pub compaction_count: u64,
+    pub autonomy: AutonomousLoopState,
 }
 
 impl ManagedSession {
@@ -180,6 +185,7 @@ impl EngineState {
             plan_definition: None,
             max_context_tokens: None,
             compaction_count: 0,
+            autonomy: AutonomousLoopState::default(),
         };
         let info = session.info();
         self.sessions
@@ -299,6 +305,7 @@ impl EngineState {
             plan_definition: None,
             max_context_tokens: None,
             compaction_count: 0,
+            autonomy: AutonomousLoopState::default(),
         };
         let info = forked.info();
         self.sessions
@@ -405,6 +412,7 @@ impl EngineState {
             plan_definition: None,
             max_context_tokens: None,
             compaction_count: 0,
+            autonomy: AutonomousLoopState::default(),
         };
         let info = session.info();
         self.sessions
@@ -954,6 +962,215 @@ impl EngineState {
                     other => ApiEvent::Error {
                         code: ErrorCode::InvalidRequest,
                         message: format!("unsupported memory subcommand: {other}"),
+                    },
+                }
+            }
+            RuntimeCommand::Autonomy => {
+                let subcommand = args.first().map(|s| s.as_str()).unwrap_or("status");
+                match subcommand {
+                    "status" => {
+                        let guard = coord_session.lock().await;
+                        let snap = guard.autonomy.status_snapshot();
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!(
+                                "autonomy {}/{} (incomplete={}, paused={})",
+                                snap.iteration,
+                                snap.max_iterations,
+                                snap.incomplete_todos,
+                                snap.paused_for_approval
+                            ),
+                            data: serde_json::to_value(&snap).unwrap_or(Value::Null),
+                        }
+                    }
+                    "set_plan" => {
+                        let Some(raw) = args.get(1) else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: "autonomy set_plan requires JSON payload in args[1]"
+                                    .to_string(),
+                            };
+                        };
+                        let req: SetAutonomousPlanRequest = match serde_json::from_str(raw) {
+                            Ok(parsed) => parsed,
+                            Err(err) => {
+                                return ApiEvent::Error {
+                                    code: ErrorCode::InvalidRequest,
+                                    message: format!("invalid autonomy set_plan payload: {err}"),
+                                };
+                            }
+                        };
+                        let mut guard = coord_session.lock().await;
+                        match guard.autonomy.set_plan(
+                            req.todos,
+                            req.goals,
+                            req.plan,
+                            req.max_iterations,
+                            req.reset_cycle.unwrap_or(true),
+                        ) {
+                            Ok(snap) => {
+                                guard.updated_at_ms = Self::now_ms();
+                                ApiEvent::RuntimeCommandResult {
+                                    session_id: session_id.to_string(),
+                                    command,
+                                    message: format!(
+                                        "autonomy plan set ({} todos, max_iterations={})",
+                                        snap.total_todos, snap.max_iterations
+                                    ),
+                                    data: serde_json::to_value(&snap).unwrap_or(Value::Null),
+                                }
+                            }
+                            Err(err) => ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: err,
+                            },
+                        }
+                    }
+                    "evaluate" => {
+                        let req: EvaluateStepRequest = match args.get(1) {
+                            Some(raw) => match serde_json::from_str(raw) {
+                                Ok(parsed) => parsed,
+                                Err(err) => {
+                                    return ApiEvent::Error {
+                                        code: ErrorCode::InvalidRequest,
+                                        message: format!(
+                                            "invalid autonomy evaluate payload: {err}"
+                                        ),
+                                    };
+                                }
+                            },
+                            None => EvaluateStepRequest {
+                                assistant_text: String::new(),
+                                running_background_tasks: Vec::new(),
+                                running_workers: Vec::new(),
+                                final_response_delivered: None,
+                            },
+                        };
+                        let mut guard = coord_session.lock().await;
+                        let out = guard.autonomy.evaluate_step(&req);
+                        guard.updated_at_ms = Self::now_ms();
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!(
+                                "autonomy step {}/{} action={}",
+                                out.iteration, out.max_iterations, out.action
+                            ),
+                            data: serde_json::to_value(&out).unwrap_or(Value::Null),
+                        }
+                    }
+                    "record_verification" => {
+                        let Some(raw) = args.get(1) else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message:
+                                    "autonomy record_verification requires JSON payload in args[1]"
+                                        .to_string(),
+                            };
+                        };
+                        let req: RecordVerificationRequest = match serde_json::from_str(raw) {
+                            Ok(parsed) => parsed,
+                            Err(err) => {
+                                return ApiEvent::Error {
+                                    code: ErrorCode::InvalidRequest,
+                                    message: format!(
+                                        "invalid autonomy record_verification payload: {err}"
+                                    ),
+                                };
+                            }
+                        };
+                        let mut guard = coord_session.lock().await;
+                        let snap = guard
+                            .autonomy
+                            .record_verification(req.passed, &req.summary);
+                        guard.updated_at_ms = Self::now_ms();
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!(
+                                "autonomy verification recorded (passed={})",
+                                snap.verification_passed
+                            ),
+                            data: serde_json::to_value(&snap).unwrap_or(Value::Null),
+                        }
+                    }
+                    "gate_approval" => {
+                        let Some(raw) = args.get(1) else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: "autonomy gate_approval requires JSON payload in args[1]"
+                                    .to_string(),
+                            };
+                        };
+                        let req: GateApprovalRequest = match serde_json::from_str(raw) {
+                            Ok(parsed) => parsed,
+                            Err(err) => {
+                                return ApiEvent::Error {
+                                    code: ErrorCode::InvalidRequest,
+                                    message: format!(
+                                        "invalid autonomy gate_approval payload: {err}"
+                                    ),
+                                };
+                            }
+                        };
+                        let mut guard = coord_session.lock().await;
+                        match req.action.as_str() {
+                            "pause" => match guard.autonomy.pause_for_approval(&req.approval_id) {
+                                Ok(snap) => {
+                                    guard.updated_at_ms = Self::now_ms();
+                                    ApiEvent::RuntimeCommandResult {
+                                        session_id: session_id.to_string(),
+                                        command,
+                                        message: format!(
+                                            "autonomy paused for Core approval '{}'",
+                                            req.approval_id
+                                        ),
+                                        data: serde_json::to_value(&snap).unwrap_or(Value::Null),
+                                    }
+                                }
+                                Err(err) => ApiEvent::Error {
+                                    code: ErrorCode::InvalidRequest,
+                                    message: err,
+                                },
+                            },
+                            "resolve" => {
+                                let Some(approved) = req.approved else {
+                                    return ApiEvent::Error {
+                                        code: ErrorCode::InvalidRequest,
+                                        message:
+                                            "autonomy gate_approval resolve requires boolean 'approved'"
+                                                .to_string(),
+                                    };
+                                };
+                                match guard.autonomy.resolve_approval(&req.approval_id, approved) {
+                                    Ok(res) => {
+                                        guard.updated_at_ms = Self::now_ms();
+                                        ApiEvent::RuntimeCommandResult {
+                                            session_id: session_id.to_string(),
+                                            command,
+                                            message: format!(
+                                                "autonomy approval '{}' resolved (approved={})",
+                                                res.approval_id, res.approval_granted
+                                            ),
+                                            data: serde_json::to_value(&res).unwrap_or(Value::Null),
+                                        }
+                                    }
+                                    Err(err) => ApiEvent::Error {
+                                        code: ErrorCode::InvalidRequest,
+                                        message: err,
+                                    },
+                                }
+                            }
+                            other => ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: format!("unsupported gate_approval action: {other}"),
+                            },
+                        }
+                    }
+                    other => ApiEvent::Error {
+                        code: ErrorCode::InvalidRequest,
+                        message: format!("unsupported autonomy subcommand: {other}"),
                     },
                 }
             }

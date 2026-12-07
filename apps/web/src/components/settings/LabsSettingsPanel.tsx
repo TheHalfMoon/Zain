@@ -18,6 +18,7 @@ export function LabsSettingsPanel() {
   return (
     <SettingsPageContainer>
       <SettingsSection id="beta" title="Beta">
+        <NativeEngineRow />
         <BoringSidebarRow />
         <BoringSidebarMultilineRow />
         {/* Clerk is only mounted when this build has Zain Connect. */}
@@ -27,6 +28,34 @@ export function LabsSettingsPanel() {
       </SettingsSection>
       <LegacyFeaturesSection />
     </SettingsPageContainer>
+  );
+}
+
+function NativeEngineRow() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...searchableSetting("native-engine")}
+      description={
+        <>
+          Enable the local-first Rust headless engine daemon (<code>zain-engine</code>) with
+          Core-mediated tool execution, context compaction, and swarm DAG coordination. Inspect live
+          status in{" "}
+          <Link to="/settings/diagnostics" className="underline underline-offset-2">
+            Diagnostics
+          </Link>
+          .
+        </>
+      }
+      control={
+        <Switch
+          checked={settings.nativeEngineEnabled}
+          onCheckedChange={(checked) => updateSettings({ nativeEngineEnabled: Boolean(checked) })}
+          aria-label="Native Agent Engine (Rust)"
+        />
+      }
+    />
   );
 }
 

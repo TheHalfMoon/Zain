@@ -281,7 +281,9 @@ export class NativeEngineBrainStore {
       return { hits: [], elapsedMs: performance.now() - started, sanitizedQuery: null };
     }
 
-    const limit = Math.max(1, Math.min(100, Math.floor(input.limit ?? 20)));
+    const rawLimit =
+      typeof input.limit === "number" && Number.isFinite(input.limit) ? input.limit : 20;
+    const limit = Math.max(1, Math.min(100, Math.floor(rawLimit)));
     const category = input.category?.trim();
 
     const rows = (

@@ -13,6 +13,7 @@
 //!   mediates through `zain-core` and `DeskGateHost` and returns `ApiRequest::ToolResult`.
 
 pub mod auth;
+pub mod autonomy;
 pub mod config;
 pub mod context;
 pub mod routing;

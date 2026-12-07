@@ -22,6 +22,7 @@ members = [
   "crates/engine/zain-transport",
   "crates/engine/zain-harness-api",
   "crates/engine/zain-provider-core",
+  "crates/engine/zain-todo-policy",
   "crates/engine/zain-engine",
 ]
 

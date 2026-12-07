@@ -475,6 +475,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["beta boring sidebar folder rows multiline branch pull request details"],
   },
   {
+    id: "native-engine",
+    title: "Native Agent Engine (Rust)",
+    to: "/settings/labs",
+    searchTerms: ["beta rust zain-engine swarm dag context compaction autonomy core mediation"],
+  },
+  {
     id: "guest-links",
     title: "Guest links",
     to: "/settings/labs",

@@ -114,4 +114,29 @@ describe("WebSocket RPC contracts", () => {
     ).toBe(true);
     expect(Exit.isFailure(decode({ cwd: "D:\\repo" }))).toBe(true);
   });
+
+  it("registers Wave J-5 nativeEngine.inspect RPC", () => {
+    const inspect = WsRpcGroup.requests.get(WS_METHODS.nativeEngineInspect);
+    if (inspect === undefined) throw new Error("nativeEngine.inspect is not registered");
+
+    const decodePayload = Schema.decodeUnknownExit(inspect.payloadSchema);
+    const decodeResult = Schema.decodeUnknownExit(inspect.successSchema);
+    expect(Exit.isSuccess(decodePayload({}))).toBe(true);
+    expect(Exit.isSuccess(decodePayload({ sessionId: "zain-sess-0001" }))).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decodeResult({
+          engineBinaryFound: true,
+          daemonRunning: false,
+          coreMediationEnforced: true,
+          fencingEpoch: 1,
+          activeSessionCount: 0,
+          sessions: [],
+          swarmPlanVersion: 0,
+          swarmNodes: [],
+          updatedAtMs: 0,
+        }),
+      ),
+    ).toBe(true);
+  });
 });

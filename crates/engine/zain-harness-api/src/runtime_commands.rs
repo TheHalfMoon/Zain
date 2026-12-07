@@ -12,6 +12,7 @@ pub enum RuntimeCommand {
     Memory,
     Swarm,
     Agents,
+    Autonomy,
     SubagentModel,
     Autoreview,
     Autojudge,
