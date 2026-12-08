@@ -166,6 +166,10 @@ export function zainCoreExecutableName(platform: typeof BuildPlatform.Type): str
   return platform === "win" ? "zain-core.exe" : "zain-core";
 }
 
+export function zainEngineExecutableName(platform: typeof BuildPlatform.Type): string {
+  return platform === "win" ? "zain-engine.exe" : "zain-engine";
+}
+
 const PLATFORM_CONFIG: Record<typeof BuildPlatform.Type, PlatformConfig> = {
   mac: {
     cliFlag: "--mac",
@@ -493,6 +497,20 @@ export class ZainCoreBuildOutputMissingError extends Schema.TaggedError<ZainCore
   }
 }
 
+export class ZainEngineBuildOutputMissingError extends Schema.TaggedError<ZainEngineBuildOutputMissingError>()(
+  "ZainEngineBuildOutputMissingError",
+  {
+    binaryPath: Schema.String,
+    rustTarget: Schema.String,
+    platform: BuildPlatform,
+    arch: BuildArch,
+  },
+) {
+  override get message(): string {
+    return `zain-engine build for ${this.rustTarget} did not produce ${this.binaryPath}.`;
+  }
+}
+
 const desktopIconPlatformNames = {
   mac: "macOS",
   linux: "Linux",
@@ -750,6 +768,7 @@ const WindowsPackagedPayloadValidationReason = Schema.Literals([
   "unpacked-native-missing",
   "resource-monitor-missing",
   "zain-core-missing",
+  "zain-engine-missing",
   "wsl-runtime-missing",
   "wsl-runtime-invalid",
   "file-limit-exceeded",
@@ -778,6 +797,9 @@ export class WindowsPackagedPayloadValidationError extends Schema.TaggedError<Wi
     }
     if (this.reason === "zain-core-missing") {
       return "Windows packaged payload is missing the zain-core executable.";
+    }
+    if (this.reason === "zain-engine-missing") {
+      return "Windows packaged payload is missing the zain-engine executable.";
     }
     if (this.reason === "wsl-runtime-missing") {
       return "Windows packaged payload is missing the WSL runtime archive or SHA-256 sidecar.";
@@ -996,6 +1018,8 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/prod-resources/resource-monitor/**/*",
   "!apps/desktop/prod-resources/zain-core",
   "!apps/desktop/prod-resources/zain-core/**/*",
+  "!apps/desktop/prod-resources/zain-engine",
+  "!apps/desktop/prod-resources/zain-engine/**/*",
   "!apps/desktop/prod-resources/windows-server",
   "!apps/desktop/prod-resources/windows-server/**/*",
   "!apps/desktop/prod-resources/wsl-runtime.tar.gz",
@@ -1097,6 +1121,10 @@ export const DESKTOP_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/prod-resources/zain-core",
     to: "zain-core",
+  },
+  {
+    from: "apps/desktop/prod-resources/zain-engine",
+    to: "zain-engine",
   },
 ] as const;
 export const LINUX_CAPTURE_EXTRA_RESOURCES = [
@@ -2368,21 +2396,32 @@ export const stageResourceMonitor = Effect.fn("stageResourceMonitor")(function* 
   }
 });
 
-export const stageZainCore = Effect.fn("stageZainCore")(function* (input: {
+const stageWorkspaceRustBinaryResource = Effect.fn(
+  "build-desktop-artifact.stageWorkspaceRustBinaryResource",
+)(function* <E>(input: {
   readonly repoRoot: string;
   readonly stageResourcesDir: string;
   readonly platform: typeof BuildPlatform.Type;
   readonly arch: typeof BuildArch.Type;
   readonly verbose: boolean;
+  readonly manifestRelativePath: string;
+  readonly packageName?: string | undefined;
+  readonly binaryName: string;
+  readonly executableName: string;
+  readonly resourceDirName: string;
+  readonly reuseEnvVar: string;
+  readonly onMissingOutput: (details: {
+    readonly binaryPath: string;
+    readonly rustTarget: string;
+    readonly platform: typeof BuildPlatform.Type;
+    readonly arch: typeof BuildArch.Type;
+  }) => E;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const manifestPath = path.join(input.repoRoot, "crates/core/Cargo.toml");
-  const executableName = zainCoreExecutableName(input.platform);
+  const manifestPath = path.join(input.repoRoot, input.manifestRelativePath);
   const rustTargets = resolveZainCoreRustTargets(input.platform, input.arch);
-  const reuseZainCore = yield* Config.Boolean("ZAIN_DESKTOP_REUSE_ZAIN_CORE").pipe(
-    Config.withDefault(false),
-  );
+  const reuseCached = yield* Config.Boolean(input.reuseEnvVar).pipe(Config.withDefault(false));
   // Prefer an explicit off-C: target dir (founder pin: D:\zain-build\cargo-target).
   const cargoTargetDir =
     process.env.ZAIN_CARGO_TARGET_DIR?.trim() ||
@@ -2391,18 +2430,20 @@ export const stageZainCore = Effect.fn("stageZainCore")(function* (input: {
   const builtBinaries: string[] = [];
 
   for (const rustTarget of rustTargets) {
-    if (!reuseZainCore) {
-      const spawnCommand = yield* resolveSpawnCommand("cargo", [
+    if (!reuseCached) {
+      const cargoArgs = [
         "build",
         "--locked",
         "--release",
         "--manifest-path",
         manifestPath,
+        ...(input.packageName !== undefined ? ["-p", input.packageName] : []),
         "--bin",
-        "zain-core",
+        input.binaryName,
         "--target",
         rustTarget,
-      ]);
+      ];
+      const spawnCommand = yield* resolveSpawnCommand("cargo", cargoArgs);
       yield* runCommand(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
           cwd: input.repoRoot,
@@ -2411,29 +2452,29 @@ export const stageZainCore = Effect.fn("stageZainCore")(function* (input: {
           extendEnv: true,
         }),
         {
-          label: `cargo build zain-core (${rustTarget})`,
+          label: `cargo build ${input.binaryName} (${rustTarget})`,
           verbose: input.verbose,
         },
       );
     }
 
-    const binaryPath = path.join(cargoTargetDir, rustTarget, "release", executableName);
+    const binaryPath = path.join(cargoTargetDir, rustTarget, "release", input.executableName);
     if (!(yield* fs.exists(binaryPath))) {
-      return yield* new ZainCoreBuildOutputMissingError({
+      return yield* input.onMissingOutput({
         binaryPath,
         rustTarget,
         platform: input.platform,
         arch: input.arch,
       });
     }
-    if (reuseZainCore) {
-      yield* Effect.log(`[desktop-artifact] Reusing cached zain-core (${rustTarget}).`);
+    if (reuseCached) {
+      yield* Effect.log(`[desktop-artifact] Reusing cached ${input.binaryName} (${rustTarget}).`);
     }
     builtBinaries.push(binaryPath);
   }
 
-  const destinationDirectory = path.join(input.stageResourcesDir, "zain-core");
-  const destinationPath = path.join(destinationDirectory, executableName);
+  const destinationDirectory = path.join(input.stageResourcesDir, input.resourceDirName);
+  const destinationPath = path.join(destinationDirectory, input.executableName);
   yield* fs.remove(destinationDirectory, { recursive: true, force: true }).pipe(Effect.ignore);
   yield* fs.makeDirectory(destinationDirectory, { recursive: true });
 
@@ -2443,7 +2484,7 @@ export const stageZainCore = Effect.fn("stageZainCore")(function* (input: {
     yield* runCommand(
       ChildProcess.make("lipo", ["-create", ...builtBinaries, "-output", destinationPath]),
       {
-        label: "lipo zain-core universal binary",
+        label: `lipo ${input.binaryName} universal binary`,
         verbose: input.verbose,
       },
     );
@@ -2452,7 +2493,46 @@ export const stageZainCore = Effect.fn("stageZainCore")(function* (input: {
   if (input.platform !== "win") {
     yield* fs.chmod(destinationPath, 0o755);
   }
-  yield* Effect.log(`[desktop-artifact] Staged ${executableName} under resources/zain-core.`);
+  yield* Effect.log(
+    `[desktop-artifact] Staged ${input.executableName} under resources/${input.resourceDirName}.`,
+  );
+});
+
+export const stageZainCore = Effect.fn("stageZainCore")(function* (input: {
+  readonly repoRoot: string;
+  readonly stageResourcesDir: string;
+  readonly platform: typeof BuildPlatform.Type;
+  readonly arch: typeof BuildArch.Type;
+  readonly verbose: boolean;
+}) {
+  yield* stageWorkspaceRustBinaryResource({
+    ...input,
+    manifestRelativePath: "crates/core/Cargo.toml",
+    binaryName: "zain-core",
+    executableName: zainCoreExecutableName(input.platform),
+    resourceDirName: "zain-core",
+    reuseEnvVar: "ZAIN_DESKTOP_REUSE_ZAIN_CORE",
+    onMissingOutput: (details) => new ZainCoreBuildOutputMissingError(details),
+  });
+});
+
+export const stageZainEngine = Effect.fn("stageZainEngine")(function* (input: {
+  readonly repoRoot: string;
+  readonly stageResourcesDir: string;
+  readonly platform: typeof BuildPlatform.Type;
+  readonly arch: typeof BuildArch.Type;
+  readonly verbose: boolean;
+}) {
+  yield* stageWorkspaceRustBinaryResource({
+    ...input,
+    manifestRelativePath: "Cargo.toml",
+    packageName: "zain-engine",
+    binaryName: "zain-engine",
+    executableName: zainEngineExecutableName(input.platform),
+    resourceDirName: "zain-engine",
+    reuseEnvVar: "ZAIN_DESKTOP_REUSE_ZAIN_ENGINE",
+    onMissingOutput: (details) => new ZainEngineBuildOutputMissingError(details),
+  });
 });
 
 const generateMacIconSet = Effect.fn("build-desktop-artifact.generateMacIconSet")(function* (
@@ -3416,6 +3496,15 @@ export const validateWindowsPackagedPayload = Effect.fn(
     });
   }
 
+  const zainEnginePath = path.join(resourcesDir, "zain-engine", zainEngineExecutableName("win"));
+  if (!(yield* isFile(zainEnginePath))) {
+    return yield* new WindowsPackagedPayloadValidationError({
+      reason: "zain-engine-missing",
+      packagedAppDir,
+      missingFiles: ["zain-engine/zain-engine.exe"],
+    });
+  }
+
   const wslArchivePath = path.join(resourcesDir, WSL_RUNTIME_ARCHIVE_NAME);
   const wslArchiveHashPath = path.join(resourcesDir, WSL_RUNTIME_ARCHIVE_HASH_NAME);
   const [hasWslArchive, hasWslArchiveHash] = yield* Effect.all([
@@ -3784,6 +3873,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     verbose: options.verbose,
   });
   yield* stageZainCore({
+    repoRoot,
+    stageResourcesDir,
+    platform: options.platform,
+    arch: options.arch,
+    verbose: options.verbose,
+  });
+  yield* stageZainEngine({
     repoRoot,
     stageResourcesDir,
     platform: options.platform,

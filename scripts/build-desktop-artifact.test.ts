@@ -154,6 +154,7 @@ const makeWindowsPayloadFixture = Effect.fn("test.makeWindowsPayloadFixture")(fu
   const resourcesDir = path.join(packagedAppDir, "resources");
   yield* fs.makeDirectory(path.join(resourcesDir, "resource-monitor"), { recursive: true });
   yield* fs.makeDirectory(path.join(resourcesDir, "zain-core"), { recursive: true });
+  yield* fs.makeDirectory(path.join(resourcesDir, "zain-engine"), { recursive: true });
   yield* fs.copyFile(generatedAsarPath, path.join(resourcesDir, WINDOWS_SERVER_ASAR_RESOURCE));
   if (input.copyUnpackedNatives) {
     yield* fs.copy(
@@ -166,6 +167,7 @@ const makeWindowsPayloadFixture = Effect.fn("test.makeWindowsPayloadFixture")(fu
     "monitor",
   );
   yield* fs.writeFileString(path.join(resourcesDir, "zain-core/zain-core.exe"), "core");
+  yield* fs.writeFileString(path.join(resourcesDir, "zain-engine/zain-engine.exe"), "engine");
   const appExecutableName = "zain.exe";
   yield* fs.writeFileString(path.join(packagedAppDir, appExecutableName), "electron");
   yield* fs.writeFileString(path.join(packagedAppDir, "chrome_crashpad_handler.exe"), "crashpad");
@@ -1194,6 +1196,25 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         assert.instanceOf(zainCoreError, WindowsPackagedPayloadValidationError);
         assert.equal(zainCoreError.reason, "zain-core-missing");
         assert.deepStrictEqual(zainCoreError.missingFiles, ["zain-core/zain-core.exe"]);
+
+        yield* fs.remove(zainCorePath, { recursive: true });
+        yield* fs.writeFileString(zainCorePath, "core");
+        const zainEnginePath = path.join(
+          fixture.packagedAppDir,
+          "resources/zain-engine/zain-engine.exe",
+        );
+        yield* fs.remove(zainEnginePath);
+        yield* fs.makeDirectory(zainEnginePath);
+
+        const zainEngineError = yield* validateWindowsPackagedPayload({
+          stageDistDir: fixture.stageDistDir,
+          appExecutableName: fixture.appExecutableName,
+          targetArch: "x64",
+          appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
+        }).pipe(Effect.flip);
+        assert.instanceOf(zainEngineError, WindowsPackagedPayloadValidationError);
+        assert.equal(zainEngineError.reason, "zain-engine-missing");
+        assert.deepStrictEqual(zainEngineError.missingFiles, ["zain-engine/zain-engine.exe"]);
       }),
     ),
   );

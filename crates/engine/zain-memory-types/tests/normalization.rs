@@ -81,7 +81,7 @@ fn memory_normalization_preserves_component_boundaries_and_unicode_context() {
 }
 
 #[test]
-#[ignore = "paired CPU microbenchmark, run with --profile selfdev --ignored --nocapture"]
+#[ignore = "paired CPU microbenchmark, run with --release --ignored --nocapture"]
 fn paired_memory_normalization_microbenchmark() {
     use std::{hint::black_box, time::Instant};
     let contents = [

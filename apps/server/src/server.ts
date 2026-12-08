@@ -152,6 +152,7 @@ import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts"
 import { CoreBridgeService } from "./coreBridge/CoreBridgeService.ts";
 import { DeskGateHostLive } from "./deskgate/DeskGateHostLive.ts";
 import { FsGate } from "./fsGate/FsGate.ts";
+import { NativeEngineRuntimeManager } from "./nativeEngine/NativeEngineRuntimeManager.ts";
 import { ProcessHost } from "./process/ProcessHost.ts";
 import { AcpCorePepLive } from "./provider/acp/AcpCorePepLive.ts";
 import { ProviderCorePepLive } from "./security/ProviderCorePepLive.ts";
@@ -804,6 +805,11 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provide(NetService.layer),
 );
 
+const layerNativeEngineDependencies = NativeEngineRuntimeManager.layer.pipe(
+  Layer.provideMerge(DeskGateHostLive.layer),
+  Layer.provideMerge(layerRuntimeDependencies),
+);
+
 const layerCommandReadiness = HttpRouter.middleware(
   (httpEffect) =>
     Effect.flatMap(ServerRuntimeStartup.ServerRuntimeStartup, (startup) =>
@@ -856,7 +862,6 @@ const layerMakeRoutes = Layer.mergeAll(
     Ws.layer,
   ),
   McpHttpServer.layer.pipe(
-    Layer.provide(DeskGateHostLive.layer),
     Layer.provide(RuntimeLayer.layerProjectService),
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
@@ -1238,7 +1243,7 @@ const layerMakeServer = Layer.unwrap(
         ],
         { concurrency: "unbounded" },
       ).pipe(Effect.asVoid),
-    }).pipe(Layer.provideMerge(layerRuntimeDependencies), Layer.provide(layerLauncher));
+    }).pipe(Layer.provideMerge(layerNativeEngineDependencies), Layer.provide(layerLauncher));
 
     const layerRoutes = HttpRouter.serve(layerMakeRoutes.pipe(Layer.provide(layerLauncher)), {
       disableLogger: !config.logWebSocketEvents,

@@ -786,7 +786,7 @@ describe("DesktopBackendConfiguration", () => {
           assert.equal(config.env.ZAIN_OTLP_PROTOCOL, "http/protobuf");
           assert.equal(
             config.env.WSLENV,
-            "GOPATH/p:OPENAI_API_KEY/u:EMPTY::AZURE_DEVOPS_EXT_PAT/u:ANTHROPIC_API_KEY:ZAIN_OTLP_HEADERS:ZAIN_OTLP_PROTOCOL:ZAIN_PACKAGED_RELEASE:ZAIN_REQUIRE_CORE_MEDIATION:ZAIN_CORE_ENFORCE:ZAIN_CORE_MODE:ZAIN_CORE_PATH:ZAIN_CORE_EFFECT_ROOT:ZAIN_CORE_MEDIATION_SPIKE",
+            "GOPATH/p:OPENAI_API_KEY/u:EMPTY::AZURE_DEVOPS_EXT_PAT/u:ANTHROPIC_API_KEY:ZAIN_OTLP_HEADERS:ZAIN_OTLP_PROTOCOL:ZAIN_PACKAGED_RELEASE:ZAIN_REQUIRE_CORE_MEDIATION:ZAIN_CORE_ENFORCE:ZAIN_CORE_MODE:ZAIN_CORE_PATH:ZAIN_CORE_EFFECT_ROOT:ZAIN_CORE_MEDIATION_SPIKE:ZAIN_ENGINE_PATH:ZAIN_ENGINE_BIN",
           );
         }).pipe(
           Effect.provide(
@@ -1046,6 +1046,8 @@ describe("DesktopBackendConfiguration", () => {
             assert.equal(resolved.env.ZAIN_CORE_PATH, "");
             assert.equal(resolved.env.ZAIN_CORE_EFFECT_ROOT, "");
             assert.equal(resolved.env.ZAIN_CORE_MEDIATION_SPIKE, "");
+            assert.equal(resolved.env.ZAIN_ENGINE_PATH, "");
+            assert.equal(resolved.env.ZAIN_ENGINE_BIN, "");
 
             const resolvedWsl = yield* configuration.resolveWsl({ port: 5055, distro: "Ubuntu" });
             assert.equal(resolvedWsl.env.ZAIN_PACKAGED_RELEASE, "1");
@@ -1056,6 +1058,8 @@ describe("DesktopBackendConfiguration", () => {
             assert.equal(resolvedWsl.env.ZAIN_CORE_PATH, "");
             assert.equal(resolvedWsl.env.ZAIN_CORE_EFFECT_ROOT, "");
             assert.equal(resolvedWsl.env.ZAIN_CORE_MEDIATION_SPIKE, "");
+            assert.equal(resolvedWsl.env.ZAIN_ENGINE_PATH, "");
+            assert.equal(resolvedWsl.env.ZAIN_ENGINE_BIN, "");
             assert.include(resolvedWsl.env.WSLENV ?? "", "ZAIN_PACKAGED_RELEASE");
             assert.include(resolvedWsl.env.WSLENV ?? "", "ZAIN_REQUIRE_CORE_MEDIATION");
             assert.include(resolvedWsl.env.WSLENV ?? "", "ZAIN_CORE_MODE");

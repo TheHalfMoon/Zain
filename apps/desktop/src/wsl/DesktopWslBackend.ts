@@ -128,7 +128,7 @@ export const layer = Layer.effect(
                 Ref.set(
                   preflightErrorRef,
                   Option.some(
-                    "Another Zain server is using this distro's T3 home, or an older background service is set up for it. Stop that server or pair with it, or try `t3 update` in the distro. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI in the distro. Use `npx t3@latest` if `t3` is missing or outdated, and pass `--base-dir` with the service's T3 home to each command.",
+                    "Another Zain server is using this distro's Zain home, or an older background service is set up for it. Stop that server or pair with it, or try `zain update` in the distro. If the older launcher cannot update, run `zain service uninstall` and optionally reinstall with `zain service install` from a current CLI in the distro. Use `npx zain@latest` if `zain` is missing or outdated, and pass `--base-dir` with the service's Zain home to each command.",
                   ),
                 ),
               ),

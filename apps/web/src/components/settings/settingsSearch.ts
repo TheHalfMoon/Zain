@@ -478,6 +478,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "native-engine",
     title: "Native Agent Engine (Rust)",
     to: "/settings/labs",
+    scope: "environment",
     searchTerms: ["beta rust zain-engine swarm dag context compaction autonomy core mediation"],
   },
   {

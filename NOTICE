@@ -12,7 +12,15 @@ license texts are preserved verbatim under `third_party/`.
 - License: MIT — see `third_party/t3code/LICENSE`
 - Copyright: Copyright (c) 2026 T3 Tools Inc.
 
+## Jcode Native Engine Crates (1jehuang/jcode)
+
+- Upstream: https://github.com/1jehuang/jcode
+- Admitted pin: v1.4.0 / commit ac93e870127dbe67ce4583a62c7759156e264656
+- License: MIT — see `third_party/jcode/LICENSE`
+- Copyright: Copyright (c) 2025 Jeremy Huang
+- Provenance record: `third_party/jcode/PROVENANCE.md`
+
 Zain applies a mechanical product-identity rename (DEC-17) after import.
 Donor brand, package scope, CLI, env prefix, protocol, MCP, and path identifiers
-are replaced in product code. This NOTICE and `third_party/t3code/*` retain
-upstream provenance and must not be rewritten to erase authorship.
+are replaced in product code. This NOTICE and `third_party/*` retain upstream
+provenance and must not be rewritten to erase authorship.

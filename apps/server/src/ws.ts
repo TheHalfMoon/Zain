@@ -88,6 +88,7 @@ import {
   RpcClientId,
   EnvironmentAuthorizationError,
   ModelGatewayProbeRouteError,
+  ServerSettingsError,
   type ProjectId,
   type ProviderDriverKind,
   type ProviderInstanceId,
@@ -107,6 +108,7 @@ import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import { getNativeEngineStatusSnapshot } from "./nativeEngine/NativeEngineInspector.ts";
+import { NativeEngineRuntimeManager } from "./nativeEngine/NativeEngineRuntimeManager.ts";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ModelRouteGate from "./modelGateway/ModelRouteGate.ts";
@@ -1628,7 +1630,7 @@ export const layerWsRpc = (
             if (importedThread !== null) {
               return yield* new AcpRegistryOperationError({
                 reason: "session_delete_failed",
-                message: "Delete the imported T3 thread before deleting its native ACP session.",
+                message: "Delete the imported Zain thread before deleting its native ACP session.",
               });
             }
             yield* manager.deleteSession({
@@ -2545,9 +2547,39 @@ export const layerWsRpc = (
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
-            const settings = yield* providerInstanceMutation === undefined
-              ? serverSettings.updateSettings(nextPatch)
-              : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+            const runtimeManager = yield* Effect.serviceOption(NativeEngineRuntimeManager);
+            const prevSettings =
+              nextPatch.nativeEngineEnabled !== undefined && Option.isSome(runtimeManager)
+                ? yield* serverSettings.getSettings
+                : undefined;
+
+            if (nextPatch.nativeEngineEnabled === true && Option.isSome(runtimeManager)) {
+              const sync = yield* runtimeManager.value.syncEnabled(true);
+              if (!sync.running) {
+                return yield* new ServerSettingsError({
+                  settingsPath: config.settingsPath,
+                  operation: "write-file",
+                  cause: new Error(sync.error ?? "Native Engine failed to start."),
+                });
+              }
+            }
+
+            const persistEffect =
+              providerInstanceMutation === undefined
+                ? serverSettings.updateSettings(nextPatch)
+                : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+
+            const settings = yield* persistEffect.pipe(
+              Effect.tapError(() =>
+                prevSettings !== undefined && Option.isSome(runtimeManager)
+                  ? runtimeManager.value.syncEnabled(prevSettings.nativeEngineEnabled)
+                  : Effect.void,
+              ),
+            );
+
+            if (nextPatch.nativeEngineEnabled === false && Option.isSome(runtimeManager)) {
+              yield* runtimeManager.value.syncEnabled(false);
+            }
             return ServerSettings.redactServerSettingsForClient(settings, settingsClient);
           }),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,

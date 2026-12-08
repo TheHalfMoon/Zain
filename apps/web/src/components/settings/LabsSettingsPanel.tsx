@@ -36,7 +36,9 @@ function NativeEngineRow() {
   const updateSettings = useUpdateScopedSettings();
   return (
     <SettingsRow
+      serverScoped
       {...searchableSetting("native-engine")}
+      settingKeys={["nativeEngineEnabled"]}
       description={
         <>
           Opt in to the local-first Rust headless engine daemon preview (<code>zain-engine</code>)
@@ -49,7 +51,8 @@ function NativeEngineRow() {
         </>
       }
       control={
-        <Switch
+        <ScopedSwitch
+          settingKeys={["nativeEngineEnabled"]}
           checked={settings.nativeEngineEnabled}
           onCheckedChange={(checked) => updateSettings({ nativeEngineEnabled: Boolean(checked) })}
           aria-label="Native Agent Engine (Rust)"

@@ -74,6 +74,8 @@ const PACKAGED_CORE_BLANKED_ENV_NAMES = [
   "ZAIN_CORE_PATH",
   "ZAIN_CORE_EFFECT_ROOT",
   "ZAIN_CORE_MEDIATION_SPIKE",
+  "ZAIN_ENGINE_PATH",
+  "ZAIN_ENGINE_BIN",
 ] as const;
 
 const packagedCoreEnvPatch = (dataRoot: string): Record<string, string> => ({
@@ -85,6 +87,8 @@ const packagedCoreEnvPatch = (dataRoot: string): Record<string, string> => ({
   ZAIN_CORE_PATH: "",
   ZAIN_CORE_EFFECT_ROOT: "",
   ZAIN_CORE_MEDIATION_SPIKE: "",
+  ZAIN_ENGINE_PATH: "",
+  ZAIN_ENGINE_BIN: "",
 });
 
 const DESKTOP_BACKEND_ENV_NAMES = [
