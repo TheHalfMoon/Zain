@@ -24,9 +24,12 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { LocalCodeIndexService } from "../codeIndex/LocalCodeIndexService.ts";
 import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
+import { NativeEngineBrainService } from "./NativeEngineBrainService.ts";
 import { ProcessHost, type ContainedProcessHandle } from "../process/ProcessHost.ts";
 import { recordGrantUsage, registerAdapterGrantInvalidator } from "../security/GrantLifecycle.ts";
 import { resolveDeskGateShell, type ResolvedDeskGateShell } from "../terminal/shellResolve.ts";
@@ -38,6 +41,15 @@ import {
 import { resolveZainEnginePath, ZainEnginePathError } from "./resolveZainEnginePath.ts";
 
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const isCoreBridgeUnavailableReason = (reason: string): boolean =>
+  reason === "core_missing" ||
+  reason === "core_not_file" ||
+  reason === "spawn_failed" ||
+  reason === "timeout" ||
+  reason === "ipc_disconnected" ||
+  reason === "stale_epoch" ||
+  reason === "missing_epoch";
 
 export type NativeEngineErrorCode =
   | "engine_missing"
@@ -336,6 +348,8 @@ export class NativeEngineService extends Context.Service<
       const processHost = yield* ProcessHost;
       const coreBridge = yield* CoreBridgeService;
       const deskGate = yield* DeskGateHost;
+      const brainServiceOpt = yield* Effect.serviceOption(NativeEngineBrainService);
+      const codeIndexOpt = yield* Effect.serviceOption(LocalCodeIndexService);
       const env = yield* HostProcess.Environment;
       const platform = yield* HostProcess.Platform;
       const runtimeServices = yield* Effect.context<never>();
@@ -723,6 +737,410 @@ export class NativeEngineService extends Context.Service<
                   exitCode: res.exitCode,
                   output: res.output,
                 });
+              }
+              case "brain_query": {
+                if (Option.isNone(brainServiceOpt)) {
+                  return yield* new DeskGateError({
+                    code: "core_denied",
+                    message: "brain_query unavailable: NativeEngineBrainService is not mounted",
+                  });
+                }
+                const queryVal = sanitizedArgs.query;
+                if (typeof queryVal !== "string" || queryVal.trim().length === 0) {
+                  return yield* new DeskGateError({
+                    code: "invalid_argument",
+                    message: "brain_query requires non-empty string 'query'",
+                  });
+                }
+                const limit =
+                  typeof sanitizedArgs.limit === "number" && Number.isFinite(sanitizedArgs.limit)
+                    ? sanitizedArgs.limit
+                    : 10;
+                const category =
+                  typeof sanitizedArgs.category === "string" ? sanitizedArgs.category : undefined;
+                const res = yield* brainServiceOpt.value
+                  .searchMemories({
+                    projectId: input.caller.projectId,
+                    query: queryVal.trim(),
+                    limit,
+                    ...(category !== undefined ? { category } : {}),
+                  })
+                  .pipe(
+                    Effect.mapError(
+                      (err) =>
+                        new DeskGateError({
+                          code: "core_denied",
+                          message: err.message,
+                        }),
+                    ),
+                  );
+                return encodeUnknownJson(res);
+              }
+              case "brain_record": {
+                if (Option.isNone(brainServiceOpt)) {
+                  return yield* new DeskGateError({
+                    code: "core_denied",
+                    message: "brain_record unavailable: NativeEngineBrainService is not mounted",
+                  });
+                }
+                const idVal = sanitizedArgs.id;
+                const contentVal = sanitizedArgs.content;
+                const categoryVal =
+                  typeof sanitizedArgs.category === "string" &&
+                  sanitizedArgs.category.trim().length > 0
+                    ? sanitizedArgs.category.trim()
+                    : "architecture";
+                const trustVal =
+                  typeof sanitizedArgs.trust === "string" && sanitizedArgs.trust.trim().length > 0
+                    ? sanitizedArgs.trust.trim()
+                    : "agent_observed";
+                if (
+                  typeof idVal !== "string" ||
+                  idVal.trim().length === 0 ||
+                  typeof contentVal !== "string" ||
+                  contentVal.trim().length === 0
+                ) {
+                  return yield* new DeskGateError({
+                    code: "invalid_argument",
+                    message: "brain_record requires non-empty string 'id' and 'content'",
+                  });
+                }
+                const trimmedId = idVal.trim();
+                const tags = Array.isArray(sanitizedArgs.tags)
+                  ? sanitizedArgs.tags.filter((t): t is string => typeof t === "string")
+                  : [];
+
+                const coreAvailable = yield* coreBridge.isAvailable;
+                if (input.mediationEnforced && !coreAvailable) {
+                  return yield* new DeskGateError({
+                    code: "core_unavailable",
+                    message: "Zain Core is unavailable; brain_record fails closed",
+                  });
+                }
+
+                if (input.mediationEnforced || coreAvailable) {
+                  let resolvedGrantId: string | undefined =
+                    input.auth?.approvalGrantId ?? input.caller.coreGrantId;
+                  if (input.auth?.webAuthnAssertion !== undefined) {
+                    const assertion = input.auth.webAuthnAssertion;
+                    const submitResult = yield* coreBridge
+                      .submitApproval({
+                        op: "resolve",
+                        projectId: input.caller.projectId,
+                        proposalId: assertion.proposalId,
+                        decision: "ALLOW",
+                        ...(assertion.challengeId !== undefined
+                          ? { challengeId: assertion.challengeId }
+                          : {}),
+                        assertion: {
+                          credentialId: assertion.credentialId,
+                          authenticatorDataB64: assertion.authenticatorData,
+                          clientDataJsonB64: assertion.clientDataJSON,
+                          signatureB64: assertion.signature,
+                        },
+                      })
+                      .pipe(
+                        Effect.mapError(
+                          (err) =>
+                            new DeskGateError({
+                              code: isCoreBridgeUnavailableReason(err.reason)
+                                ? "core_unavailable"
+                                : "assertion_invalid",
+                              message: `WebAuthn assertion rejected by Core: ${err.message}`,
+                            }),
+                        ),
+                      );
+                    if (submitResult.decision !== "ALLOW" || !submitResult.grantId) {
+                      return yield* new DeskGateError({
+                        code: "assertion_invalid",
+                        message: `Core did not mint grant for assertion (decision=${submitResult.decision ?? "none"}).`,
+                      });
+                    }
+                    resolvedGrantId = submitResult.grantId;
+                  }
+
+                  const exactTarget = `brain://${input.caller.projectId}/${trimmedId}`;
+                  const inputDigest = NodeCrypto.createHash("sha256")
+                    .update(
+                      encodeUnknownJson({
+                        projectId: input.caller.projectId,
+                        id: trimmedId,
+                        category: categoryVal,
+                        trust: trustVal,
+                        content: contentVal,
+                        tags,
+                      }),
+                    )
+                    .digest("hex");
+                  const permissionMode: "manual" | "auto" | "skip" =
+                    input.caller.runtimeMode === "full-access"
+                      ? "skip"
+                      : input.caller.runtimeMode === "auto" ||
+                          input.caller.runtimeMode === "auto-accept-edits"
+                        ? "auto"
+                        : "manual";
+                  const logicalOperationId = `dg-${NodeCrypto.randomUUID()}`;
+
+                  const proposal = yield* coreBridge
+                    .proposeEffect({
+                      projectId: input.caller.projectId,
+                      logicalOperationId,
+                      effectClass: "brain.record",
+                      exactTarget,
+                      inputDigest,
+                      principalId: input.caller.principalId,
+                      missionId: input.caller.missionId,
+                      attemptId: `att-${NodeCrypto.randomUUID()}`,
+                      mediation: "MEDIATED",
+                      permissionMode,
+                      scopes:
+                        input.caller.clientKind === "outside-mcp" ? ["outside_mcp_write"] : [],
+                      ...(resolvedGrantId !== undefined
+                        ? { authorizationGrantId: resolvedGrantId }
+                        : {}),
+                    })
+                    .pipe(
+                      Effect.mapError(
+                        (err) =>
+                          new DeskGateError({
+                            code: isCoreBridgeUnavailableReason(err.reason)
+                              ? "core_unavailable"
+                              : "core_denied",
+                            message: err.message,
+                          }),
+                      ),
+                    );
+
+                  const resolvedOpId = proposal.logicalOperationId ?? logicalOperationId;
+                  if (proposal.decision !== "ALLOW") {
+                    const code =
+                      proposal.decision === "REQUIRE_APPROVAL"
+                        ? "approval_required"
+                        : "core_denied";
+                    return yield* new DeskGateError({
+                      code,
+                      message:
+                        proposal.policyReason ??
+                        `Zain Core ${proposal.decision} brain.record on ${exactTarget}`,
+                      ...(proposal.proposalId !== undefined
+                        ? { proposalId: proposal.proposalId }
+                        : proposal.grantId
+                          ? { proposalId: proposal.grantId }
+                          : {}),
+                      ...(resolvedOpId ? { logicalOperationId: resolvedOpId } : {}),
+                    });
+                  }
+
+                  const dispatch = yield* coreBridge
+                    .dispatchEffect({
+                      projectId: input.caller.projectId,
+                      grantId: proposal.grantId,
+                      executionIdentity: `native-engine:${input.caller.missionId}`,
+                      expectedLogicalOperationId: resolvedOpId,
+                      expectedEffectClass: "brain.record",
+                      expectedExactTarget: exactTarget,
+                      expectedInputDigest: inputDigest,
+                    })
+                    .pipe(
+                      Effect.mapError(
+                        (err) =>
+                          new DeskGateError({
+                            code: isCoreBridgeUnavailableReason(err.reason)
+                              ? "core_unavailable"
+                              : "core_denied",
+                            message: err.message,
+                            logicalOperationId: resolvedOpId,
+                          }),
+                      ),
+                    );
+
+                  const savedExit = yield* Effect.exit(
+                    brainServiceOpt.value.upsertMemory({
+                      id: trimmedId,
+                      projectId: input.caller.projectId,
+                      category: categoryVal,
+                      trust: trustVal,
+                      content: contentVal,
+                      tags,
+                      ...(typeof sanitizedArgs.source === "string"
+                        ? { source: sanitizedArgs.source }
+                        : {}),
+                    }),
+                  );
+
+                  if (savedExit._tag === "Failure") {
+                    yield* coreBridge
+                      .reportEffect({
+                        projectId: input.caller.projectId,
+                        dispatchId: dispatch.dispatchId,
+                        outcome: "NOT_APPLIED",
+                      })
+                      .pipe(Effect.ignore);
+                    return yield* new DeskGateError({
+                      code: "execution_failed",
+                      message: `brain_record persistence failed: ${String(savedExit.cause)}`,
+                      logicalOperationId: resolvedOpId,
+                    });
+                  }
+
+                  const saved = savedExit.value;
+                  const serializedSaved = encodeUnknownJson(saved);
+                  const postconditionDigest = NodeCrypto.createHash("sha256")
+                    .update(serializedSaved)
+                    .digest("hex");
+                  yield* coreBridge
+                    .reportEffect({
+                      projectId: input.caller.projectId,
+                      dispatchId: dispatch.dispatchId,
+                      outcome: "APPLIED",
+                      postconditionDigest,
+                    })
+                    .pipe(
+                      Effect.mapError(
+                        (err) =>
+                          new DeskGateError({
+                            code: isCoreBridgeUnavailableReason(err.reason)
+                              ? "core_unavailable"
+                              : "core_denied",
+                            message: err.message,
+                            logicalOperationId: resolvedOpId,
+                          }),
+                      ),
+                    );
+
+                  receipt = {
+                    decision: proposal.decision,
+                    grantId: proposal.grantId,
+                    dispatchId: dispatch.dispatchId,
+                    logicalOperationId: resolvedOpId,
+                    replayClass: proposal.replayClass,
+                  };
+                  return serializedSaved;
+                }
+
+                if (
+                  input.caller.runtimeMode === "approval-required" &&
+                  !input.auth?.approvalGrantId &&
+                  !input.caller.coreGrantId
+                ) {
+                  return yield* new DeskGateError({
+                    code: "approval_required",
+                    message: "brain_record requires Core grant when runtimeMode=approval-required",
+                  });
+                }
+
+                const saved = yield* brainServiceOpt.value
+                  .upsertMemory({
+                    id: trimmedId,
+                    projectId: input.caller.projectId,
+                    category: categoryVal,
+                    trust: trustVal,
+                    content: contentVal,
+                    tags,
+                    ...(typeof sanitizedArgs.source === "string"
+                      ? { source: sanitizedArgs.source }
+                      : {}),
+                  })
+                  .pipe(
+                    Effect.mapError(
+                      (err) =>
+                        new DeskGateError({
+                          code: "core_denied",
+                          message: err.message,
+                        }),
+                    ),
+                  );
+                return encodeUnknownJson(saved);
+              }
+              case "repo_map": {
+                if (Option.isNone(codeIndexOpt)) {
+                  return yield* new DeskGateError({
+                    code: "core_denied",
+                    message: "repo_map unavailable: LocalCodeIndexService is not mounted",
+                  });
+                }
+                const codeIndex = codeIndexOpt.value;
+                const res = yield* Effect.tryPromise({
+                  try: async () => {
+                    if (!codeIndex.hasBuiltIndex(input.caller.workspaceRoot)) {
+                      await codeIndex.buildIndex({ cwd: input.caller.workspaceRoot });
+                    }
+                    return await codeIndex.getRepoMap({
+                      cwd: input.caller.workspaceRoot,
+                      ...(typeof sanitizedArgs.query === "string"
+                        ? { query: sanitizedArgs.query }
+                        : {}),
+                      ...(Array.isArray(sanitizedArgs.focus_paths)
+                        ? {
+                            focusPaths: sanitizedArgs.focus_paths.filter(
+                              (p): p is string => typeof p === "string",
+                            ),
+                          }
+                        : {}),
+                      ...(typeof sanitizedArgs.max_files === "number"
+                        ? { maxFiles: sanitizedArgs.max_files }
+                        : {}),
+                      ...(typeof sanitizedArgs.max_chars === "number"
+                        ? { maxChars: sanitizedArgs.max_chars }
+                        : {}),
+                    });
+                  },
+                  catch: (err) =>
+                    new DeskGateError({
+                      code: "core_denied",
+                      message: `repo_map failed: ${err instanceof Error ? err.message : String(err)}`,
+                    }),
+                });
+                return encodeUnknownJson(res);
+              }
+              case "symbol_impact": {
+                if (Option.isNone(codeIndexOpt)) {
+                  return yield* new DeskGateError({
+                    code: "core_denied",
+                    message: "symbol_impact unavailable: LocalCodeIndexService is not mounted",
+                  });
+                }
+                const targetPath =
+                  typeof sanitizedArgs.target_path === "string" &&
+                  sanitizedArgs.target_path.trim().length > 0
+                    ? sanitizedArgs.target_path.trim()
+                    : undefined;
+                const symbolName =
+                  typeof sanitizedArgs.symbol_name === "string" &&
+                  sanitizedArgs.symbol_name.trim().length > 0
+                    ? sanitizedArgs.symbol_name.trim()
+                    : undefined;
+                if (targetPath === undefined && symbolName === undefined) {
+                  return yield* new DeskGateError({
+                    code: "invalid_argument",
+                    message: "symbol_impact requires non-empty 'target_path' or 'symbol_name'",
+                  });
+                }
+                const codeIndex = codeIndexOpt.value;
+                const res = yield* Effect.tryPromise({
+                  try: async () => {
+                    if (!codeIndex.hasBuiltIndex(input.caller.workspaceRoot)) {
+                      await codeIndex.buildIndex({ cwd: input.caller.workspaceRoot });
+                    }
+                    return await codeIndex.analyzeImpact({
+                      cwd: input.caller.workspaceRoot,
+                      ...(targetPath !== undefined ? { targetPath } : {}),
+                      ...(symbolName !== undefined ? { symbolName } : {}),
+                      ...(typeof sanitizedArgs.max_depth === "number"
+                        ? { maxDepth: sanitizedArgs.max_depth }
+                        : {}),
+                      ...(typeof sanitizedArgs.limit === "number"
+                        ? { limit: sanitizedArgs.limit }
+                        : {}),
+                    });
+                  },
+                  catch: (err) =>
+                    new DeskGateError({
+                      code: "core_denied",
+                      message: `symbol_impact failed: ${err instanceof Error ? err.message : String(err)}`,
+                    }),
+                });
+                return encodeUnknownJson(res);
               }
               default:
                 return yield* new DeskGateError({

@@ -11,8 +11,12 @@ import {
   type CodeIndexContextChunk,
   type CodeIndexFileSymbolsInput,
   type CodeIndexFileSymbolsResult,
+  type CodeIndexImpactInput,
+  type CodeIndexImpactResult,
   type CodeIndexIncrementalUpdateInput,
   type CodeIndexIncrementalUpdateResult,
+  type CodeIndexRepoMapInput,
+  type CodeIndexRepoMapResult,
   type CodeIndexRetrieveContextInput,
   type CodeIndexRetrieveContextResult,
   type CodeIndexStatusResult,
@@ -53,6 +57,15 @@ import {
   makeCodeIndexProcessExecutor,
   type CodeIndexProcessExecutor,
 } from "./CodeIndexProcessExecutor.ts";
+import {
+  buildResolvedDependencyGraph,
+  computeImpactGraphFromGraph,
+  computeRepoMapFromGraph,
+  type IndexedEdgeRecord,
+  type IndexedFileRecord,
+  type IndexedSymbolNameRecord,
+  type ResolvedDependencyGraph,
+} from "./RepoMapRanker.ts";
 import {
   enumerateWorkspaceFilesWithRipgrep,
   resolveRipgrepBinary,
@@ -135,6 +148,8 @@ export interface LocalCodeIndexServiceShape {
   readonly retrieveContext: (
     input: CodeIndexRetrieveContextInput,
   ) => Promise<CodeIndexRetrieveContextResult>;
+  readonly getRepoMap: (input?: CodeIndexRepoMapInput) => Promise<CodeIndexRepoMapResult>;
+  readonly analyzeImpact: (input: CodeIndexImpactInput) => Promise<CodeIndexImpactResult>;
   readonly watchNextUpdate: (cwd: string) => Promise<() => Promise<void>>;
   readonly dispose: () => Promise<void>;
 }
@@ -161,10 +176,13 @@ interface WorkspaceIndexState {
   lastFullBuildMs: number | null;
   lastIncrementalUpdateMs: number | null;
   lastUpdatedAtIso: string | null;
+  cachedGraph:
+    | { readonly policyMtimeSignature: string; readonly graph: ResolvedDependencyGraph }
+    | undefined;
   readonly watcherWaiters: Set<() => void>;
 }
 
-const CODE_INDEX_SCHEMA_VERSION = "2";
+const CODE_INDEX_SCHEMA_VERSION = "3";
 const TEXT_UNINDEXED_BINARY_PROBE_BYTES = 4_096;
 
 function computeIgnoreMtimeSignature(realRoot: string): string {
@@ -258,6 +276,7 @@ function openWorkspaceSqlite(dbPath: string): NodeSqlite.DatabaseSync {
     .get() as { readonly value?: string } | undefined;
   if (schemaRow?.value !== CODE_INDEX_SCHEMA_VERSION) {
     db.exec(`
+      DROP TABLE IF EXISTS file_edges;
       DROP TABLE IF EXISTS file_text_fts;
       DROP TABLE IF EXISTS symbols_fts;
       DROP TABLE IF EXISTS symbols;
@@ -316,6 +335,15 @@ function openWorkspaceSqlite(dbPath: string): NodeSqlite.DatabaseSync {
       content = '',
       contentless_delete = 1
     );
+
+    CREATE TABLE IF NOT EXISTS file_edges (
+      source_path TEXT NOT NULL REFERENCES indexed_files(rel_path) ON DELETE CASCADE,
+      target_spec TEXT NOT NULL,
+      edge_kind TEXT NOT NULL,
+      PRIMARY KEY (source_path, target_spec, edge_kind)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_file_edges_target ON file_edges(target_spec, edge_kind);
   `);
 
   if (schemaRow?.value !== CODE_INDEX_SCHEMA_VERSION) {
@@ -473,6 +501,7 @@ export function createLocalCodeIndexService(
       lastFullBuildMs: savedLastBuildMs !== null ? Number(savedLastBuildMs) : null,
       lastIncrementalUpdateMs: null,
       lastUpdatedAtIso: savedLastUpdatedIso,
+      cachedGraph: undefined,
       watcherWaiters: new Set<() => void>(),
     };
     workspaces.set(realRoot, state);
@@ -583,6 +612,7 @@ export function createLocalCodeIndexService(
         throw err;
       }
     }
+    state.cachedGraph = undefined;
     return toRemove.length;
   };
 
@@ -626,6 +656,10 @@ export function createLocalCodeIndexService(
     const insertFtsStmt = state.db.prepare(`
       INSERT INTO symbols_fts (rowid, symbol_id, name, container_name, signature, rel_path)
       VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    const insertEdgeStmt = state.db.prepare(`
+      INSERT OR IGNORE INTO file_edges (source_path, target_spec, edge_kind)
+      VALUES (?, ?, ?)
     `);
 
     const deleteExistingFileRows = (relPath: string): void => {
@@ -715,6 +749,16 @@ export function createLocalCodeIndexService(
             sym.relativePath,
           );
         }
+        if (file.imports) {
+          for (const spec of file.imports) {
+            insertEdgeStmt.run(file.relativePath, spec, "import");
+          }
+        }
+        if (file.references) {
+          for (const symRef of file.references) {
+            insertEdgeStmt.run(file.relativePath, symRef, "ref");
+          }
+        }
       });
     }
     for (const c of candidateOnlyFiles) {
@@ -751,6 +795,7 @@ export function createLocalCodeIndexService(
         throw err;
       }
     }
+    state.cachedGraph = undefined;
 
     return (
       parsedFiles.filter((f) => !f.unchanged && (!f.skipped || f.oversized === true)).length +
@@ -782,6 +827,7 @@ export function createLocalCodeIndexService(
         const sig = computeIgnoreMtimeSignature(state.realRoot);
         state.ignoreMtimeSignature = sig;
         state.policyMtimeSignature = sig;
+        state.cachedGraph = undefined;
       }
 
       const candidates = [...normalizedSet];
@@ -1171,6 +1217,7 @@ export function createLocalCodeIndexService(
         disableIgnoreFilterGuard: disableIgnore,
       });
       state.policyMtimeSignature = currentSig;
+      state.cachedGraph = undefined;
     }
     return { policy: state.policy, indexAligned: currentSig === state.ignoreMtimeSignature };
   };
@@ -1686,6 +1733,191 @@ export function createLocalCodeIndexService(
     };
   };
 
+  const loadOrGetCachedGraph = (
+    state: WorkspaceIndexState,
+    activePolicy: WorkspaceIgnorePolicy,
+  ): ResolvedDependencyGraph => {
+    if (
+      state.cachedGraph !== undefined &&
+      state.cachedGraph.policyMtimeSignature === state.policyMtimeSignature
+    ) {
+      return state.cachedGraph.graph;
+    }
+
+    const fileRows = state.db
+      .prepare("SELECT rel_path, language FROM indexed_files")
+      .all() as Array<{ readonly rel_path: string; readonly language: CodeIndexLanguage | null }>;
+    const allowedPaths = new Set<string>();
+    const files: Array<IndexedFileRecord> = [];
+    for (const row of fileRows) {
+      if (disableIgnore !== true && activePolicy.isPathExcludedSync(row.rel_path)) continue;
+      allowedPaths.add(row.rel_path);
+      files.push({
+        relativePath: row.rel_path,
+        language: row.language,
+      });
+    }
+
+    const symNameRows = state.db.prepare("SELECT rel_path, name FROM symbols").all() as Array<{
+      readonly rel_path: string;
+      readonly name: string;
+    }>;
+    const symbolNames: Array<IndexedSymbolNameRecord> = [];
+    for (const row of symNameRows) {
+      if (!allowedPaths.has(row.rel_path)) continue;
+      symbolNames.push({ relativePath: row.rel_path, name: row.name });
+    }
+
+    const edgeRows = state.db
+      .prepare("SELECT source_path, target_spec, edge_kind FROM file_edges")
+      .all() as Array<{
+      readonly source_path: string;
+      readonly target_spec: string;
+      readonly edge_kind: string;
+    }>;
+    const edges: Array<IndexedEdgeRecord> = [];
+    for (const row of edgeRows) {
+      if (!allowedPaths.has(row.source_path)) continue;
+      if (row.edge_kind !== "import" && row.edge_kind !== "ref") continue;
+      edges.push({
+        sourcePath: row.source_path,
+        targetSpec: row.target_spec,
+        edgeKind: row.edge_kind,
+      });
+    }
+
+    const graph = buildResolvedDependencyGraph(files, symbolNames, edges);
+    state.cachedGraph = {
+      policyMtimeSignature: state.policyMtimeSignature,
+      graph,
+    };
+    return graph;
+  };
+
+  const loadSymbolsForPaths = (
+    state: WorkspaceIndexState,
+    paths: ReadonlyArray<string>,
+  ): ReadonlyMap<string, ReadonlyArray<CodeIndexSymbol>> => {
+    const out = new Map<string, Array<CodeIndexSymbol>>();
+    if (paths.length === 0) return out;
+    const placeholders = paths.map(() => "?").join(", ");
+    const rows = state.db
+      .prepare(
+        `SELECT rel_path, language, name, kind, start_line, end_line, start_column, end_column, signature, container_name FROM symbols WHERE rel_path IN (${placeholders})`,
+      )
+      .all(...paths) as unknown as Array<SqliteSymbolRow>;
+    for (const row of rows) {
+      let list = out.get(row.rel_path);
+      if (!list) {
+        list = [];
+        out.set(row.rel_path, list);
+      }
+      list.push(mapSymbolRow(row));
+    }
+    return out;
+  };
+
+  const getRepoMap: LocalCodeIndexServiceShape["getRepoMap"] = async (input) => {
+    const realRoot = await resolveRoot(input?.cwd);
+    if (
+      !workspaces.has(realRoot) &&
+      !NodeFS.existsSync(workspaceStoragePath(storageRoot, realRoot))
+    ) {
+      return {
+        rootPath: realRoot,
+        totalFilesIndexed: 0,
+        totalEdges: 0,
+        rankedFiles: [],
+        renderedMap: "",
+        elapsedMs: 0,
+      };
+    }
+    const state = getOrOpenWorkspace(realRoot);
+    const activePolicy = refreshIgnorePolicyIfChanged(state).policy;
+    const graph = loadOrGetCachedGraph(state, activePolicy);
+    return computeRepoMapFromGraph({
+      rootPath: realRoot,
+      graph,
+      loadSymbolsForPaths: (selectedPaths) => loadSymbolsForPaths(state, selectedPaths),
+      query: input?.query,
+      focusPaths: input?.focusPaths,
+      maxFiles: input?.maxFiles,
+      maxSymbolsPerFile: input?.maxSymbolsPerFile,
+      maxChars: input?.maxChars,
+    });
+  };
+
+  const analyzeImpact: LocalCodeIndexServiceShape["analyzeImpact"] = async (input) => {
+    const realRoot = await resolveRoot(input.cwd);
+    const normalizedTarget =
+      input.targetPath !== undefined ? normalizeWorkspaceRelativePath(input.targetPath) : null;
+    if (input.targetPath !== undefined && normalizedTarget === null) {
+      throw new CodeIndexError({
+        code: "INVALID_RELATIVE_PATH",
+        detail: `Rejected invalid relative path '${input.targetPath}'.`,
+        httpStatus: 400,
+      });
+    }
+    const trimmedSymbol = input.symbolName?.trim() || null;
+    if (normalizedTarget === null && trimmedSymbol === null) {
+      throw new CodeIndexError({
+        code: "INVALID_IMPACT_QUERY",
+        detail: "Impact analysis requires targetPath and/or symbolName.",
+        httpStatus: 400,
+      });
+    }
+    if (
+      !workspaces.has(realRoot) &&
+      !NodeFS.existsSync(workspaceStoragePath(storageRoot, realRoot))
+    ) {
+      return {
+        rootPath: realRoot,
+        targetPath: normalizedTarget,
+        symbolName: trimmedSymbol,
+        definitions: [],
+        impactedFiles: [],
+        elapsedMs: 0,
+      };
+    }
+    const state = getOrOpenWorkspace(realRoot);
+    const activePolicy = refreshIgnorePolicyIfChanged(state).policy;
+    const graph = loadOrGetCachedGraph(state, activePolicy);
+
+    const defRows: Array<SqliteSymbolRow> = [];
+    if (trimmedSymbol !== null) {
+      const symLower = trimmedSymbol.toLowerCase();
+      const sql =
+        normalizedTarget !== null
+          ? "SELECT rel_path, language, name, kind, start_line, end_line, start_column, end_column, signature, container_name FROM symbols WHERE rel_path = ? AND name_lower = ? ORDER BY start_line ASC LIMIT 50"
+          : "SELECT rel_path, language, name, kind, start_line, end_line, start_column, end_column, signature, container_name FROM symbols WHERE name_lower = ? ORDER BY rel_path ASC, start_line ASC LIMIT 50";
+      const rows = (normalizedTarget !== null
+        ? state.db.prepare(sql).all(normalizedTarget, symLower)
+        : state.db.prepare(sql).all(symLower)) as unknown as Array<SqliteSymbolRow>;
+      defRows.push(...rows);
+    } else if (normalizedTarget !== null && graph.indexedPaths.has(normalizedTarget)) {
+      const rows = state.db
+        .prepare(
+          "SELECT rel_path, language, name, kind, start_line, end_line, start_column, end_column, signature, container_name FROM symbols WHERE rel_path = ? ORDER BY start_line ASC LIMIT 25",
+        )
+        .all(normalizedTarget) as unknown as Array<SqliteSymbolRow>;
+      defRows.push(...rows);
+    }
+
+    const definitions = defRows
+      .filter((row) => disableIgnore === true || !activePolicy.isPathExcludedSync(row.rel_path))
+      .map(mapSymbolRow);
+
+    return computeImpactGraphFromGraph({
+      rootPath: realRoot,
+      graph,
+      definitions,
+      targetPath: normalizedTarget ?? undefined,
+      symbolName: trimmedSymbol ?? undefined,
+      maxDepth: input.maxDepth,
+      limit: input.limit,
+    });
+  };
+
   const watchNextUpdate: LocalCodeIndexServiceShape["watchNextUpdate"] = async (cwd) => {
     const realRoot = await resolveRoot(cwd);
     const state = getOrOpenWorkspace(realRoot);
@@ -1736,6 +1968,8 @@ export function createLocalCodeIndexService(
     searchSymbols,
     getFileSymbols,
     retrieveContext,
+    getRepoMap,
+    analyzeImpact,
     watchNextUpdate,
     dispose,
   };

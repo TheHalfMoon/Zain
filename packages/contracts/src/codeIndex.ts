@@ -216,3 +216,75 @@ export const CodeIndexRetrieveContextResult = Schema.Struct({
   embeddingsStatus: CodeIndexEmbeddingsStatus,
 });
 export type CodeIndexRetrieveContextResult = typeof CodeIndexRetrieveContextResult.Type;
+
+export const CodeIndexRepoMapInput = Schema.Struct({
+  cwd: Schema.optionalKey(Schema.String),
+  query: Schema.optionalKey(Schema.String),
+  focusPaths: Schema.optionalKey(Schema.Array(Schema.String)),
+  maxFiles: Schema.optionalKey(Schema.Number),
+  maxSymbolsPerFile: Schema.optionalKey(Schema.Number),
+  maxChars: Schema.optionalKey(Schema.Number),
+});
+export type CodeIndexRepoMapInput = typeof CodeIndexRepoMapInput.Type;
+
+export const CodeIndexRepoMapSymbolSummary = Schema.Struct({
+  name: Schema.String,
+  kind: CodeIndexSymbolKind,
+  startLine: Schema.Number,
+  signature: Schema.String,
+});
+export type CodeIndexRepoMapSymbolSummary = typeof CodeIndexRepoMapSymbolSummary.Type;
+
+export const CodeIndexRepoMapEntry = Schema.Struct({
+  relativePath: Schema.String,
+  language: Schema.NullOr(CodeIndexLanguage),
+  rankScore: Schema.Number,
+  incomingEdges: Schema.Number,
+  outgoingEdges: Schema.Number,
+  symbols: Schema.Array(CodeIndexRepoMapSymbolSummary),
+});
+export type CodeIndexRepoMapEntry = typeof CodeIndexRepoMapEntry.Type;
+
+export const CodeIndexRepoMapResult = Schema.Struct({
+  rootPath: Schema.String,
+  totalFilesIndexed: Schema.Number,
+  totalEdges: Schema.Number,
+  rankedFiles: Schema.Array(CodeIndexRepoMapEntry),
+  renderedMap: Schema.String,
+  elapsedMs: Schema.Number,
+});
+export type CodeIndexRepoMapResult = typeof CodeIndexRepoMapResult.Type;
+
+export const CodeIndexImpactReason = Schema.Literals([
+  "direct_import",
+  "transitive_import",
+  "symbol_reference",
+]);
+export type CodeIndexImpactReason = typeof CodeIndexImpactReason.Type;
+
+export const CodeIndexImpactInput = Schema.Struct({
+  cwd: Schema.optionalKey(Schema.String),
+  targetPath: Schema.optionalKey(TrimmedNonEmptyString),
+  symbolName: Schema.optionalKey(TrimmedNonEmptyString),
+  maxDepth: Schema.optionalKey(Schema.Number),
+  limit: Schema.optionalKey(Schema.Number),
+});
+export type CodeIndexImpactInput = typeof CodeIndexImpactInput.Type;
+
+export const CodeIndexImpactNode = Schema.Struct({
+  relativePath: Schema.String,
+  depth: Schema.Number,
+  reason: CodeIndexImpactReason,
+  matchedEdges: Schema.Array(Schema.String),
+});
+export type CodeIndexImpactNode = typeof CodeIndexImpactNode.Type;
+
+export const CodeIndexImpactResult = Schema.Struct({
+  rootPath: Schema.String,
+  targetPath: Schema.NullOr(Schema.String),
+  symbolName: Schema.NullOr(Schema.String),
+  definitions: Schema.Array(CodeIndexSymbol),
+  impactedFiles: Schema.Array(CodeIndexImpactNode),
+  elapsedMs: Schema.Number,
+});
+export type CodeIndexImpactResult = typeof CodeIndexImpactResult.Type;

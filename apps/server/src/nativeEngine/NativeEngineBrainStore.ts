@@ -82,6 +82,9 @@ export class NativeEngineBrainStore {
   readonly #linkStmt: NodeSqlite.StatementSync;
   readonly #searchStmt: NodeSqlite.StatementSync;
   readonly #searchCatStmt: NodeSqlite.StatementSync;
+  readonly #listRecentStmt: NodeSqlite.StatementSync;
+  readonly #listRecentCatStmt: NodeSqlite.StatementSync;
+  readonly #deleteStmt: NodeSqlite.StatementSync;
 
   private constructor(db: NodeSqlite.DatabaseSync) {
     this.#db = db;
@@ -124,6 +127,23 @@ export class NativeEngineBrainStore {
       WHERE memories_fts MATCH ? AND m.project_id = ? AND m.category = ?
       ORDER BY rank
       LIMIT ?
+    `);
+    this.#listRecentStmt = db.prepare(`
+      SELECT id, project_id, scope, category, trust, content, tags_json, source, 0.0 AS rank, updated_at_ms
+      FROM memories
+      WHERE project_id = ?
+      ORDER BY updated_at_ms DESC, rowid DESC
+      LIMIT ?
+    `);
+    this.#listRecentCatStmt = db.prepare(`
+      SELECT id, project_id, scope, category, trust, content, tags_json, source, 0.0 AS rank, updated_at_ms
+      FROM memories
+      WHERE project_id = ? AND category = ?
+      ORDER BY updated_at_ms DESC, rowid DESC
+      LIMIT ?
+    `);
+    this.#deleteStmt = db.prepare(`
+      DELETE FROM memories WHERE project_id = ? AND id = ?
     `);
   }
 
@@ -321,6 +341,59 @@ export class NativeEngineBrainStore {
       elapsedMs: performance.now() - started,
       sanitizedQuery: ftsQuery,
     };
+  }
+
+  listRecent(input: {
+    readonly projectId: string;
+    readonly limit?: number | undefined;
+    readonly category?: string | undefined;
+  }): ReadonlyArray<BrainSearchHit> {
+    const projectId = input.projectId.trim();
+    if (projectId.length === 0) return [];
+    const rawLimit =
+      typeof input.limit === "number" && Number.isFinite(input.limit) ? input.limit : 20;
+    const limit = Math.max(1, Math.min(100, Math.floor(rawLimit)));
+    const category = input.category?.trim();
+
+    const rows = (
+      category && category.length > 0
+        ? this.#listRecentCatStmt.all(projectId, category, limit)
+        : this.#listRecentStmt.all(projectId, limit)
+    ) as Array<{
+      readonly id: string;
+      readonly project_id: string;
+      readonly scope: string;
+      readonly category: string;
+      readonly trust: string;
+      readonly content: string;
+      readonly tags_json: string;
+      readonly source: string | null;
+      readonly rank: number;
+      readonly updated_at_ms: number;
+    }>;
+
+    return rows.map((row) => ({
+      id: row.id,
+      projectId: row.project_id,
+      scope: row.scope,
+      category: row.category,
+      trust: row.trust,
+      content: row.content,
+      tags: decodeStringArrayJson(row.tags_json),
+      source: row.source,
+      rank: Number(row.rank),
+      updatedAtMs: Number(row.updated_at_ms),
+    }));
+  }
+
+  deleteMemory(projectIdRaw: string, idRaw: string): boolean {
+    const projectId = projectIdRaw.trim();
+    const id = idRaw.trim();
+    if (projectId.length === 0 || id.length === 0) {
+      throw new Error("deleteMemory requires non-empty projectId and id");
+    }
+    const result = this.#deleteStmt.run(projectId, id);
+    return Number(result.changes ?? 0) > 0;
   }
 
   link(

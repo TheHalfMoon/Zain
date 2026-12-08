@@ -61,6 +61,8 @@ export interface ParsedWorkspaceFile {
   readonly oversized?: boolean | undefined;
   readonly trigramText?: string | undefined;
   readonly symbols: ReadonlyArray<CodeIndexSymbol>;
+  readonly imports?: ReadonlyArray<string> | undefined;
+  readonly references?: ReadonlyArray<string> | undefined;
 }
 
 export interface FileFingerprintHint {
@@ -529,12 +531,184 @@ function extractSymbols(root, source, relativePath, language) {
   return symbols;
 }
 
+const MAX_IMPORTS_PER_FILE = 128;
+const MAX_REFS_PER_FILE = 256;
+
+function stripQuoteDelimiters(raw) {
+  const trimmed = String(raw || "").trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if ((first === "'" && last === "'") || (first === '"' && last === '"') || (first === String.fromCharCode(96) && last === String.fromCharCode(96))) {
+      return trimmed.slice(1, -1).trim();
+    }
+  }
+  return trimmed;
+}
+
+function addBoundedToken(set, raw, maxLen, limit) {
+  if (set.size >= limit) return;
+  const clean = String(raw || "").trim();
+  if (clean.length < 2 || clean.length > maxLen) return;
+  set.add(clean);
+}
+
+function extractImportsAndReferences(root, language) {
+  const imports = new Set();
+  const references = new Set();
+  const stack = [root];
+  let visited = 0;
+
+  while (stack.length > 0 && visited < 15000) {
+    const node = stack.pop();
+    visited += 1;
+    if (!node) continue;
+    const t = node.type;
+
+    if (language === "typescript" || language === "tsx" || language === "javascript") {
+      if (t === "import_statement" || t === "export_statement") {
+        const src = node.childForFieldName("source");
+        if (src) addBoundedToken(imports, stripQuoteDelimiters(src.text), 240, MAX_IMPORTS_PER_FILE);
+      } else if (t === "type_identifier") {
+        addBoundedToken(references, node.text, 120, MAX_REFS_PER_FILE);
+      } else if (t === "call_expression") {
+        const fn = node.childForFieldName("function");
+        if (fn) {
+          if (fn.type === "identifier") {
+            if (fn.text === "require" || fn.text === "import") {
+              const args = node.childForFieldName("arguments");
+              if (args && args.namedChildCount > 0) {
+                const firstArg = args.namedChild(0);
+                if (firstArg && firstArg.type === "string") {
+                  addBoundedToken(imports, stripQuoteDelimiters(firstArg.text), 240, MAX_IMPORTS_PER_FILE);
+                }
+              }
+            } else {
+              addBoundedToken(references, fn.text, 120, MAX_REFS_PER_FILE);
+            }
+          } else if (fn.type === "member_expression") {
+            const prop = fn.childForFieldName("property");
+            if (prop) addBoundedToken(references, prop.text, 120, MAX_REFS_PER_FILE);
+          }
+        }
+      }
+    } else if (language === "rust") {
+      if (t === "use_declaration") {
+        const rawText = String(node.text || "");
+        let spec = rawText.trim();
+        if (spec.startsWith("pub ")) spec = spec.slice(4).trim();
+        if (spec.startsWith("use ")) spec = spec.slice(4).trim();
+        if (spec.endsWith(";")) spec = spec.slice(0, -1).trim();
+        const braceIdx = spec.indexOf("{");
+        if (braceIdx !== -1) {
+          const prefix = spec.slice(0, braceIdx).trim();
+          const innerEnd = spec.indexOf("}", braceIdx);
+          const inner = innerEnd !== -1 ? spec.slice(braceIdx + 1, innerEnd) : spec.slice(braceIdx + 1);
+          for (const part of inner.split(",")) {
+            const item = part.trim().split(" as ")[0].trim();
+            if (item && item !== "self" && item !== "*") {
+              addBoundedToken(imports, prefix + item, 240, MAX_IMPORTS_PER_FILE);
+            } else if (prefix.endsWith("::")) {
+              addBoundedToken(imports, prefix.slice(0, -2), 240, MAX_IMPORTS_PER_FILE);
+            }
+          }
+        } else if (spec.length > 0) {
+          addBoundedToken(imports, spec.split(" as ")[0].trim(), 240, MAX_IMPORTS_PER_FILE);
+        }
+      } else if (t === "mod_item" && !node.childForFieldName("body")) {
+        const nameNode = node.childForFieldName("name");
+        if (nameNode) addBoundedToken(imports, "mod:" + nameNode.text, 240, MAX_IMPORTS_PER_FILE);
+      } else if (t === "type_identifier") {
+        addBoundedToken(references, node.text, 120, MAX_REFS_PER_FILE);
+      } else if (t === "call_expression") {
+        const fn = node.childForFieldName("function");
+        if (fn) {
+          if (fn.type === "identifier") {
+            addBoundedToken(references, fn.text, 120, MAX_REFS_PER_FILE);
+          } else if (fn.type === "scoped_identifier") {
+            const leaf = fn.childForFieldName("name");
+            if (leaf) addBoundedToken(references, leaf.text, 120, MAX_REFS_PER_FILE);
+          } else if (fn.type === "field_expression") {
+            const fld = fn.childForFieldName("field");
+            if (fld) addBoundedToken(references, fld.text, 120, MAX_REFS_PER_FILE);
+          }
+        }
+      }
+    } else if (language === "python") {
+      if (t === "import_from_statement") {
+        const mod = node.childForFieldName("module_name");
+        if (mod) addBoundedToken(imports, mod.text, 240, MAX_IMPORTS_PER_FILE);
+      } else if (t === "import_statement") {
+        for (let k = 0; k < node.namedChildCount; k += 1) {
+          const ch = node.namedChild(k);
+          if (ch && (ch.type === "dotted_name" || ch.type === "aliased_import")) {
+            const mod = ch.type === "aliased_import" ? ch.childForFieldName("name") : ch;
+            if (mod) addBoundedToken(imports, mod.text, 240, MAX_IMPORTS_PER_FILE);
+          }
+        }
+      } else if (t === "call") {
+        const fn = node.childForFieldName("function");
+        if (fn) {
+          if (fn.type === "identifier") {
+            addBoundedToken(references, fn.text, 120, MAX_REFS_PER_FILE);
+          } else if (fn.type === "attribute") {
+            const attr = fn.childForFieldName("attribute");
+            if (attr) addBoundedToken(references, attr.text, 120, MAX_REFS_PER_FILE);
+          }
+        }
+      }
+    } else if (language === "go") {
+      if (t === "import_spec") {
+        const p = node.childForFieldName("path");
+        if (p) addBoundedToken(imports, stripQuoteDelimiters(p.text), 240, MAX_IMPORTS_PER_FILE);
+      } else if (t === "call_expression") {
+        const fn = node.childForFieldName("function");
+        if (fn) {
+          if (fn.type === "identifier") {
+            addBoundedToken(references, fn.text, 120, MAX_REFS_PER_FILE);
+          } else if (fn.type === "selector_expression") {
+            const sel = fn.childForFieldName("field");
+            if (sel) addBoundedToken(references, sel.text, 120, MAX_REFS_PER_FILE);
+          }
+        }
+      } else if (t === "type_identifier") {
+        addBoundedToken(references, node.text, 120, MAX_REFS_PER_FILE);
+      }
+    } else if (language === "csharp") {
+      if (t === "using_directive") {
+        let raw = String(node.text || "").trim();
+        if (raw.startsWith("using ")) raw = raw.slice(6).trim();
+        if (raw.endsWith(";")) raw = raw.slice(0, -1).trim();
+        addBoundedToken(imports, raw, 240, MAX_IMPORTS_PER_FILE);
+      } else if (t === "invocation_expression") {
+        const fn = node.childForFieldName("function");
+        if (fn && fn.type === "identifier") {
+          addBoundedToken(references, fn.text, 120, MAX_REFS_PER_FILE);
+        } else if (fn && fn.type === "member_access_expression") {
+          const nameNode = fn.childForFieldName("name");
+          if (nameNode) addBoundedToken(references, nameNode.text, 120, MAX_REFS_PER_FILE);
+        }
+      }
+    }
+
+    for (let i = node.namedChildCount - 1; i >= 0; i -= 1) {
+      stack.push(node.namedChild(i));
+    }
+  }
+
+  return {
+    imports: Array.from(imports),
+    references: Array.from(references),
+  };
+}
+
 async function parseText(language, relativePath, source, sizeBytes, mtimeMs, sha256) {
   const parser = await getParser(language);
   let tree = null;
   try {
     tree = parser.parse(source);
     const symbols = extractSymbols(tree.rootNode, source, relativePath, language);
+    const graph = extractImportsAndReferences(tree.rootNode, language);
     return {
       relativePath,
       language,
@@ -544,6 +718,8 @@ async function parseText(language, relativePath, source, sizeBytes, mtimeMs, sha
       unchanged: false,
       skipped: false,
       symbols,
+      imports: graph.imports,
+      references: graph.references,
     };
   } finally {
     if (tree) tree.delete();

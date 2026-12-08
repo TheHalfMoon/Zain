@@ -908,7 +908,13 @@ fn evaluate_policy_all_flags(
         PermissionMode::Auto => {
             if matches!(
                 input.effect_class,
-                "acp.fs.write" | "fs.write" | "fs.edit" | "fs.create" | "fs.mkdir" | "fs.move"
+                "acp.fs.write"
+                    | "fs.write"
+                    | "fs.edit"
+                    | "fs.create"
+                    | "fs.mkdir"
+                    | "fs.move"
+                    | "brain.record"
             ) || is_ripgrep_read_only_search(input.effect_class, input.exact_target, input.scopes)
             {
                 PolicyDecision::Allow {
@@ -1530,6 +1536,57 @@ mod tests {
                 rule_id: Some(ref id),
                 ..
             } if id == "deny-rg-spawn"
+        ));
+    }
+
+    #[test]
+    fn brain_record_policy_respects_mode_critical_scopes_and_blocked_rules() {
+        let mut policy = ProjectPolicy::default_for_project("proj", PermissionMode::Auto);
+        let auto_eval = PolicyEvalInput {
+            protocol_version: ProtocolVersion::V2,
+            effect_class: "brain.record",
+            exact_target: "brain://proj/k1",
+            scopes: &[],
+            requested_mode: Some(PermissionMode::Auto),
+            explicit_decision: None,
+            data_root: None,
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &auto_eval),
+            PolicyDecision::Allow { .. }
+        ));
+
+        let manual_eval = PolicyEvalInput {
+            requested_mode: Some(PermissionMode::Manual),
+            ..auto_eval
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &manual_eval),
+            PolicyDecision::RequireApproval { .. }
+        ));
+
+        let outside_mcp_eval = PolicyEvalInput {
+            scopes: &["outside_mcp_write".to_string()],
+            ..auto_eval
+        };
+        assert!(matches!(
+            evaluate_policy(&policy, &outside_mcp_eval),
+            PolicyDecision::RequireApproval { .. }
+        ));
+
+        policy.rules.push(PolicyRule {
+            id: "deny-brain-record".to_string(),
+            effect_class_prefix: "brain.record".to_string(),
+            target_contains: None,
+            scope: None,
+            effect: RuleEffect::Blocked,
+        });
+        assert!(matches!(
+            evaluate_policy(&policy, &auto_eval),
+            PolicyDecision::Deny {
+                rule_id: Some(ref id),
+                ..
+            } if id == "deny-brain-record"
         ));
     }
 }

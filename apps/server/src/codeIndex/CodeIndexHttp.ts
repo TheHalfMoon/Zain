@@ -6,8 +6,12 @@ import {
   CodeIndexBuildResult,
   CodeIndexFileSymbolsInput,
   CodeIndexFileSymbolsResult,
+  CodeIndexImpactInput,
+  CodeIndexImpactResult,
   CodeIndexIncrementalUpdateInput,
   CodeIndexIncrementalUpdateResult,
+  CodeIndexRepoMapInput,
+  CodeIndexRepoMapResult,
   CodeIndexRetrieveContextInput,
   CodeIndexRetrieveContextResult,
   CodeIndexStatusResult,
@@ -48,6 +52,8 @@ const decodeFileSymbolsInput = Schema.decodeUnknownEffect(
 const decodeRetrieveContextInput = Schema.decodeUnknownEffect(
   Schema.fromJsonString(CodeIndexRetrieveContextInput),
 );
+const decodeRepoMapInput = Schema.decodeUnknownEffect(Schema.fromJsonString(CodeIndexRepoMapInput));
+const decodeImpactInput = Schema.decodeUnknownEffect(Schema.fromJsonString(CodeIndexImpactInput));
 
 const encodeStatusResult = Schema.encodeSync(Schema.fromJsonString(CodeIndexStatusResult));
 const encodeBuildResult = Schema.encodeSync(Schema.fromJsonString(CodeIndexBuildResult));
@@ -64,6 +70,8 @@ const encodeFileSymbolsResult = Schema.encodeSync(
 const encodeRetrieveContextResult = Schema.encodeSync(
   Schema.fromJsonString(CodeIndexRetrieveContextResult),
 );
+const encodeRepoMapResult = Schema.encodeSync(Schema.fromJsonString(CodeIndexRepoMapResult));
+const encodeImpactResult = Schema.encodeSync(Schema.fromJsonString(CodeIndexImpactResult));
 const encodeErrorResponse = Schema.encodeSync(Schema.fromJsonString(CodeIndexErrorResponseSchema));
 
 const jsonResponse = (body: string, status = 200) =>
@@ -266,6 +274,42 @@ export const layer = HttpRouter.use((router) =>
             "CODE_INDEX_CONTEXT_FAILED",
           );
           return jsonResponse(encodeRetrieveContextResult(result));
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/code-index/repo-map",
+      makeCodeIndexRoute(
+        AuthOrchestrationReadScope,
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const bodyText = yield* request.text;
+          const input = bodyText.trim().length === 0 ? {} : yield* decodeRepoMapInput(bodyText);
+          const result = yield* runIndexOp(
+            () => service.getRepoMap(input),
+            "CODE_INDEX_REPO_MAP_FAILED",
+          );
+          return jsonResponse(encodeRepoMapResult(result));
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/code-index/impact",
+      makeCodeIndexRoute(
+        AuthOrchestrationReadScope,
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const bodyText = yield* request.text;
+          const input = yield* decodeImpactInput(bodyText);
+          const result = yield* runIndexOp(
+            () => service.analyzeImpact(input),
+            "CODE_INDEX_IMPACT_FAILED",
+          );
+          return jsonResponse(encodeImpactResult(result));
         }),
       ),
     );

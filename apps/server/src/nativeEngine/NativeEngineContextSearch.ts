@@ -6,9 +6,12 @@
 import * as NodePath from "node:path";
 import { DeskGateHost, type DeskGateCaller, type DeskGateReceipt } from "@thehalfmoon/deskgate";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import type { CodeIndexError } from "../codeIndex/CodeIndexErrors.ts";
+import { LocalCodeIndexService } from "../codeIndex/LocalCodeIndexService.ts";
+import { NativeEngineBrainService } from "./NativeEngineBrainService.ts";
 import type { BrainSearchHit, NativeEngineBrainStore } from "./NativeEngineBrainStore.ts";
 import { NativeEngineService } from "./NativeEngineService.ts";
 
@@ -218,14 +221,40 @@ export const retrieveEngineContext = Effect.fn("NativeEngineContextSearch.retrie
           })
         : [];
 
-    // Step 3: Query project-isolated Brain FTS5 memories if provided.
-    const memorySearch = input.brainStore
-      ? input.brainStore.search({
+    // Step 3: Query project-isolated Brain FTS5 memories if provided (or mounted NativeEngineBrainService).
+    const mountedBrain =
+      input.brainStore !== undefined
+        ? Option.some(input.brainStore)
+        : Option.map(yield* Effect.serviceOption(NativeEngineBrainService), (s) => s.store);
+    const memorySearch = Option.isSome(mountedBrain)
+      ? mountedBrain.value.search({
           projectId: input.caller.projectId,
           query: input.query,
           limit,
         })
       : null;
+
+    // Optional PageRank Repo-Map enrichment when LocalCodeIndexService is already built.
+    const mountedCodeIndex = yield* Effect.serviceOption(LocalCodeIndexService);
+    let repoMapRendered = "";
+    let repoMapFiles: ReadonlyArray<string> = [];
+    if (
+      Option.isSome(mountedCodeIndex) &&
+      mountedCodeIndex.value.hasBuiltIndex(input.caller.workspaceRoot)
+    ) {
+      const repoMapRes = yield* Effect.tryPromise(() =>
+        mountedCodeIndex.value.getRepoMap({
+          cwd: input.caller.workspaceRoot,
+          query: input.query,
+          maxFiles: Math.min(10, limit),
+          maxChars: 4_000,
+        }),
+      ).pipe(Effect.option);
+      if (Option.isSome(repoMapRes)) {
+        repoMapRendered = repoMapRes.value.renderedMap;
+        repoMapFiles = repoMapRes.value.rankedFiles.map((f) => f.relativePath);
+      }
+    }
 
     const memoryHits: ReadonlyArray<BrainSearchHit> = memorySearch?.hits ?? [];
     const searchReceipt: DeskGateReceipt = searchRes.receipt;
@@ -235,6 +264,7 @@ export const retrieveEngineContext = Effect.fn("NativeEngineContextSearch.retrie
       memoryHits,
       searchReceipt,
       brainElapsedMs: memorySearch?.elapsedMs ?? 0,
+      ...(repoMapFiles.length > 0 ? { repoMapFiles, repoMapRendered } : {}),
     };
   },
 );

@@ -36,6 +36,8 @@ import { CodeReviewBypassService } from "./review/CodeReviewBypassService.ts";
 import * as CodeReviewHttp from "./review/CodeReviewHttp.ts";
 import * as CodeIndexHttp from "./codeIndex/CodeIndexHttp.ts";
 import * as LocalCodeIndexService from "./codeIndex/LocalCodeIndexService.ts";
+import * as NativeEngineBrainHttp from "./nativeEngine/NativeEngineBrainHttp.ts";
+import { NativeEngineBrainService } from "./nativeEngine/NativeEngineBrainService.ts";
 import * as EditorCompletionHttp from "./modelGateway/EditorCompletionHttp.ts";
 import * as LocalEditorCompletionService from "./modelGateway/LocalEditorCompletionService.ts";
 import * as CodeReviewService from "./review/CodeReviewService.ts";
@@ -702,6 +704,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
 ).pipe(
   Layer.provideMerge(layerOrchestrationApplication),
   Layer.provideMerge(layerLocalCodeIndex),
+  Layer.provideMerge(NativeEngineBrainService.layer),
   Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
   Layer.provideMerge(Layer.merge(ProjectStore.layer, ThreadSearch.layer)),
   Layer.provideMerge(SecretResolver.layer),
@@ -850,6 +853,7 @@ const layerMakeRoutes = Layer.mergeAll(
     CoreApprovalHttp.layer,
     CodeReviewHttp.layer.pipe(Layer.provide(layerCodeReviewRuntime)),
     CodeIndexHttp.layer,
+    NativeEngineBrainHttp.layer,
     EditorCompletionHttp.layer.pipe(
       Layer.provide(LocalEditorCompletionService.layer.pipe(Layer.provide(layerKnownWorkspaces))),
     ),

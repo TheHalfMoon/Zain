@@ -75,6 +75,7 @@ impl ReplayClass {
                 | "api.keyed"
                 | "browser.download"
                 | "continuation.fire"
+                | "brain.record"
         ) {
             Self::Reconcilable
         } else {

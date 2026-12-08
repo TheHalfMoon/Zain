@@ -4,6 +4,10 @@ import * as Schema from "effect/Schema";
 import {
   CODE_INDEX_LANGUAGES,
   CodeIndexBuildResult,
+  CodeIndexImpactInput,
+  CodeIndexImpactResult,
+  CodeIndexRepoMapInput,
+  CodeIndexRepoMapResult,
   CodeIndexRetrieveContextInput,
   CodeIndexRetrieveContextResult,
   CodeIndexStatusResult,
@@ -21,6 +25,10 @@ const decodeContextResult = Schema.decodeSync(CodeIndexRetrieveContextResult);
 const decodeTextSearchInput = Schema.decodeSync(CodeIndexTextSearchInput);
 const decodeContextInput = Schema.decodeSync(CodeIndexRetrieveContextInput);
 const decodeSymbolSearchInput = Schema.decodeSync(CodeIndexSymbolSearchInput);
+const decodeRepoMapInput = Schema.decodeSync(CodeIndexRepoMapInput);
+const decodeRepoMapResult = Schema.decodeSync(CodeIndexRepoMapResult);
+const decodeImpactInput = Schema.decodeSync(CodeIndexImpactInput);
+const decodeImpactResult = Schema.decodeSync(CodeIndexImpactResult);
 
 describe("codeIndex contracts (Z-28 / GATE-CTX-01)", () => {
   it("exposes provisional GATE-CTX-01 thresholds and all 6 language targets (TS/TSX/JS, Py, Rs, Go, C#)", () => {
@@ -129,5 +137,68 @@ describe("codeIndex contracts (Z-28 / GATE-CTX-01)", () => {
       language: "rust",
       kind: "struct",
     });
+  });
+
+  it("round-trips Repo-Map and Impact schemas", () => {
+    const repoMapIn = decodeRepoMapInput({
+      cwd: "D:/repo",
+      query: "router",
+      focusPaths: ["src/core.ts"],
+      maxFiles: 15,
+      maxSymbolsPerFile: 8,
+      maxChars: 8000,
+    });
+    expect(repoMapIn.focusPaths).toEqual(["src/core.ts"]);
+
+    const repoMapOut = decodeRepoMapResult({
+      rootPath: "D:/repo",
+      totalFilesIndexed: 12,
+      totalEdges: 18,
+      rankedFiles: [
+        {
+          relativePath: "src/core.ts",
+          language: "typescript",
+          rankScore: 0.42,
+          incomingEdges: 4,
+          outgoingEdges: 1,
+          symbols: [
+            {
+              name: "CoreRouter",
+              kind: "class",
+              startLine: 10,
+              signature: "export class CoreRouter",
+            },
+          ],
+        },
+      ],
+      renderedMap: "src/core.ts (rank=0.420, in=4)\n  L10 class CoreRouter",
+      elapsedMs: 3.5,
+    });
+    expect(repoMapOut.rankedFiles[0]?.incomingEdges).toBe(4);
+
+    const impactIn = decodeImpactInput({
+      targetPath: "src/core.ts",
+      symbolName: "CoreRouter",
+      maxDepth: 2,
+      limit: 25,
+    });
+    expect(impactIn.maxDepth).toBe(2);
+
+    const impactOut = decodeImpactResult({
+      rootPath: "D:/repo",
+      targetPath: "src/core.ts",
+      symbolName: "CoreRouter",
+      definitions: [],
+      impactedFiles: [
+        {
+          relativePath: "src/handler.ts",
+          depth: 1,
+          reason: "direct_import",
+          matchedEdges: ["./core.ts"],
+        },
+      ],
+      elapsedMs: 1.8,
+    });
+    expect(impactOut.impactedFiles[0]?.reason).toBe("direct_import");
   });
 });
