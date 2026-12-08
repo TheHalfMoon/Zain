@@ -3,8 +3,9 @@ use crate::autonomy::{
     SetAutonomousPlanRequest,
 };
 use crate::context::{
-    CompactionOutcome, ContextStatusSnapshot, ContextUsageCounters, compact_history,
-    effective_budget_for, inspect_context_with_usage,
+    CompactionOutcome, ContextStatusSnapshot, ContextUsageCounters, ToolCompressionOutcome,
+    compact_history, compact_history_with_index, compress_stale_tool_results, effective_budget_for,
+    inspect_context_with_usage, record_engine_tool_usage_metrics, sanitize_usage_model_label,
 };
 use crate::routing::{FailoverRecommendRequest, recommend_failover};
 use crate::search_rank::{
@@ -16,7 +17,7 @@ use crate::swarm::{
 use crate::truncation::{truncate_tool_error, truncate_tool_output};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,6 +30,7 @@ use zain_harness_api::{
 };
 use zain_plan::summarize_plan_graph;
 use zain_swarm::derive_swarm_task_label;
+use zain_usage_types::ModelUsage;
 
 #[derive(Debug, Clone)]
 pub struct PendingToolResult {
@@ -60,11 +62,16 @@ pub struct ManagedSession {
     pub soft_interrupts: VecDeque<SoftInterruptMessage>,
     pub host_turn_active: bool,
     pub last_input_tokens: Option<u64>,
+    pub total_input_tokens: u64,
     pub total_output_tokens: u64,
     pub total_cache_read_tokens: u64,
     pub total_cache_creation_tokens: u64,
     pub last_provider: Option<String>,
     pub last_model: Option<String>,
+    pub model_usage: BTreeMap<String, ModelUsage>,
+    pub tool_calls_by_category: BTreeMap<String, u64>,
+    pub test_runs_detected: u64,
+    pub compressed_tool_results: u64,
 }
 
 impl ManagedSession {
@@ -102,11 +109,16 @@ impl ManagedSession {
             soft_interrupts: VecDeque::new(),
             host_turn_active: false,
             last_input_tokens: None,
+            total_input_tokens: 0,
             total_output_tokens: 0,
             total_cache_read_tokens: 0,
             total_cache_creation_tokens: 0,
             last_provider: None,
             last_model: None,
+            model_usage: BTreeMap::new(),
+            tool_calls_by_category: BTreeMap::new(),
+            test_runs_detected: 0,
+            compressed_tool_results: 0,
         }
     }
 
@@ -124,11 +136,16 @@ impl ManagedSession {
             &self.history,
             self.max_context_tokens,
             self.compaction_count,
-            ContextUsageCounters {
+            &ContextUsageCounters {
                 actual_input_tokens: self.last_input_tokens,
+                total_input_tokens: self.total_input_tokens,
                 total_output_tokens: self.total_output_tokens,
                 total_cache_read_tokens: self.total_cache_read_tokens,
                 total_cache_creation_tokens: self.total_cache_creation_tokens,
+                model_usage: self.model_usage.clone(),
+                tool_calls_by_category: self.tool_calls_by_category.clone(),
+                test_runs_detected: self.test_runs_detected,
+                compressed_tool_results: self.compressed_tool_results,
             },
         )
     }
@@ -388,9 +405,14 @@ impl EngineState {
         guard.history.clear();
         guard.soft_interrupts.clear();
         guard.last_input_tokens = None;
+        guard.total_input_tokens = 0;
         guard.total_output_tokens = 0;
         guard.total_cache_read_tokens = 0;
         guard.total_cache_creation_tokens = 0;
+        guard.model_usage.clear();
+        guard.tool_calls_by_category.clear();
+        guard.test_runs_detected = 0;
+        guard.compressed_tool_results = 0;
         guard.updated_at_ms = Self::now_ms();
         Some(())
     }
@@ -573,9 +595,10 @@ impl EngineState {
         let arc = self.get_session(session_id).await?;
         let mut guard = arc.lock().await;
         let max_ctx = guard.max_context_tokens;
-        let outcome = compact_history(&mut guard.history, max_ctx, keep_recent);
+        let next_idx = guard.compaction_count.saturating_add(1);
+        let outcome = compact_history_with_index(&mut guard.history, max_ctx, keep_recent, next_idx);
         if outcome.compacted {
-            guard.compaction_count += 1;
+            guard.compaction_count = next_idx;
             guard.last_input_tokens = Some(outcome.tokens_after as u64);
             guard.updated_at_ms = Self::now_ms();
         }
@@ -1057,6 +1080,50 @@ impl EngineState {
                             data: serde_json::to_value(&outcome).unwrap_or(Value::Null),
                         }
                     }
+                    "compress_tools" => {
+                        let req: CompressToolsRequest = match args.get(1) {
+                            Some(raw) => match serde_json::from_str(raw) {
+                                Ok(parsed) => parsed,
+                                Err(err) => {
+                                    return ApiEvent::Error {
+                                        code: ErrorCode::InvalidRequest,
+                                        message: format!("invalid compress_tools payload: {err}"),
+                                    };
+                                }
+                            },
+                            None => CompressToolsRequest::default(),
+                        };
+                        let mut guard = coord_session.lock().await;
+                        let outcome = compress_stale_tool_results(
+                            &mut guard.history,
+                            req.keep_recent.unwrap_or(4),
+                            req.min_bytes.unwrap_or(1_024),
+                        );
+                        if outcome.compressed_count > 0 {
+                            guard.compressed_tool_results = guard
+                                .compressed_tool_results
+                                .saturating_add(outcome.compressed_count as u64);
+                            if let Some(prev_in) = guard.last_input_tokens {
+                                guard.last_input_tokens = Some(
+                                    prev_in.saturating_sub(outcome.tokens_saved_estimate as u64),
+                                );
+                            }
+                            guard.updated_at_ms = Self::now_ms();
+                        }
+                        let context = guard.context_snapshot();
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!(
+                                "compressed {} tool result(s), saved ~{} token(s)",
+                                outcome.compressed_count, outcome.tokens_saved_estimate
+                            ),
+                            data: serde_json::json!({
+                                "compression": outcome,
+                                "context": context,
+                            }),
+                        }
+                    }
                     "fuzzy_rank" => {
                         let Some(raw) = args.get(1) else {
                             return ApiEvent::Error {
@@ -1116,6 +1183,8 @@ impl EngineState {
                         };
                         let mut guard = coord_session.lock().await;
                         guard.last_input_tokens = Some(req.input);
+                        guard.total_input_tokens =
+                            guard.total_input_tokens.saturating_add(req.input);
                         guard.total_output_tokens =
                             guard.total_output_tokens.saturating_add(req.output);
                         if let Some(cr) = req.cache_read_input {
@@ -1130,6 +1199,16 @@ impl EngineState {
                             guard.last_provider = Some(provider);
                         }
                         if let Some(model) = req.model {
+                            let clean_model = sanitize_usage_model_label(&model);
+                            if !clean_model.is_empty() {
+                                let now_secs = (Self::now_ms().max(0) as u64) / 1000;
+                                let entry = guard.model_usage.entry(clean_model).or_default();
+                                entry.count = entry.count.saturating_add(1);
+                                entry.last_used_unix_secs = Some(now_secs);
+                                if entry.tracking_started_unix_secs.is_none() {
+                                    entry.tracking_started_unix_secs = Some(now_secs);
+                                }
+                            }
                             guard.last_model = Some(model);
                         }
                         guard.updated_at_ms = Self::now_ms();
@@ -1165,6 +1244,8 @@ impl EngineState {
                             },
                             None => PrepareTurnRequest::default(),
                         };
+                        let compress_threshold_pct =
+                            req.auto_compress_tools_threshold_pct.unwrap_or(60.0);
                         let threshold_pct = req.auto_compact_threshold_pct.unwrap_or(85.0);
                         let mut guard = coord_session.lock().await;
                         if guard.active_turn_id.is_some() {
@@ -1218,14 +1299,43 @@ impl EngineState {
                             None,
                         );
                         let pre_snapshot = guard.context_snapshot();
+                        let mut tool_compression_outcome: Option<ToolCompressionOutcome> = None;
+                        if pre_snapshot.utilization_pct >= compress_threshold_pct
+                            && guard.history.len() > 2
+                        {
+                            let tc = compress_stale_tool_results(
+                                &mut guard.history,
+                                req.keep_recent.unwrap_or(6),
+                                1_024,
+                            );
+                            if tc.compressed_count > 0 {
+                                guard.compressed_tool_results = guard
+                                    .compressed_tool_results
+                                    .saturating_add(tc.compressed_count as u64);
+                                if let Some(prev_in) = guard.last_input_tokens {
+                                    guard.last_input_tokens = Some(
+                                        prev_in.saturating_sub(tc.tokens_saved_estimate as u64),
+                                    );
+                                }
+                            }
+                            tool_compression_outcome = Some(tc);
+                        }
+
+                        let post_compress_snapshot = guard.context_snapshot();
                         let mut compaction_outcome: Option<CompactionOutcome> = None;
-                        if pre_snapshot.utilization_pct >= threshold_pct && guard.history.len() > 2
+                        if post_compress_snapshot.utilization_pct >= threshold_pct
+                            && guard.history.len() > 2
                         {
                             let max_ctx = guard.max_context_tokens;
-                            let outcome =
-                                compact_history(&mut guard.history, max_ctx, req.keep_recent);
+                            let next_idx = guard.compaction_count.saturating_add(1);
+                            let outcome = compact_history_with_index(
+                                &mut guard.history,
+                                max_ctx,
+                                req.keep_recent,
+                                next_idx,
+                            );
                             if outcome.compacted {
-                                guard.compaction_count += 1;
+                                guard.compaction_count = next_idx;
                                 guard.last_input_tokens = Some(outcome.tokens_after as u64);
                                 guard.broadcast(ServerFrame::event(ApiEvent::Compacted {
                                     session_id: session_id.to_string(),
@@ -1240,6 +1350,7 @@ impl EngineState {
                         let snapshot = guard.context_snapshot();
                         let data = serde_json::json!({
                             "session_id": session_id,
+                            "tool_compression": tool_compression_outcome,
                             "compacted": compaction_outcome,
                             "context": snapshot,
                             "system_prompt": guard.system_prompt,
@@ -1409,6 +1520,13 @@ impl EngineState {
                                 input: enriched_input.clone(),
                             }),
                         });
+                        let session_mut = &mut *guard;
+                        record_engine_tool_usage_metrics(
+                            &mut session_mut.tool_calls_by_category,
+                            &mut session_mut.test_runs_detected,
+                            &req.name,
+                            &enriched_input,
+                        );
                         if req.emit_events.unwrap_or(true) {
                             guard.broadcast(ServerFrame::event(ApiEvent::ToolStart {
                                 session_id: session_id.to_string(),
@@ -1565,11 +1683,16 @@ impl EngineState {
                             max_context_tokens: guard.max_context_tokens,
                             compaction_count: guard.compaction_count,
                             last_input_tokens: guard.last_input_tokens,
+                            total_input_tokens: guard.total_input_tokens,
                             total_output_tokens: guard.total_output_tokens,
                             total_cache_read_tokens: guard.total_cache_read_tokens,
                             total_cache_creation_tokens: guard.total_cache_creation_tokens,
                             last_provider: guard.last_provider.clone(),
                             last_model: guard.last_model.clone(),
+                            model_usage: guard.model_usage.clone(),
+                            tool_calls_by_category: guard.tool_calls_by_category.clone(),
+                            test_runs_detected: guard.test_runs_detected,
+                            compressed_tool_results: guard.compressed_tool_results,
                             tools: guard.tools.clone(),
                             history: guard.history.clone(),
                         };
@@ -1629,11 +1752,16 @@ impl EngineState {
                         guard.max_context_tokens = snap.max_context_tokens.filter(|&v| v > 0);
                         guard.compaction_count = snap.compaction_count;
                         guard.last_input_tokens = snap.last_input_tokens;
+                        guard.total_input_tokens = snap.total_input_tokens;
                         guard.total_output_tokens = snap.total_output_tokens;
                         guard.total_cache_read_tokens = snap.total_cache_read_tokens;
                         guard.total_cache_creation_tokens = snap.total_cache_creation_tokens;
                         guard.last_provider = snap.last_provider;
                         guard.last_model = snap.last_model;
+                        guard.model_usage = snap.model_usage;
+                        guard.tool_calls_by_category = snap.tool_calls_by_category;
+                        guard.test_runs_detected = snap.test_runs_detected;
+                        guard.compressed_tool_results = snap.compressed_tool_results;
                         guard.tools = snap.tools;
                         guard.history = sanitized_history;
                         guard.status = "idle".to_string();
@@ -2170,9 +2298,16 @@ impl EngineState {
                 tool: Some(HistoryTool {
                     id: call_id.clone(),
                     name: directive.tool_name.clone(),
-                    input: enriched_input,
+                    input: enriched_input.clone(),
                 }),
             });
+            let session_mut = &mut *guard;
+            record_engine_tool_usage_metrics(
+                &mut session_mut.tool_calls_by_category,
+                &mut session_mut.test_runs_detected,
+                &directive.tool_name,
+                &enriched_input,
+            );
             guard.broadcast(ServerFrame::event(ApiEvent::ToolDone {
                 session_id: session_id.clone(),
                 call_id,
@@ -2382,7 +2517,17 @@ struct PrepareTurnRequest {
     #[serde(default)]
     keep_recent: Option<usize>,
     #[serde(default)]
+    auto_compress_tools_threshold_pct: Option<f64>,
+    #[serde(default)]
     auto_compact_threshold_pct: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CompressToolsRequest {
+    #[serde(default)]
+    keep_recent: Option<usize>,
+    #[serde(default)]
+    min_bytes: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2455,6 +2600,8 @@ struct SessionSnapshotV1 {
     #[serde(default)]
     last_input_tokens: Option<u64>,
     #[serde(default)]
+    total_input_tokens: u64,
+    #[serde(default)]
     total_output_tokens: u64,
     #[serde(default)]
     total_cache_read_tokens: u64,
@@ -2464,6 +2611,14 @@ struct SessionSnapshotV1 {
     last_provider: Option<String>,
     #[serde(default)]
     last_model: Option<String>,
+    #[serde(default)]
+    model_usage: BTreeMap<String, ModelUsage>,
+    #[serde(default)]
+    tool_calls_by_category: BTreeMap<String, u64>,
+    #[serde(default)]
+    test_runs_detected: u64,
+    #[serde(default)]
+    compressed_tool_results: u64,
     #[serde(default)]
     tools: ToolConfiguration,
     #[serde(default)]

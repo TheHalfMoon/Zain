@@ -17,6 +17,13 @@ import {
   ModelRouteGate,
   type AuthorizeBeforeNetworkInput,
 } from "../modelGateway/ModelRouteGate.ts";
+import { NativeEngineBrainService } from "./NativeEngineBrainService.ts";
+import {
+  buildIsolatedSystemPrompt,
+  generateTurnIsolationNonce,
+  sanitizeUntrustedToolText,
+  wrapUntrustedData,
+} from "./NativeEnginePromptIsolation.ts";
 import {
   NativeEngineError,
   NativeEngineService,
@@ -39,7 +46,10 @@ export interface NativeEngineAgentLoopInput {
   readonly maxSteps?: number | undefined;
   readonly toolTimeoutMs?: number | undefined;
   readonly keepRecent?: number | undefined;
+  readonly autoCompressToolsThresholdPct?: number | undefined;
   readonly autoCompactThresholdPct?: number | undefined;
+  readonly persistCompactionCapsules?: boolean | undefined;
+  readonly recallBrainCapsules?: boolean | undefined;
   readonly onTextDelta?: ((delta: string) => Effect.Effect<void> | void) | undefined;
   readonly onBeforeToolExecute?:
     | ((tool: { readonly callId: string; readonly name: string }) => Effect.Effect<void>)
@@ -48,8 +58,18 @@ export interface NativeEngineAgentLoopInput {
 
 export interface NativeEngineLoopUsageTotals {
   readonly lastInputTokens: number;
+  readonly totalInputTokens: number;
   readonly totalOutputTokens: number;
   readonly totalCacheReadTokens: number;
+  readonly cacheHitRatioPct: number;
+  readonly toolCallsByCategory: Readonly<Record<string, number>>;
+  readonly testRunsDetected: number;
+}
+
+export interface NativeEngineInjectionSignalRecord {
+  readonly toolName: string;
+  readonly callId: string;
+  readonly signals: ReadonlyArray<string>;
 }
 
 export interface NativeEngineAgentLoopResult {
@@ -63,7 +83,10 @@ export interface NativeEngineAgentLoopResult {
     }
   >;
   readonly usage: NativeEngineLoopUsageTotals;
+  readonly toolCompressions: number;
   readonly compactions: number;
+  readonly capsulesPersisted: ReadonlyArray<string>;
+  readonly injectionSignalsDetected: ReadonlyArray<NativeEngineInjectionSignalRecord>;
   readonly softInterruptsInjected: ReadonlyArray<{
     readonly point: string;
     readonly clientIds: ReadonlyArray<string>;
@@ -97,11 +120,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function toOpenAiMessages(
   history: ReadonlyArray<HistoryMessage>,
-  systemPrompt?: string,
+  options: {
+    readonly systemPrompt?: string | undefined;
+    readonly isolationNonce: string;
+    readonly recordedInjectionKeys: Set<string>;
+    readonly injectionSignalsDetected: Array<NativeEngineInjectionSignalRecord>;
+  },
 ): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
-  if (typeof systemPrompt === "string" && systemPrompt.trim().length > 0) {
-    out.push({ role: "system", content: systemPrompt });
+  const isolatedSystem = buildIsolatedSystemPrompt(options.systemPrompt);
+  if (isolatedSystem.trim().length > 0) {
+    out.push({ role: "system", content: isolatedSystem });
   }
   for (const row of history) {
     if (row.role === "tool" && row.tool) {
@@ -121,11 +150,42 @@ function toOpenAiMessages(
           },
         ],
       });
+      const isolated = wrapUntrustedData({
+        source: "tool_output",
+        toolName: row.tool.name,
+        content: row.content,
+        nonce: options.isolationNonce,
+      });
+      const sigKey = `${row.tool.id}:${row.tool.name}`;
+      if (isolated.signals.length > 0 && !options.recordedInjectionKeys.has(sigKey)) {
+        options.recordedInjectionKeys.add(sigKey);
+        options.injectionSignalsDetected.push({
+          toolName: row.tool.name,
+          callId: row.tool.id,
+          signals: isolated.signals,
+        });
+      }
       out.push({
         role: "tool",
         tool_call_id: row.tool.id,
-        content: row.content,
+        content: isolated.wrapped,
       });
+    } else if (row.role === "tool") {
+      const isolated = wrapUntrustedData({
+        source: "tool_output",
+        toolName: "tool",
+        content: row.content,
+        nonce: options.isolationNonce,
+      });
+      if (isolated.signals.length > 0 && !options.recordedInjectionKeys.has("unattributed:tool")) {
+        options.recordedInjectionKeys.add("unattributed:tool");
+        options.injectionSignalsDetected.push({
+          toolName: "tool",
+          callId: "unattributed",
+          signals: isolated.signals,
+        });
+      }
+      out.push({ role: "user", content: isolated.wrapped });
     } else if (row.role === "assistant") {
       out.push({ role: "assistant", content: row.content });
     } else {
@@ -431,7 +491,9 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
 > {
   const engine = yield* NativeEngineService;
   const routeGate = yield* ModelRouteGate;
+  const brainServiceOpt = yield* Effect.serviceOption(NativeEngineBrainService);
   const maxSteps = Math.max(1, input.maxSteps ?? 8);
+  const isolationNonce = generateTurnIsolationNonce();
 
   const toolExecutions: Array<
     MediatedToolExecutionRecord & { readonly truncated: boolean; readonly omittedBytes: number }
@@ -440,16 +502,176 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
     readonly point: string;
     readonly clientIds: ReadonlyArray<string>;
   }> = [];
+  const capsulesPersisted: Array<string> = [];
+  const persistedCapsuleIds = new Set<string>();
+  const injectionSignalsDetected: Array<NativeEngineInjectionSignalRecord> = [];
+  const recordedInjectionKeys = new Set<string>();
 
+  let toolCompressions = 0;
   let compactions = 0;
   let lastInputTokens = 0;
+  let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let totalCacheReadTokens = 0;
+  let cacheHitRatioPct = 0;
+  let toolCallsByCategory: Record<string, number> = {};
+  let testRunsDetected = 0;
   let finalText = "";
   let steps = 0;
   let turnFinishedCleanly = false;
 
+  const updateUsageFromContextSnapshot = (ctx: unknown) => {
+    if (!isRecord(ctx)) return;
+    if (typeof ctx.total_input_tokens === "number" && Number.isFinite(ctx.total_input_tokens)) {
+      totalInputTokens = Math.max(totalInputTokens, ctx.total_input_tokens);
+    }
+    if (typeof ctx.total_output_tokens === "number" && Number.isFinite(ctx.total_output_tokens)) {
+      totalOutputTokens = Math.max(totalOutputTokens, ctx.total_output_tokens);
+    }
+    if (
+      typeof ctx.total_cache_read_tokens === "number" &&
+      Number.isFinite(ctx.total_cache_read_tokens)
+    ) {
+      totalCacheReadTokens = Math.max(totalCacheReadTokens, ctx.total_cache_read_tokens);
+    }
+    if (typeof ctx.cache_hit_ratio_pct === "number" && Number.isFinite(ctx.cache_hit_ratio_pct)) {
+      cacheHitRatioPct = ctx.cache_hit_ratio_pct;
+    }
+    if (isRecord(ctx.tool_calls_by_category)) {
+      const nextCategories: Record<string, number> = {};
+      for (const [key, val] of Object.entries(ctx.tool_calls_by_category)) {
+        if (typeof val === "number" && Number.isFinite(val)) {
+          nextCategories[key] = val;
+        }
+      }
+      toolCallsByCategory = nextCategories;
+    }
+    if (typeof ctx.test_runs_detected === "number" && Number.isFinite(ctx.test_runs_detected)) {
+      testRunsDetected = Math.max(testRunsDetected, ctx.test_runs_detected);
+    }
+  };
+
+  const handlePrepareTurnOutcomes = Effect.fn("NativeEngineAgentLoop.handlePrepareTurnOutcomes")(
+    function* (data: Record<string, unknown>) {
+      updateUsageFromContextSnapshot(data.context);
+
+      if (isRecord(data.tool_compression)) {
+        const count = Number(data.tool_compression.compressed_count ?? 0);
+        if (Number.isFinite(count) && count > 0) {
+          toolCompressions += 1;
+        }
+      }
+
+      if (isRecord(data.compacted) && data.compacted.compacted === true) {
+        compactions += 1;
+        if (
+          input.persistCompactionCapsules !== false &&
+          input.caller.clientKind !== "outside-mcp" &&
+          Option.isSome(brainServiceOpt) &&
+          isRecord(data.compacted.capsule)
+        ) {
+          const capsule = data.compacted.capsule;
+          const capsuleId = typeof capsule.capsule_id === "string" ? capsule.capsule_id.trim() : "";
+          const compactionIndex = Number(capsule.compaction_index ?? compactions);
+          if (capsuleId.length > 0 && !persistedCapsuleIds.has(capsuleId)) {
+            const preservedAnchors = asStringArray(capsule.preserved_anchors);
+            const referencedFiles = asStringArray(capsule.referenced_files);
+            const completedTools = asStringArray(capsule.completed_tools);
+            const rawSummary = typeof capsule.summary_text === "string" ? capsule.summary_text : "";
+            const capsuleLines: Array<string> = [
+              `Compaction Capsule #${compactionIndex} (${capsuleId})`,
+              `dropped=${Number(capsule.dropped_messages ?? 0)} tokens=${Number(capsule.tokens_before ?? 0)}->${Number(capsule.tokens_after ?? 0)}`,
+            ];
+            if (preservedAnchors.length > 0) {
+              capsuleLines.push("Anchors:", ...preservedAnchors.map((a) => `- ${a}`));
+            }
+            if (completedTools.length > 0) {
+              capsuleLines.push(
+                "Completed Work:",
+                ...completedTools.map((t) => `- ${sanitizeUntrustedToolText(t)}`),
+              );
+            }
+            if (referencedFiles.length > 0) {
+              capsuleLines.push(`Files: ${referencedFiles.join(", ")}`);
+            }
+            if (rawSummary.length > 0) {
+              capsuleLines.push(
+                "Sanitized Summary:",
+                sanitizeUntrustedToolText(rawSummary).slice(0, 2_000),
+              );
+            }
+            const savedExit = yield* Effect.result(
+              brainServiceOpt.value.upsertMemory({
+                id: capsuleId,
+                projectId: input.caller.projectId,
+                category: "compaction_capsule",
+                trust: "system_verified",
+                content: capsuleLines.join("\n"),
+                tags: [
+                  "compaction_capsule",
+                  `session:${input.sessionId}`,
+                  ...(input.caller.missionId.trim().length > 0
+                    ? [`mission:${input.caller.missionId.trim()}`]
+                    : []),
+                  ...referencedFiles.slice(0, 12),
+                ],
+                source: `native-engine:compaction:${input.sessionId}:${compactionIndex}`,
+              }),
+            );
+            if (savedExit._tag === "Success") {
+              persistedCapsuleIds.add(capsuleId);
+              capsulesPersisted.push(capsuleId);
+            }
+          }
+        }
+      }
+    },
+  );
+
   const loopBody = Effect.gen(function* () {
+    let initialReminder = input.systemReminder;
+    if (input.recallBrainCapsules !== false && Option.isSome(brainServiceOpt)) {
+      const recentResult = yield* Effect.result(
+        brainServiceOpt.value.listRecentMemories({
+          projectId: input.caller.projectId,
+          category: "compaction_capsule",
+          limit: 25,
+        }),
+      );
+      if (recentResult._tag === "Success") {
+        const sessionTag = `session:${input.sessionId}`.toLowerCase();
+        const missionTag =
+          input.caller.missionId.trim().length > 0
+            ? `mission:${input.caller.missionId.trim()}`.toLowerCase()
+            : null;
+        const matching = recentResult.success
+          .filter((hit) =>
+            hit.tags.some((t) => {
+              const lower = t.toLowerCase();
+              return lower === sessionTag || (missionTag !== null && lower === missionTag);
+            }),
+          )
+          .slice(0, 2);
+        if (matching.length > 0) {
+          const recalledBlock = matching
+            .map(
+              (hit) =>
+                wrapUntrustedData({
+                  source: "brain_capsule",
+                  path: hit.id,
+                  content: hit.content,
+                  nonce: isolationNonce,
+                }).wrapped,
+            )
+            .join("\n\n");
+          initialReminder =
+            typeof initialReminder === "string" && initialReminder.trim().length > 0
+              ? `${initialReminder.trim()}\n\nRecalled Brain Compaction Capsules:\n${recalledBlock}`
+              : `Recalled Brain Compaction Capsules:\n${recalledBlock}`;
+        }
+      }
+    }
+
     let prep = yield* engine.runtimeCommand({
       sessionId: input.sessionId,
       command: "context",
@@ -457,17 +679,18 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
         "prepare_turn",
         encodeJsonString({
           content: input.userMessage,
-          ...(input.systemReminder !== undefined ? { system_reminder: input.systemReminder } : {}),
+          ...(initialReminder !== undefined ? { system_reminder: initialReminder } : {}),
           ...(input.keepRecent !== undefined ? { keep_recent: input.keepRecent } : {}),
+          ...(input.autoCompressToolsThresholdPct !== undefined
+            ? { auto_compress_tools_threshold_pct: input.autoCompressToolsThresholdPct }
+            : {}),
           ...(input.autoCompactThresholdPct !== undefined
             ? { auto_compact_threshold_pct: input.autoCompactThresholdPct }
             : {}),
         }),
       ],
     });
-    if (isRecord(prep.data.compacted) && prep.data.compacted.compacted === true) {
-      compactions += 1;
-    }
+    yield* handlePrepareTurnOutcomes(prep.data);
     const turnStartCount = Number(prep.data.drained_count ?? 0);
     const turnStartIds = asStringArray(prep.data.drained_client_ids);
     if (
@@ -502,7 +725,12 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
           model: input.model,
           stream: true,
           stream_options: { include_usage: true },
-          messages: toOpenAiMessages(history, input.systemPromptOverride ?? engineSystemPrompt),
+          messages: toOpenAiMessages(history, {
+            systemPrompt: input.systemPromptOverride ?? engineSystemPrompt,
+            isolationNonce,
+            recordedInjectionKeys,
+            injectionSignalsDetected,
+          }),
           ...(tools.length > 0 ? { tools: toOpenAiTools(tools) } : {}),
         },
         onTextDelta: input.onTextDelta,
@@ -512,7 +740,7 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
         lastInputTokens = sse.usage.input;
         totalOutputTokens += sse.usage.output;
         totalCacheReadTokens += sse.usage.cacheReadInput ?? 0;
-        yield* engine.runtimeCommand({
+        const usageRes = yield* engine.runtimeCommand({
           sessionId: input.sessionId,
           command: "context",
           args: [
@@ -528,6 +756,7 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
             }),
           ],
         });
+        updateUsageFromContextSnapshot(usageRes.data);
       }
 
       if (sse.assistantText.length > 0) {
@@ -624,11 +853,12 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
         ) {
           softInterruptsInjected.push({ point: "B", clientIds: endIds });
         } else {
-          yield* engine.runtimeCommand({
+          const finishRes = yield* engine.runtimeCommand({
             sessionId: input.sessionId,
             command: "context",
             args: ["finish_turn", encodeJsonString({})],
           });
+          updateUsageFromContextSnapshot(finishRes.data.context);
           turnFinishedCleanly = true;
           return {
             sessionId: input.sessionId,
@@ -637,10 +867,17 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
             toolExecutions,
             usage: {
               lastInputTokens,
+              totalInputTokens,
               totalOutputTokens,
               totalCacheReadTokens,
+              cacheHitRatioPct,
+              toolCallsByCategory,
+              testRunsDetected,
             },
+            toolCompressions,
             compactions,
+            capsulesPersisted,
+            injectionSignalsDetected,
             softInterruptsInjected,
           };
         }
@@ -653,15 +890,16 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
           "prepare_turn",
           encodeJsonString({
             ...(input.keepRecent !== undefined ? { keep_recent: input.keepRecent } : {}),
+            ...(input.autoCompressToolsThresholdPct !== undefined
+              ? { auto_compress_tools_threshold_pct: input.autoCompressToolsThresholdPct }
+              : {}),
             ...(input.autoCompactThresholdPct !== undefined
               ? { auto_compact_threshold_pct: input.autoCompactThresholdPct }
               : {}),
           }),
         ],
       });
-      if (isRecord(prep.data.compacted) && prep.data.compacted.compacted === true) {
-        compactions += 1;
-      }
+      yield* handlePrepareTurnOutcomes(prep.data);
     }
 
     yield* engine.runtimeCommand({

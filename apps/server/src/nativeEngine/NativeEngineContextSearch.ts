@@ -13,6 +13,7 @@ import type { CodeIndexError } from "../codeIndex/CodeIndexErrors.ts";
 import { LocalCodeIndexService } from "../codeIndex/LocalCodeIndexService.ts";
 import { NativeEngineBrainService } from "./NativeEngineBrainService.ts";
 import type { BrainSearchHit, NativeEngineBrainStore } from "./NativeEngineBrainStore.ts";
+import { wrapUntrustedData } from "./NativeEnginePromptIsolation.ts";
 import { NativeEngineService } from "./NativeEngineService.ts";
 
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -82,6 +83,7 @@ export interface RetrieveEngineContextInput {
   readonly brainStore?: NativeEngineBrainStore | undefined;
   readonly codeIndex?: OptionalCodeIndexAdapter | undefined;
   readonly limit?: number | undefined;
+  readonly isolationNonce?: string | undefined;
 }
 
 export const compactSessionContext = Effect.fn("NativeEngineContextSearch.compactSessionContext")(
@@ -258,6 +260,14 @@ export const retrieveEngineContext = Effect.fn("NativeEngineContextSearch.retrie
 
     const memoryHits: ReadonlyArray<BrainSearchHit> = memorySearch?.hits ?? [];
     const searchReceipt: DeskGateReceipt = searchRes.receipt;
+    const isolatedRepoMapRendered =
+      input.isolationNonce !== undefined && repoMapRendered.length > 0
+        ? wrapUntrustedData({
+            source: "repo_map",
+            content: repoMapRendered,
+            nonce: input.isolationNonce,
+          }).wrapped
+        : undefined;
 
     return {
       codeHits,
@@ -265,6 +275,7 @@ export const retrieveEngineContext = Effect.fn("NativeEngineContextSearch.retrie
       searchReceipt,
       brainElapsedMs: memorySearch?.elapsedMs ?? 0,
       ...(repoMapFiles.length > 0 ? { repoMapFiles, repoMapRendered } : {}),
+      ...(isolatedRepoMapRendered !== undefined ? { isolatedRepoMapRendered } : {}),
     };
   },
 );
