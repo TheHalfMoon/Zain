@@ -7,7 +7,7 @@
 //! manager, remediation, shell, or network effect. It consumes typed
 //! observations that the caller has already collected and returns an ordered
 //! [`DoctorReport`] of [`DoctorFinding`]s whose prose is projected only from
-//! WePLD-owned templates plus allowlisted, non-secret [`SafeParameter`] values.
+//! Zain-owned templates plus allowlisted, non-secret [`SafeParameter`] values.
 //!
 //! Invariants enforced here:
 //!
@@ -18,7 +18,7 @@
 //! * `TRUST_REFUSED_IS_NOT_TRUSTED` / `PRESERVE_NATIVE_GIT_TRUST_REFUSAL` — a
 //!   Git trust refusal is reported as a manual, user-owned decision; Doctor
 //!   never proposes editing `safe.directory`.
-//! * `ALLOWLISTED_STRUCTURED_FIELDS_ONLY` / `WEPLD_OWNED_TEMPLATES_ONLY` —
+//! * `ALLOWLISTED_STRUCTURED_FIELDS_ONLY` / `ZAIN_OWNED_TEMPLATES_ONLY` —
 //!   findings carry template ids + [`SafeParameter`] only.
 //! * `DIGEST_EQUALITY_IS_NOT_AUTHENTICITY` — the store is reported as
 //!   structurally coherent only, never cryptographically authenticated.
@@ -59,7 +59,7 @@ pub enum DoctorInputError {
         /// Observed finding count.
         count: usize,
     },
-    /// A WePLD-owned identifier failed contract validation. This is a Doctor
+    /// A Zain-owned identifier failed contract validation. This is a Doctor
     /// bug, never external data, but it is surfaced rather than panicked.
     Contract(ContractValueError),
 }
@@ -277,7 +277,7 @@ mod codes {
     pub const SECURITY_OBSERVATION_UNAVAILABLE: &str = "D-SEC-OBSERVATION-UNAVAILABLE";
 }
 
-/// Stable template-id strings. All are WePLD-owned; none interpolate external
+/// Stable template-id strings. All are Zain-owned; none interpolate external
 /// data. `render_finding_text` maps each to English prose.
 mod templates {
     pub const SUMMARY_IDENTITY_AMBIGUOUS: &str = "tpl.doctor.identity.ambiguous.summary";
@@ -340,14 +340,14 @@ mod templates {
         "tpl.doctor.security.observation_unavailable.explain";
 }
 
-/// Map a WePLD-owned template id to its English prose. Returns `None` for any id
+/// Map a Zain-owned template id to its English prose. Returns `None` for any id
 /// not in the registry; callers treat that as a Doctor bug, never as a reason to
 /// interpolate external text.
 pub fn render_template(template_id: &TemplateId) -> Option<&'static str> {
     let text = match template_id.as_str() {
         templates::SUMMARY_IDENTITY_AMBIGUOUS => "Project identity is ambiguous.",
         templates::EXPLAIN_IDENTITY_AMBIGUOUS => {
-            "Multiple local project identities match the observed evidence. WePLD will not guess \
+            "Multiple local project identities match the observed evidence. Zain will not guess \
              which one to use."
         }
         templates::REMEDY_IDENTITY_AMBIGUOUS => {
@@ -378,15 +378,15 @@ pub fn render_template(template_id: &TemplateId) -> Option<&'static str> {
         templates::SUMMARY_REPO_TRUST_REFUSED => "Git refused access to this repository.",
         templates::EXPLAIN_REPO_TRUST_REFUSED => {
             "Git's ownership/trust boundary refused to operate on this working tree. This is a \
-             deliberate protection, not a WePLD failure."
+             deliberate protection, not a Zain failure."
         }
         templates::REMEDY_REPO_TRUST_REFUSED => {
-            "Resolve the trust decision yourself with native Git if appropriate. WePLD does not \
+            "Resolve the trust decision yourself with native Git if appropriate. Zain does not \
              add or widen safe.directory."
         }
         templates::SUMMARY_REPO_TRUST_UNKNOWN => "Git repository trust state is unknown.",
         templates::EXPLAIN_REPO_TRUST_UNKNOWN => {
-            "WePLD could not determine whether Git trusts this working tree from the available \
+            "Zain could not determine whether Git trusts this working tree from the available \
              evidence."
         }
         templates::SUMMARY_REPO_NESTED => "The path lies inside nested repository candidates.",
@@ -429,11 +429,11 @@ pub fn render_template(template_id: &TemplateId) -> Option<&'static str> {
              by presence only in baseline S2."
         }
         templates::REMEDY_LOCKFILE_MULTIPLE => {
-            "Confirm which package manager owns this project; WePLD will not choose for you."
+            "Confirm which package manager owns this project; Zain will not choose for you."
         }
         templates::SUMMARY_PACKAGE_MANAGER_AMBIGUOUS => "Package manager is ambiguous.",
         templates::EXPLAIN_PACKAGE_MANAGER_AMBIGUOUS => {
-            "Conflicting lockfiles or multiple package-manager indicators were observed. WePLD \
+            "Conflicting lockfiles or multiple package-manager indicators were observed. Zain \
              reports the ambiguity instead of picking one."
         }
         templates::REMEDY_PACKAGE_MANAGER_AMBIGUOUS => {
@@ -479,7 +479,7 @@ pub fn render_template(template_id: &TemplateId) -> Option<&'static str> {
              values are never captured, stored, or shown."
         }
         templates::REMEDY_SECURITY_CREDENTIAL => {
-            "Review how those credentials are supplied; WePLD reports only safe counts and classes."
+            "Review how those credentials are supplied; Zain reports only safe counts and classes."
         }
         templates::SUMMARY_SECURITY_OBSERVATION_UNAVAILABLE => {
             "Security-sensitive configuration could not be observed."

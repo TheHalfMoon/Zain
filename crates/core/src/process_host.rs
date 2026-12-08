@@ -1052,12 +1052,84 @@ mod platform {
         SpawnContainedOptions, io,
     };
     use std::fs::File;
-    use std::os::unix::process::CommandExt as _;
-    use std::process::{Child, Command, Stdio};
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    static PTSNAME_LOCK: Mutex<()> = Mutex::new(());
+
+    const O_RDWR: core::ffi::c_int = 2;
+    const F_SETFD: core::ffi::c_int = 2;
+    const FD_CLOEXEC: core::ffi::c_int = 1;
+    const SIGKILL: core::ffi::c_int = 9;
+    const EPERM: core::ffi::c_int = 1;
+    const ESRCH: core::ffi::c_int = 3;
+
+    #[cfg(target_os = "macos")]
+    const O_NOCTTY: core::ffi::c_int = 0x20000;
+    #[cfg(target_os = "linux")]
+    const O_NOCTTY: core::ffi::c_int = 0x100;
+
+    #[cfg(target_os = "macos")]
+    const TIOCSWINSZ: core::ffi::c_ulong = 0x8008_7467;
+    #[cfg(target_os = "linux")]
+    const TIOCSWINSZ: core::ffi::c_ulong = 0x5414;
+
+    #[cfg(target_os = "macos")]
+    const TIOCSCTTY: core::ffi::c_ulong = 0x2000_7461;
+    #[cfg(target_os = "linux")]
+    const TIOCSCTTY: core::ffi::c_ulong = 0x540E;
+
+    #[cfg(target_os = "linux")]
+    const PR_SET_PDEATHSIG: core::ffi::c_int = 1;
+
+    #[repr(C)]
+    struct Winsize {
+        ws_row: u16,
+        ws_col: u16,
+        ws_xpixel: u16,
+        ws_ypixel: u16,
+    }
+
+    unsafe extern "C" {
+        fn getpid() -> core::ffi::c_int;
+        fn getppid() -> core::ffi::c_int;
+        fn setpgid(pid: core::ffi::c_int, pgid: core::ffi::c_int) -> core::ffi::c_int;
+        fn setsid() -> core::ffi::c_int;
+        fn kill(pid: core::ffi::c_int, sig: core::ffi::c_int) -> core::ffi::c_int;
+        fn _exit(status: core::ffi::c_int) -> !;
+        fn posix_openpt(oflag: core::ffi::c_int) -> core::ffi::c_int;
+        fn grantpt(fildes: core::ffi::c_int) -> core::ffi::c_int;
+        fn unlockpt(fildes: core::ffi::c_int) -> core::ffi::c_int;
+        fn ptsname(fildes: core::ffi::c_int) -> *const core::ffi::c_char;
+        fn open(pathname: *const core::ffi::c_char, flags: core::ffi::c_int, ...)
+        -> core::ffi::c_int;
+        fn dup2(oldfd: core::ffi::c_int, newfd: core::ffi::c_int) -> core::ffi::c_int;
+        fn close(fd: core::ffi::c_int) -> core::ffi::c_int;
+        fn fcntl(fd: core::ffi::c_int, cmd: core::ffi::c_int, ...) -> core::ffi::c_int;
+        fn ioctl(fd: core::ffi::c_int, request: core::ffi::c_ulong, ...) -> core::ffi::c_int;
+        #[cfg(target_os = "linux")]
+        fn prctl(
+            option: core::ffi::c_int,
+            arg2: core::ffi::c_ulong,
+            arg3: core::ffi::c_ulong,
+            arg4: core::ffi::c_ulong,
+            arg5: core::ffi::c_ulong,
+        ) -> core::ffi::c_int;
+    }
+
+    struct UnixChildState {
+        child: Child,
+        cached_exit_code: Option<u32>,
+        terminated: bool,
+    }
 
     pub struct JobContainedChild {
-        child: Arc<std::sync::Mutex<Child>>,
+        state: Arc<Mutex<UnixChildState>>,
         identity: ProcessIdentity,
+        pty_master: Mutex<Option<OwnedFd>>,
         pub stdin_writer: Option<File>,
         pub stdout_reader: Option<File>,
         pub stderr_reader: Option<File>,
@@ -1065,23 +1137,111 @@ mod platform {
 
     #[derive(Clone)]
     pub struct ProcessWaitHandle {
-        child: Arc<std::sync::Mutex<Child>>,
+        state: Arc<Mutex<UnixChildState>>,
+    }
+
+    fn status_to_exit_code(status: ExitStatus) -> u32 {
+        status.code().map(|code| code as u32).unwrap_or_else(|| {
+            status
+                .signal()
+                .map(|sig| 128_u32.saturating_add(sig as u32))
+                .unwrap_or(1)
+        })
+    }
+
+    fn set_cloexec(fd: core::ffi::c_int) -> io::Result<()> {
+        // SAFETY: fcntl(F_SETFD, FD_CLOEXEC) operates strictly on an open descriptor owned here.
+        if unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn set_pty_window_size(fd: core::ffi::c_int, cols: u16, rows: u16) -> Result<(), ProcessHostError> {
+        let ws = Winsize {
+            ws_row: rows.max(1),
+            ws_col: cols.max(1),
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: `ws` is a valid C `winsize` passed to `TIOCSWINSZ` on a PTY master FD.
+        if unsafe { ioctl(fd, TIOCSWINSZ, &ws) } == -1 {
+            return Err(ProcessHostError::Io(io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+
+    fn open_unix_pty_pair(cols: u16, rows: u16) -> Result<(OwnedFd, OwnedFd), ProcessHostError> {
+        let _guard = PTSNAME_LOCK
+            .lock()
+            .map_err(|_| ProcessHostError::Io(io::Error::other("ptsname mutex poisoned")))?;
+        // SAFETY: posix_openpt allocates a fresh PTY master FD.
+        let master_raw = unsafe { posix_openpt(O_RDWR | O_NOCTTY) };
+        if master_raw < 0 {
+            return Err(ProcessHostError::Io(io::Error::last_os_error()));
+        }
+        // SAFETY: `master_raw` is a newly opened owned FD.
+        let master_fd = unsafe { OwnedFd::from_raw_fd(master_raw) };
+        set_cloexec(master_fd.as_raw_fd()).map_err(ProcessHostError::Io)?;
+
+        // SAFETY: grantpt/unlockpt/ptsname called on owned master FD under `PTSNAME_LOCK`.
+        if unsafe { grantpt(master_fd.as_raw_fd()) } != 0 {
+            return Err(ProcessHostError::Io(io::Error::last_os_error()));
+        }
+        if unsafe { unlockpt(master_fd.as_raw_fd()) } != 0 {
+            return Err(ProcessHostError::Io(io::Error::last_os_error()));
+        }
+        let name_ptr = unsafe { ptsname(master_fd.as_raw_fd()) };
+        if name_ptr.is_null() {
+            return Err(ProcessHostError::Io(io::Error::last_os_error()));
+        }
+        // SAFETY: ptsname returns a NUL-terminated static buffer protected by `PTSNAME_LOCK`.
+        let slave_name = unsafe { std::ffi::CStr::from_ptr(name_ptr) }.to_owned();
+
+        // SAFETY: open slave PTY device path with O_RDWR | O_NOCTTY.
+        let slave_raw = unsafe { open(slave_name.as_ptr(), O_RDWR | O_NOCTTY) };
+        if slave_raw < 0 {
+            return Err(ProcessHostError::Io(io::Error::last_os_error()));
+        }
+        // SAFETY: `slave_raw` is a newly opened owned FD.
+        let slave_fd = unsafe { OwnedFd::from_raw_fd(slave_raw) };
+        set_cloexec(slave_fd.as_raw_fd()).map_err(ProcessHostError::Io)?;
+        set_pty_window_size(master_fd.as_raw_fd(), cols, rows)?;
+        Ok((master_fd, slave_fd))
     }
 
     impl ProcessWaitHandle {
-        pub fn wait_timeout(&self, _timeout_ms: u32) -> Result<Option<u32>, ProcessHostError> {
-            let mut guard = self
-                .child
-                .lock()
-                .map_err(|_| ProcessHostError::Io(io::Error::other("child mutex poisoned")))?;
-            match guard.try_wait()? {
-                Some(status) => Ok(Some(status.code().unwrap_or(1) as u32)),
-                None => Ok(None),
+        pub fn wait_timeout(&self, timeout_ms: u32) -> Result<Option<u32>, ProcessHostError> {
+            let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+            loop {
+                {
+                    let mut guard = self
+                        .state
+                        .lock()
+                        .map_err(|_| ProcessHostError::Io(io::Error::other("child mutex poisoned")))?;
+                    if let Some(code) = guard.cached_exit_code {
+                        return Ok(Some(code));
+                    }
+                    if let Some(status) = guard.child.try_wait()? {
+                        let code = status_to_exit_code(status);
+                        guard.cached_exit_code = Some(code);
+                        return Ok(Some(code));
+                    }
+                }
+                let now = Instant::now();
+                if timeout_ms == 0 || now >= deadline {
+                    return Ok(None);
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                std::thread::sleep(remaining.min(Duration::from_millis(5)));
             }
         }
     }
 
     impl JobContainedChild {
+        /// Spawn a contained child process (process group + parent-death signal on Linux).
+        /// On Linux, `PR_SET_PDEATHSIG` tracks the spawning thread; callers should spawn from
+        /// a persistent thread rather than an ephemeral worker thread.
         pub fn spawn(opts: &SpawnContainedOptions) -> Result<Self, ProcessHostError> {
             Self::spawn_impl(opts, ProcessHostBypassFlags::default())
         }
@@ -1099,33 +1259,129 @@ mod platform {
                 cmd.env_clear();
             }
             cmd.envs(&opts.env);
-            cmd.stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            // SAFETY: pre_exec calls async-signal-safe `setpgid(0, 0)`.
-            unsafe {
-                cmd.pre_exec(|| {
-                    unsafe extern "C" {
-                        fn setpgid(pid: i32, pgid: i32) -> i32;
-                    }
-                    let _ = setpgid(0, 0);
-                    Ok(())
-                });
+
+            // SAFETY: getpid() is always safe.
+            let expected_ppid = unsafe { getpid() };
+
+            if opts.conpty {
+                let (master_fd, slave_fd) =
+                    open_unix_pty_pair(opts.conpty_cols, opts.conpty_rows)?;
+                let slave_raw = slave_fd.as_raw_fd();
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                // SAFETY: pre_exec executes strictly async-signal-safe syscalls before exec.
+                unsafe {
+                    cmd.pre_exec(move || {
+                        if setsid() == -1 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        if ioctl(slave_raw, TIOCSCTTY, 0 as core::ffi::c_int) == -1 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        for target_fd in 0..=2 {
+                            if dup2(slave_raw, target_fd) == -1 {
+                                return Err(io::Error::last_os_error());
+                            }
+                            if slave_raw == target_fd && fcntl(target_fd, F_SETFD, 0) == -1 {
+                                return Err(io::Error::last_os_error());
+                            }
+                        }
+                        if slave_raw > 2 {
+                            let _ = close(slave_raw);
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            let _ = prctl(
+                                PR_SET_PDEATHSIG,
+                                SIGKILL as core::ffi::c_ulong,
+                                0,
+                                0,
+                                0,
+                            );
+                            if getppid() != expected_ppid {
+                                _exit(1);
+                            }
+                        }
+                        let _ = expected_ppid;
+                        Ok(())
+                    });
+                }
+
+                let child = cmd
+                    .spawn()
+                    .map_err(ProcessHostError::ProcessCreationFailed)?;
+                drop(slave_fd);
+
+                let stdin_dup = master_fd.try_clone().map_err(ProcessHostError::Io)?;
+                let stdout_dup = master_fd.try_clone().map_err(ProcessHostError::Io)?;
+                let pid = child.id();
+                Ok(Self {
+                    state: Arc::new(Mutex::new(UnixChildState {
+                        child,
+                        cached_exit_code: None,
+                        terminated: false,
+                    })),
+                    identity: ProcessIdentity {
+                        pid,
+                        creation_time_100ns: 0,
+                    },
+                    pty_master: Mutex::new(Some(master_fd)),
+                    stdin_writer: Some(File::from(stdin_dup)),
+                    stdout_reader: Some(File::from(stdout_dup)),
+                    stderr_reader: None,
+                })
+            } else {
+                cmd.stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                // SAFETY: pre_exec calls strictly async-signal-safe syscalls before exec.
+                unsafe {
+                    cmd.pre_exec(move || {
+                        if setpgid(0, 0) != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            let _ = prctl(
+                                PR_SET_PDEATHSIG,
+                                SIGKILL as core::ffi::c_ulong,
+                                0,
+                                0,
+                                0,
+                            );
+                            if getppid() != expected_ppid {
+                                _exit(1);
+                            }
+                        }
+                        let _ = expected_ppid;
+                        Ok(())
+                    });
+                }
+
+                let mut child = cmd
+                    .spawn()
+                    .map_err(ProcessHostError::ProcessCreationFailed)?;
+                let stdin_writer = child.stdin.take().map(|s| File::from(OwnedFd::from(s)));
+                let stdout_reader = child.stdout.take().map(|s| File::from(OwnedFd::from(s)));
+                let stderr_reader = child.stderr.take().map(|s| File::from(OwnedFd::from(s)));
+                let pid = child.id();
+                Ok(Self {
+                    state: Arc::new(Mutex::new(UnixChildState {
+                        child,
+                        cached_exit_code: None,
+                        terminated: false,
+                    })),
+                    identity: ProcessIdentity {
+                        pid,
+                        creation_time_100ns: 0,
+                    },
+                    pty_master: Mutex::new(None),
+                    stdin_writer,
+                    stdout_reader,
+                    stderr_reader,
+                })
             }
-            let child = cmd
-                .spawn()
-                .map_err(ProcessHostError::ProcessCreationFailed)?;
-            let pid = child.id();
-            Ok(Self {
-                child: Arc::new(std::sync::Mutex::new(child)),
-                identity: ProcessIdentity {
-                    pid,
-                    creation_time_100ns: 0,
-                },
-                stdin_writer: None,
-                stdout_reader: None,
-                stderr_reader: None,
-            })
         }
 
         pub fn identity(&self) -> ProcessIdentity {
@@ -1138,17 +1394,62 @@ mod platform {
 
         pub fn wait_handle(&self) -> ProcessWaitHandle {
             ProcessWaitHandle {
-                child: Arc::clone(&self.child),
+                state: Arc::clone(&self.state),
             }
         }
 
         pub fn terminate_tree(&self) -> Result<(), ProcessHostError> {
-            unsafe extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
+            let pid = self.identity.pid;
+            if pid == 0 || pid > i32::MAX as u32 {
+                return Err(ProcessHostError::InvalidArgument(format!(
+                    "unsafe Unix PID `{pid}`"
+                )));
             }
-            // SAFETY: kill negative pgid terminates the process group.
+            {
+                let mut guard = self
+                    .state
+                    .lock()
+                    .map_err(|_| ProcessHostError::Io(io::Error::other("child mutex poisoned")))?;
+                if guard.cached_exit_code.is_some() || guard.terminated {
+                    return Ok(());
+                }
+                if let Ok(Some(status)) = guard.child.try_wait() {
+                    guard.cached_exit_code = Some(status_to_exit_code(status));
+                    guard.terminated = true;
+                    return Ok(());
+                }
+                guard.terminated = true;
+            }
+            let pid_i32 = pid as i32;
+            // SAFETY: kill(-pgid, SIGKILL) and kill(pid, SIGKILL) terminate the live contained process group.
             unsafe {
-                kill(-(self.identity.pid as i32), 9);
+                let _ = kill(-pid_i32, SIGKILL);
+                let _ = kill(pid_i32, SIGKILL);
+            }
+            // Reap the zombie cleanly so `attest_quiescence` does not observe `<defunct>`.
+            let reap_deadline = Instant::now() + Duration::from_millis(250);
+            loop {
+                {
+                    let mut guard = self
+                        .state
+                        .lock()
+                        .map_err(|_| ProcessHostError::Io(io::Error::other("child mutex poisoned")))?;
+                    if guard.cached_exit_code.is_some() {
+                        break;
+                    }
+                    match guard.child.try_wait() {
+                        Ok(Some(status)) => {
+                            guard.cached_exit_code = Some(status_to_exit_code(status));
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(_) => break,
+                    }
+                }
+                if Instant::now() >= reap_deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
             }
             Ok(())
         }
@@ -1157,22 +1458,71 @@ mod platform {
             self.wait_handle().wait_timeout(timeout_ms)
         }
 
-        pub fn release_pseudo_console(&mut self) {}
+        pub fn release_pseudo_console(&mut self) {
+            if let Ok(mut guard) = self.pty_master.lock() {
+                guard.take();
+            }
+        }
 
         pub fn resize_pseudo_console(
             &self,
-            _cols: u16,
-            _rows: u16,
+            cols: u16,
+            rows: u16,
         ) -> Result<(), ProcessHostError> {
-            Ok(())
+            if cols == 0 || rows == 0 {
+                return Err(ProcessHostError::InvalidArgument(
+                    "PTY cols and rows must both be > 0".to_string(),
+                ));
+            }
+            let guard = self
+                .pty_master
+                .lock()
+                .map_err(|_| ProcessHostError::Io(io::Error::other("pty mutex poisoned")))?;
+            let Some(fd) = guard.as_ref() else {
+                return Err(ProcessHostError::InvalidArgument(
+                    "child was not spawned with a PTY".to_string(),
+                ));
+            };
+            set_pty_window_size(fd.as_raw_fd(), cols, rows)
+        }
+    }
+
+    impl Drop for JobContainedChild {
+        fn drop(&mut self) {
+            let _ = self.terminate_tree();
+            self.release_pseudo_console();
         }
     }
 
     pub fn spawn_parent_death_watchdog(
-        _parent_pid: u32,
-        _on_parent_dead: Box<dyn FnOnce() + Send + 'static>,
+        parent_pid: u32,
+        on_parent_dead: Box<dyn FnOnce() + Send + 'static>,
     ) -> Result<(), ProcessHostError> {
-        Ok(())
+        if parent_pid == 0 || parent_pid > i32::MAX as u32 {
+            return Err(ProcessHostError::InvalidArgument(format!(
+                "invalid parent_pid `{parent_pid}`"
+            )));
+        }
+        let parent_i32 = parent_pid as i32;
+        // SAFETY: getppid() is always safe.
+        let is_direct_parent = unsafe { getppid() } == parent_i32;
+        std::thread::Builder::new()
+            .name("zain-parent-watchdog".to_string())
+            .spawn(move || {
+                loop {
+                    let parent_changed = is_direct_parent && unsafe { getppid() } != parent_i32;
+                    // SAFETY: kill(pid, 0) probes liveness without sending a signal.
+                    let missing = unsafe { kill(parent_i32, 0) } != 0
+                        && io::Error::last_os_error().raw_os_error() == Some(ESRCH);
+                    if parent_changed || missing {
+                        on_parent_dead();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            })
+            .map(|_| ())
+            .map_err(ProcessHostError::Io)
     }
 
     pub fn attest_quiescence(
@@ -1199,12 +1549,17 @@ mod platform {
                 reason: "escape primitive flagged".to_string(),
             };
         }
-        unsafe extern "C" {
-            fn kill(pid: i32, sig: i32) -> i32;
-        }
         for id in identities {
+            if id.pid == 0 || id.pid > i32::MAX as u32 {
+                return QuiescenceStatus::UnknownEscape {
+                    reason: format!("invalid Unix PID `{}`", id.pid),
+                };
+            }
+            // Note: Unix `attest_quiescence` checks PID liveness via `kill(pid, 0)`; `creation_time_100ns` is 0 on Unix.
             // SAFETY: signal 0 checks PID liveness without signalling.
-            if unsafe { kill(id.pid as i32, 0) } == 0 {
+            let alive = unsafe { kill(id.pid as i32, 0) } == 0
+                || io::Error::last_os_error().raw_os_error() == Some(EPERM);
+            if alive {
                 return QuiescenceStatus::Running;
             }
         }
@@ -1215,6 +1570,54 @@ mod platform {
 pub use platform::{
     JobContainedChild, ProcessWaitHandle, attest_quiescence, spawn_parent_death_watchdog,
 };
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+    use std::io::Read as _;
+
+    #[test]
+    fn unix_piped_spawn_exit_code_terminate_and_quiescence() {
+        let opts = SpawnContainedOptions {
+            program: "/bin/sh".to_string(),
+            args: vec!["-c".to_string(), "printf 'ZAIN_UNIX_OK\\n'; exit 7".to_string()],
+            ..Default::default()
+        };
+        let mut child = JobContainedChild::spawn(&opts).expect("spawn /bin/sh");
+        let code = child
+            .wait_timeout(5_000)
+            .expect("wait_timeout")
+            .expect("child exited");
+        assert_eq!(code, 7);
+        assert_eq!(child.wait_timeout(0).expect("cached code"), Some(7));
+
+        let mut out = String::new();
+        if let Some(mut stdout) = child.stdout_reader.take() {
+            stdout.read_to_string(&mut out).expect("read stdout");
+        }
+        assert!(out.contains("ZAIN_UNIX_OK"), "got `{out}`");
+        assert_eq!(attest_quiescence(&[child.identity()], false), QuiescenceStatus::Terminated);
+    }
+
+    #[test]
+    fn unix_pty_spawn_resize_and_terminate_reclaims_group() {
+        let opts = SpawnContainedOptions {
+            program: "/bin/sh".to_string(),
+            args: vec!["-c".to_string(), "sleep 30".to_string()],
+            conpty: true,
+            conpty_cols: 90,
+            conpty_rows: 30,
+            ..Default::default()
+        };
+        let mut child = JobContainedChild::spawn(&opts).expect("spawn unix pty");
+        let id = child.identity();
+        assert_eq!(attest_quiescence(&[id], false), QuiescenceStatus::Running);
+        child.resize_pseudo_console(132, 40).expect("resize pty");
+        child.terminate_tree().expect("terminate tree");
+        assert_eq!(attest_quiescence(&[id], false), QuiescenceStatus::Terminated);
+        child.release_pseudo_console();
+    }
+}
 
 #[cfg(all(test, windows))]
 mod tests {

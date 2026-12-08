@@ -1414,11 +1414,12 @@ fn handle_process_host_request(
                         .get("pid")
                         .and_then(Value::as_u64)
                         .and_then(|v| u32::try_from(v).ok())
+                        .filter(|&p| p > 0 && p <= i32::MAX as u32)
                     else {
                         return Some(err_resp(
                             req_id.as_ref(),
                             "invalid_request",
-                            "identity missing u32 `pid`",
+                            "identity missing valid positive PID",
                         ));
                     };
                     let creation_time_100ns = match obj.get("creation_time_100ns") {
@@ -1562,6 +1563,7 @@ pub fn run_process_host(parent_pid: Option<u32>) -> ExitCode {
                 if let Ok(mut guard) = watchdog_children.lock() {
                     guard.clear();
                 }
+                std::process::exit(1);
             }),
         ) {
             let _ = writeln!(

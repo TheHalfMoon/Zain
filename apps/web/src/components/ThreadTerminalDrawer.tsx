@@ -466,6 +466,7 @@ export function shouldHandleTerminalExit(
 
 interface TerminalViewportProps {
   advancedTypography: boolean;
+  screenReaderMode?: boolean;
   threadRef: ScopedThreadRef;
   threadId: ThreadId;
   terminalId: string;
@@ -502,6 +503,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
 
 function TerminalSessionViewport({
   advancedTypography,
+  screenReaderMode = false,
   threadRef,
   threadId,
   terminalId,
@@ -572,6 +574,7 @@ function TerminalSessionViewport({
     }),
   );
   const terminalFontRef = useRef({ family: terminalFontFamily, size: terminalFontSize });
+  const screenReaderModeRef = useRef(screenReaderMode);
   // Keyed by the launch (see TerminalViewport), so the atom is fixed for this surface.
   const terminalSessionAtom = attachedTerminalSessionAtom(environmentId, {
     threadId,
@@ -654,6 +657,12 @@ function TerminalSessionViewport({
     if (visible) consumePendingTerminalFocus(threadRef, terminalId);
   }, [terminalId, threadRef, visible]);
 
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- applies screen reader mode toggle to the live Ghostty terminal surface
+  useEffect(() => {
+    screenReaderModeRef.current = screenReaderMode;
+    terminalRef.current?.setScreenReaderMode(screenReaderMode);
+  }, [screenReaderMode]);
+
   // oxlint-disable-next-line zain/no-unreasoned-state-sync -- applies font family and size changes to the live Ghostty terminal surface
   useEffect(() => {
     const current = terminalFontRef.current;
@@ -679,6 +688,7 @@ function TerminalSessionViewport({
       const terminalOptions = withLiveVisibility(visibleRef, {
         theme: terminalThemeFromApp(mount),
         font: terminalFontOptions(setupFont.family, setupFont.size),
+        screenReaderMode: screenReaderModeRef.current,
         onData: (data) => handleData(data),
         onResize: (cols, rows) => void resizeTerminal(cols, rows),
         onSelectionChange: () => handleSelectionChange(),
@@ -696,6 +706,7 @@ function TerminalSessionViewport({
         return null;
       }
       terminal.setVisible(visibleRef.current);
+      terminal.setScreenReaderMode(screenReaderModeRef.current);
       // Re-read theme changes during WASM loading, before the observer was installed.
       terminal.setTheme(terminalThemeFromApp(mount));
       setupTerminal = terminal;
@@ -1209,6 +1220,7 @@ interface TerminalActionButtonProps {
   onClick: () => void;
   children: ReactNode;
   disabled?: boolean;
+  pressed?: boolean;
 }
 
 function TerminalActionButton({
@@ -1217,6 +1229,7 @@ function TerminalActionButton({
   onClick,
   children,
   disabled,
+  pressed,
 }: TerminalActionButtonProps) {
   return (
     <Popover>
@@ -1229,6 +1242,7 @@ function TerminalActionButton({
             onClick={disabled ? undefined : onClick}
             aria-label={label}
             aria-disabled={disabled}
+            {...(pressed !== undefined ? { "aria-pressed": pressed } : {})}
           />
         }
       >
@@ -1256,6 +1270,7 @@ function TerminalSplitPanes({
   onActiveTerminalChange,
   onCloseTerminal,
   advancedTypography,
+  screenReaderMode,
   threadRef,
   threadId,
   onAddTerminalContext,
@@ -1270,6 +1285,7 @@ function TerminalSplitPanes({
   onActiveTerminalChange: (terminalId: string) => void;
   onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef) => void;
   advancedTypography: boolean;
+  screenReaderMode: boolean;
   threadRef: ScopedThreadRef;
   threadId: ThreadId;
   onAddTerminalContext: (selection: TerminalContextSelection) => void;
@@ -1308,6 +1324,7 @@ function TerminalSplitPanes({
             <div className="h-full">
               <TerminalViewport
                 advancedTypography={advancedTypography}
+                screenReaderMode={screenReaderMode}
                 threadRef={threadRef}
                 threadId={threadId}
                 terminalId={terminalId}
@@ -1463,6 +1480,11 @@ export default function ThreadTerminalDrawer({
   const isPanel = mode === "panel";
   const [advancedTypography] = useLocalStorage(
     TYPOGRAPHY_ADVANCED_STORAGE_KEY,
+    false,
+    Schema.Boolean,
+  );
+  const [screenReaderMode, setScreenReaderMode] = useLocalStorage(
+    "zain.terminal.screenReaderMode",
     false,
     Schema.Boolean,
   );
@@ -1813,6 +1835,20 @@ export default function ThreadTerminalDrawer({
         <div className="pointer-events-none absolute right-2 top-2 z-20">
           <div className="pointer-events-auto inline-flex items-center overflow-hidden rounded-md border border-border/80 bg-background shadow-xs">
             <TerminalActionButton
+              pressed={screenReaderMode}
+              className={cn(
+                "px-1.5 py-0.5 text-3xs font-mono font-semibold transition-colors",
+                screenReaderMode
+                  ? "bg-accent text-primary"
+                  : "text-foreground/80 hover:bg-accent hover:text-foreground",
+              )}
+              onClick={() => setScreenReaderMode((prev) => !prev)}
+              label="Toggle terminal screen reader mode"
+            >
+              <span>SR</span>
+            </TerminalActionButton>
+            <div className="h-4 w-px bg-border/80" />
+            <TerminalActionButton
               disabled={!canOperateTerminal}
               className={`p-1 text-foreground/90 transition-colors ${
                 hasReachedSplitLimit
@@ -1885,6 +1921,7 @@ export default function ThreadTerminalDrawer({
               onActiveTerminalChange={onActiveTerminalChange}
               onCloseTerminal={onCloseTerminal}
               advancedTypography={advancedTypography}
+              screenReaderMode={screenReaderMode}
               threadRef={threadRef}
               threadId={threadId}
               onAddTerminalContext={onAddTerminalContext}
@@ -1898,8 +1935,21 @@ export default function ThreadTerminalDrawer({
               <div className="flex h-[22px] items-stretch justify-end border-b border-border/70">
                 <div className="inline-flex h-full items-stretch">
                   <TerminalActionButton
+                    pressed={screenReaderMode}
+                    className={cn(
+                      "inline-flex h-full items-center px-1.5 text-3xs font-mono font-semibold transition-colors",
+                      screenReaderMode
+                        ? "bg-accent text-primary"
+                        : "text-foreground/80 hover:bg-accent/70 hover:text-foreground",
+                    )}
+                    onClick={() => setScreenReaderMode((prev) => !prev)}
+                    label="Toggle terminal screen reader mode"
+                  >
+                    <span>SR</span>
+                  </TerminalActionButton>
+                  <TerminalActionButton
                     disabled={!canOperateTerminal}
-                    className={`inline-flex h-full items-center px-1 text-foreground/90 transition-colors ${
+                    className={`inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors ${
                       hasReachedSplitLimit
                         ? "cursor-not-allowed opacity-64 hover:bg-transparent"
                         : "hover:bg-accent/70"

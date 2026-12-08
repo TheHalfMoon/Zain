@@ -514,11 +514,224 @@ export interface GhosttySelectionPosition {
   readonly end: { readonly x: number; readonly y: number };
 }
 
+const MAX_SCREEN_READER_LINES = 200;
+
+export function extractAccessibleTerminalLinesStateful(
+  carry: string,
+  chunk: string,
+): { readonly lines: ReadonlyArray<string>; readonly carry: string } {
+  const input = carry.length > 2_048 ? chunk : `${carry}${chunk}`;
+  let plain = "";
+  let i = 0;
+  while (i < input.length) {
+    const code = input.charCodeAt(i);
+    if (code === 0x1b) {
+      if (i + 1 >= input.length) {
+        return { lines: splitAccessiblePlainLines(plain), carry: input.slice(i) };
+      }
+      const next = input.charCodeAt(i + 1);
+      if (next === 0x5b) {
+        // CSI: ESC [ ... 0x40..0x7E
+        let j = i + 2;
+        let terminated = false;
+        while (j < input.length) {
+          const ch = input.charCodeAt(j);
+          j += 1;
+          if (ch >= 0x40 && ch <= 0x7e) {
+            i = j;
+            terminated = true;
+            break;
+          }
+        }
+        if (!terminated) {
+          const tail = input.slice(i);
+          return {
+            lines: splitAccessiblePlainLines(plain),
+            carry: tail.length <= 2_048 ? tail : "",
+          };
+        }
+        continue;
+      }
+      if (next === 0x5d) {
+        // OSC: ESC ] ... BEL | ESC \
+        let j = i + 2;
+        let terminated = false;
+        while (j < input.length) {
+          const ch = input.charCodeAt(j);
+          if (ch === 0x07) {
+            i = j + 1;
+            terminated = true;
+            break;
+          }
+          if (ch === 0x1b) {
+            if (j + 1 >= input.length) break;
+            if (input.charCodeAt(j + 1) === 0x5c) {
+              i = j + 2;
+              terminated = true;
+              break;
+            }
+          }
+          j += 1;
+        }
+        if (!terminated) {
+          const tail = input.slice(i);
+          return {
+            lines: splitAccessiblePlainLines(plain),
+            carry: tail.length <= 2_048 ? tail : "",
+          };
+        }
+        continue;
+      }
+      if (next === 0x50 || next === 0x5e || next === 0x5f) {
+        // DCS/PM/APC: ESC (P|^|_) ... ESC \
+        let j = i + 2;
+        let terminated = false;
+        while (j < input.length) {
+          if (input.charCodeAt(j) === 0x1b) {
+            if (j + 1 >= input.length) break;
+            if (input.charCodeAt(j + 1) === 0x5c) {
+              i = j + 2;
+              terminated = true;
+              break;
+            }
+          }
+          j += 1;
+        }
+        if (!terminated) {
+          const tail = input.slice(i);
+          return {
+            lines: splitAccessiblePlainLines(plain),
+            carry: tail.length <= 2_048 ? tail : "",
+          };
+        }
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+    if (code === 0x0d) {
+      if (i + 1 >= input.length || input.charCodeAt(i + 1) !== 0x0a) {
+        plain += "\n";
+      }
+      i += 1;
+      continue;
+    }
+    if (code === 0x0a) {
+      plain += "\n";
+      i += 1;
+      continue;
+    }
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      i += 1;
+      continue;
+    }
+    plain += input[i]!;
+    i += 1;
+  }
+  return { lines: splitAccessiblePlainLines(plain), carry: "" };
+}
+
+function splitAccessiblePlainLines(plain: string): ReadonlyArray<string> {
+  const lines: string[] = [];
+  for (const rawLine of plain.split("\n")) {
+    const trimmed = rawLine.trimEnd();
+    if (trimmed.length > 0) {
+      lines.push(trimmed);
+    }
+  }
+  return lines;
+}
+
+export function extractAccessibleTerminalLines(chunk: string): ReadonlyArray<string> {
+  return extractAccessibleTerminalLinesStateful("", chunk).lines;
+}
+
+export class TerminalAccessibleLiveRegion {
+  readonly element: HTMLDivElement;
+  private readonly mount: HTMLElement;
+  private readonly lineNodes: HTMLElement[] = [];
+  private escCarry = "";
+  private enabled = false;
+
+  constructor(mount: HTMLElement, initialEnabled = false) {
+    this.mount = mount;
+    const region = document.createElement("div");
+    region.className = "zain-ghostty-sr-output";
+    region.setAttribute("role", "log");
+    region.setAttribute("aria-live", "polite");
+    region.setAttribute("aria-atomic", "false");
+    region.setAttribute("aria-label", "Terminal output");
+    region.style.cssText =
+      "position:absolute;left:0;top:0;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;pointer-events:none;";
+    this.element = region;
+    this.setEnabled(initialEnabled);
+  }
+
+  get lineCount(): number {
+    return this.lineNodes.length;
+  }
+
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  setEnabled(enabled: boolean): void {
+    if (this.enabled === enabled) return;
+    this.enabled = enabled;
+    if (enabled) {
+      this.mount.append(this.element);
+    } else {
+      this.clear();
+      this.element.remove();
+    }
+  }
+
+  appendChunk(chunk: string): void {
+    if (!this.enabled || chunk.length === 0) return;
+    const parsed = extractAccessibleTerminalLinesStateful(this.escCarry, chunk);
+    this.escCarry = parsed.carry;
+    const bounded =
+      parsed.lines.length > MAX_SCREEN_READER_LINES
+        ? parsed.lines.slice(-MAX_SCREEN_READER_LINES)
+        : parsed.lines;
+    for (const line of bounded) {
+      while (this.lineNodes.length >= MAX_SCREEN_READER_LINES) {
+        const oldest = this.lineNodes.shift();
+        oldest?.remove();
+      }
+      const lineEl = document.createElement("div");
+      lineEl.textContent = line;
+      this.lineNodes.push(lineEl);
+      this.element.append(lineEl);
+    }
+  }
+
+  resetChunk(chunk: string): void {
+    this.clear();
+    this.appendChunk(chunk);
+  }
+
+  clear(): void {
+    this.escCarry = "";
+    for (const node of this.lineNodes) {
+      node.remove();
+    }
+    this.lineNodes.length = 0;
+  }
+
+  dispose(): void {
+    this.enabled = false;
+    this.clear();
+    this.element.remove();
+  }
+}
+
 export interface GhosttyTerminalSurfaceOptions {
   readonly theme: GhosttyTheme;
   readonly font?: GhosttyTerminalFont;
   /** Read after font and WASM loading. */
   readonly visible?: boolean;
+  readonly screenReaderMode?: boolean;
   readonly onData: (data: string) => void;
   readonly onResize: (cols: number, rows: number) => void;
   readonly onSelectionChange: () => void;
@@ -630,6 +843,7 @@ export class GhosttyTerminalSurface {
   private readonly reducedMotionMedia = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   private inputLeft = -1;
   private inputTop = -1;
+  private readonly accessibleLiveRegion: TerminalAccessibleLiveRegion;
 
   private constructor(
     mount: HTMLElement,
@@ -658,6 +872,10 @@ export class GhosttyTerminalSurface {
     this.fontFamily = fontFamily;
     this.requestedFontFamily = options.font?.family;
     this.fontSize = terminalFontSize(options.font?.size);
+    this.accessibleLiveRegion = new TerminalAccessibleLiveRegion(
+      mount,
+      options.screenReaderMode === true,
+    );
     this.installEvents();
     this.watchDevicePixelRatio();
     this.reducedMotionMedia?.addEventListener("change", this.onReducedMotionChange);
@@ -747,6 +965,11 @@ export class GhosttyTerminalSurface {
     this.fit();
   }
 
+  setScreenReaderMode(enabled: boolean): void {
+    if (this.disposed) return;
+    this.accessibleLiveRegion.setEnabled(enabled);
+  }
+
   write(data: string): void {
     if (this.disposed) return;
     this.core.write(
@@ -755,6 +978,7 @@ export class GhosttyTerminalSurface {
         ? undefined
         : () => this.cancelSynchronizedRenderTimer(),
     );
+    this.accessibleLiveRegion.appendChunk(data);
     this.synchronizeMouseTrackingState();
     this.cursorOn = true;
     this.scrollbarDirty = true;
@@ -766,6 +990,7 @@ export class GhosttyTerminalSurface {
     this.cancelSynchronizedRenderTimer();
     this.lastMouseMotionData = "";
     this.core.resetAndWrite(data);
+    this.accessibleLiveRegion.resetChunk(data);
     this.synchronizeMouseTrackingState();
     this.cursorOn = true;
     this.forceFullRender = true;
@@ -1077,6 +1302,7 @@ export class GhosttyTerminalSurface {
       window.clearTimeout(this.compositionSuppressionTimer);
     }
     this.removeEvents();
+    this.accessibleLiveRegion.dispose();
     this.core.dispose();
     if (
       this.canvas.parentElement === this.mount ||

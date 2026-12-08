@@ -19,6 +19,8 @@ import {
   terminalContentOriginY,
   terminalSelectionAutoscrollRows,
   terminalWheelDeltaRows,
+  extractAccessibleTerminalLines,
+  TerminalAccessibleLiveRegion,
   GhosttyTerminalSurface,
   type GhosttyTerminalSurfaceOptions,
 } from "./surface";
@@ -912,5 +914,85 @@ describe("advanceTerminalSelectionClickSequence", () => {
     });
 
     expect([first.count, second.count, third.count]).toEqual([1, 2, 3]);
+  });
+});
+
+describe("extractAccessibleTerminalLines & TerminalAccessibleLiveRegion", () => {
+  it("strips ANSI/OSC sequences while preserving Unicode output and enforces bounded 200-line live region", () => {
+    const raw =
+      "\u001b[32mPASS\u001b[0m \u001b]7501;state=done\u0007tests/auth.test.ts ✓\r\n" +
+      "\u001b]0;Window Title\u001b\\Line 2 🚀\n\u0007";
+    expect(extractAccessibleTerminalLines(raw)).toEqual(["PASS tests/auth.test.ts ✓", "Line 2 🚀"]);
+
+    class MockDomEl {
+      className = "";
+      style: { cssText: string } = { cssText: "" };
+      textContent: string | null = null;
+      parentElement: MockDomEl | null = null;
+      readonly attributes = new Map<string, string>();
+      readonly children: MockDomEl[] = [];
+      setAttribute(name: string, value: string) {
+        this.attributes.set(name, value);
+      }
+      append(...nodes: MockDomEl[]) {
+        for (const node of nodes) {
+          node.parentElement = this;
+          this.children.push(node);
+        }
+      }
+      remove() {
+        if (this.parentElement) {
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx >= 0) this.parentElement.children.splice(idx, 1);
+          this.parentElement = null;
+        }
+      }
+    }
+
+    const mount = new MockDomEl();
+    vi.stubGlobal("document", {
+      createElement: () => new MockDomEl(),
+    });
+
+    const region = new TerminalAccessibleLiveRegion(mount as unknown as HTMLElement, false);
+    expect(region.isEnabled()).toBe(false);
+    expect(mount.children).toHaveLength(0);
+
+    region.appendChunk("ignored while off\n");
+    expect(region.lineCount).toBe(0);
+
+    region.setEnabled(true);
+    expect(region.isEnabled()).toBe(true);
+    expect(mount.children).toHaveLength(1);
+    const liveDiv = mount.children[0]!;
+    expect(liveDiv.attributes.get("role")).toBe("log");
+    expect(liveDiv.attributes.get("aria-live")).toBe("polite");
+    expect(liveDiv.attributes.get("aria-atomic")).toBe("false");
+
+    // Split ANSI CSI sequence across two writes never leaks fragment text.
+    region.appendChunk("\u001b[38;5");
+    region.appendChunk(";196mRED\u001b[0m\n");
+    expect(liveDiv.children[0]?.textContent).toBe("RED");
+    region.clear();
+
+    const burst = Array.from({ length: 225 }, (_, i) => `row-${i + 1}`).join("\n");
+    region.appendChunk(burst);
+    expect(region.lineCount).toBe(200);
+    expect(liveDiv.children[0]?.textContent).toBe("row-26");
+    expect(liveDiv.children[199]?.textContent).toBe("row-225");
+
+    region.resetChunk("\u001b[36mfresh output\u001b[0m\n");
+    expect(region.lineCount).toBe(1);
+    expect(liveDiv.children[0]?.textContent).toBe("fresh output");
+
+    region.setEnabled(false);
+    expect(region.lineCount).toBe(0);
+    expect(mount.children).toHaveLength(0);
+
+    region.setEnabled(true);
+    region.dispose();
+    expect(region.isEnabled()).toBe(false);
+    expect(mount.children).toHaveLength(0);
+    vi.unstubAllGlobals();
   });
 });

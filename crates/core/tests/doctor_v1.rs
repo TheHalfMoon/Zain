@@ -118,7 +118,7 @@ fn git_trust_refusal_is_blocking_and_never_proposes_editing_safe_directory() {
 
     let remediation = doctor::render_template(&finding.remediation_template_id)
         .expect("remediation template resolves");
-    // The remediation is a user-owned manual decision; WePLD never offers to add
+    // The remediation is a user-owned manual decision; Zain never offers to add
     // or widen safe.directory itself.
     assert!(remediation.contains("does not add or widen safe.directory"));
     let lowered = remediation.to_lowercase();

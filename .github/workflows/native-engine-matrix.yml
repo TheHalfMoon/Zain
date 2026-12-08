@@ -99,11 +99,7 @@ jobs:
           )
           cargo test --locked "${FOUNDATION_PKGS[@]}" --all-targets
           cargo test --locked -p zain-engine --all-targets -- --test-threads=1
-          if [ "${RUNNER_OS}" = "Windows" ]; then
-            cargo test --locked -p zain-core --lib --test c02_protocol_v2 --test c25_process_host --test h08_fs_gate
-          else
-            cargo check --locked -p zain-core --all-targets
-          fi
+          cargo test --locked -p zain-core --lib --test c02_protocol_v2 --test c25_process_host --test h08_fs_gate --test doctor_v1 -- --test-threads=1
 
       - name: Verify TCB isolation, zero telemetry, and confinement guards
         shell: bash
@@ -196,6 +192,7 @@ jobs:
           pnpm -C packages/native-engine-client exec tsc --noEmit
           pnpm -C packages/native-engine-client exec vp test run
           pnpm -C apps/server exec tsc --noEmit --singleThreaded
+          pnpm -C apps/server exec vp test run --no-isolate --maxWorkers=1 src/terminal/Osc7501Status.test.ts
           node scripts/check-process-host-imports.mjs
           node scripts/check-deskgate-imports.mjs
           node scripts/generate-r1-bounded-claims-doc.ts --check

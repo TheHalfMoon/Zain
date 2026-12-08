@@ -87,6 +87,11 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
 import { terminalOutputStream } from "./OutputProtocol.ts";
+import {
+  formatOsc7501WireLabel,
+  parseOsc7501Chunk,
+  type TerminalAgentStatus,
+} from "./Osc7501Status.ts";
 import * as PtyAdapter from "@thehalfmoon/shared/PtyAdapter";
 
 export {
@@ -302,6 +307,8 @@ interface TerminalSessionState {
   pid: number | null;
   history: BoundedTerminalHistory;
   pendingHistoryControlSequence: string;
+  pendingOsc7501Carry: string;
+  agentStatus: TerminalAgentStatus | null;
   pendingProcessEvents: Array<PendingProcessEvent | undefined>;
   pendingProcessEventIndex: number;
   processEventDrainRunning: boolean;
@@ -350,6 +357,7 @@ type DrainProcessEventAction =
       sequence: number;
       history: BoundedTerminalHistory | null;
       data: string;
+      activityEvent: Extract<TerminalEvent, { type: "activity" }> | null;
     }
   | {
       type: "exit";
@@ -2246,6 +2254,31 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           if (sanitized.visibleText.length > 0) {
             session.history.append(sanitized.visibleText);
           }
+          const oscParsed = parseOsc7501Chunk(session.pendingOsc7501Carry, nextEvent.data);
+          session.pendingOsc7501Carry = oscParsed.carry;
+          const latestOscStatus = oscParsed.statuses[oscParsed.statuses.length - 1];
+          let activityEvent: Extract<TerminalEvent, { type: "activity" }> | null = null;
+          if (latestOscStatus !== undefined) {
+            const nextOscLabel = formatOsc7501WireLabel(latestOscStatus);
+            const nextRunning = nextOscLabel !== null;
+            const labelChanged =
+              session.childCommandLabel !== nextOscLabel ||
+              session.hasRunningSubprocess !== nextRunning;
+            session.agentStatus = nextRunning ? latestOscStatus : null;
+            session.hasRunningSubprocess = nextRunning;
+            session.childCommandLabel = nextOscLabel;
+            if (labelChanged) {
+              const activityStamp = advanceEventSequence(session);
+              activityEvent = {
+                type: "activity",
+                threadId: session.threadId,
+                terminalId: session.terminalId,
+                sequence: activityStamp.sequence,
+                hasRunningSubprocess: nextRunning,
+                label: terminalWireLabel(session),
+              };
+            }
+          }
           const eventStamp = advanceEventSequence(session);
 
           return {
@@ -2255,6 +2288,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             sequence: eventStamp.sequence,
             history: sanitized.visibleText.length > 0 ? session.history : null,
             data: nextEvent.data,
+            activityEvent,
           } as const;
         }
 
@@ -2266,6 +2300,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         session.childCommandLabel = null;
         session.status = "exited";
         session.pendingHistoryControlSequence = "";
+        session.pendingOsc7501Carry = "";
+        session.agentStatus = null;
         session.pendingProcessEvents = [];
         session.pendingProcessEventIndex = 0;
         session.processEventDrainRunning = false;
@@ -2304,6 +2340,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           sequence: action.sequence,
           data: action.data,
         });
+        if (action.activityEvent !== null) {
+          yield* publishEvent(action.activityEvent);
+        }
         continue;
       }
 
@@ -2338,6 +2377,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       session.childCommandLabel = null;
       session.status = "exited";
       session.pendingHistoryControlSequence = "";
+      session.pendingOsc7501Carry = "";
+      session.agentStatus = null;
       session.pendingProcessEvents = [];
       session.pendingProcessEventIndex = 0;
       session.processEventDrainRunning = false;
@@ -2839,7 +2880,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         terminalId: session.terminalId,
         processIds: next.processIds,
       });
-      const nextChildLabel = next.hasRunningSubprocess ? next.childCommand : null;
+      const oscLabel = session.agentStatus ? formatOsc7501WireLabel(session.agentStatus) : null;
+      const nextHasRunning = next.hasRunningSubprocess || oscLabel !== null;
+      const nextChildLabel = oscLabel ?? (next.hasRunningSubprocess ? next.childCommand : null);
       const event = yield* modifyManagerState((state) => {
         const liveSession: Option.Option<TerminalSessionState> = Option.fromNullishOr(
           state.sessions.get(toSessionKey(session.threadId, session.terminalId)),
@@ -2850,13 +2893,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           liveSession.value.status !== "running" ||
           liveSession.value.pid !== terminalPid ||
           liveSession.value.process !== process ||
-          (liveSession.value.hasRunningSubprocess === next.hasRunningSubprocess &&
+          (liveSession.value.hasRunningSubprocess === nextHasRunning &&
             liveSession.value.childCommandLabel === nextChildLabel)
         ) {
           return [Option.none(), state] as const;
         }
 
-        liveSession.value.hasRunningSubprocess = next.hasRunningSubprocess;
+        liveSession.value.hasRunningSubprocess = nextHasRunning;
         liveSession.value.childCommandLabel = nextChildLabel;
         const eventStamp = advanceEventSequence(liveSession.value);
         // Only this poll's own event may advance the mark without waking it.
@@ -2868,7 +2911,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             threadId: liveSession.value.threadId,
             terminalId: liveSession.value.terminalId,
             sequence: eventStamp.sequence,
-            hasRunningSubprocess: next.hasRunningSubprocess,
+            hasRunningSubprocess: nextHasRunning,
             label: terminalWireLabel(liveSession.value),
           }),
           state,
@@ -2997,6 +3040,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         pid: null,
         history,
         pendingHistoryControlSequence: "",
+        pendingOsc7501Carry: "",
+        agentStatus: null,
         pendingProcessEvents: [],
         pendingProcessEventIndex: 0,
         processEventDrainRunning: false,
@@ -3066,6 +3111,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       liveSession.runtimeEnv = nextRuntimeEnv;
       liveSession.history.clear();
       liveSession.pendingHistoryControlSequence = "";
+      liveSession.pendingOsc7501Carry = "";
+      liveSession.agentStatus = null;
       liveSession.pendingProcessEvents = [];
       liveSession.pendingProcessEventIndex = 0;
       liveSession.processEventDrainRunning = false;
@@ -3075,6 +3122,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       liveSession.worktreePath = nextWorktreePath;
       liveSession.history.clear();
       liveSession.pendingHistoryControlSequence = "";
+      liveSession.pendingOsc7501Carry = "";
+      liveSession.agentStatus = null;
       liveSession.pendingProcessEvents = [];
       liveSession.pendingProcessEventIndex = 0;
       liveSession.processEventDrainRunning = false;
@@ -3633,6 +3682,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         const session = yield* requireSession(input.threadId, terminalId);
         session.history.clear();
         session.pendingHistoryControlSequence = "";
+        session.pendingOsc7501Carry = "";
+        session.agentStatus = null;
         session.pendingProcessEvents = [];
         session.pendingProcessEventIndex = 0;
         session.processEventDrainRunning = false;

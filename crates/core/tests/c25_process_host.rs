@@ -401,3 +401,193 @@ fn ph01_concurrent_wait_does_not_block_terminate_and_parent_pid_watchdog_reaps_t
         "parent-pid watchdog must terminate contained child even with stdin open"
     );
 }
+
+#[cfg(unix)]
+fn wait_for_unix_marker(client: &mut RpcClient, handle_id: u64, prefix: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut out_text = String::new();
+    while Instant::now() < deadline {
+        let drained = client.call(json!({ "op": "drain_output", "handle_id": handle_id }));
+        let b64 = drained
+            .get("stdout_base64")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !b64.is_empty() {
+            let bytes = zain_contracts::decode_chunk_base64(b64).expect("valid b64");
+            out_text.push_str(&String::from_utf8_lossy(&bytes));
+            if out_text.contains(prefix) {
+                return out_text;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("expected `{prefix}` in unix stdout, got `{out_text}`");
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_pipe_streaming_unicode_and_exit_code_accuracy() {
+    let mut client = RpcClient::spawn(&[]);
+    let spawn = client.call(json!({
+        "op": "spawn",
+        "program": "/bin/sh",
+        "args": ["-c", "printf 'ZAIN_UTF8_✓_🚀\\n'; exit 42"],
+    }));
+    assert_eq!(spawn.get("ok").and_then(Value::as_bool), Some(true));
+    let hid = spawn.get("handle_id").and_then(Value::as_u64).expect("hid");
+    let wait_resp = client.call(json!({
+        "op": "wait",
+        "handle_id": hid,
+        "timeout_ms": 5000,
+    }));
+    assert_eq!(wait_resp.get("exited").and_then(Value::as_bool), Some(true));
+    assert_eq!(wait_resp.get("exit_code").and_then(Value::as_u64), Some(42));
+    let out_bytes = zain_contracts::decode_chunk_base64(
+        wait_resp.get("stdout_base64").and_then(Value::as_str).unwrap_or(""),
+    )
+    .expect("b64");
+    assert!(
+        String::from_utf8(out_bytes).expect("utf8").contains("ZAIN_UTF8_✓_🚀"),
+        "Unix pipe must preserve UTF-8 stdout alongside exact exit code"
+    );
+    let _ = client.call(json!({ "op": "close", "handle_id": hid }));
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_pty_streaming_resize_ctrl_c_and_eof() {
+    let mut client = RpcClient::spawn(&[]);
+    let spawn = client.call(json!({
+        "op": "spawn",
+        "program": "/bin/sh",
+        "args": ["-c", "stty isig 2>/dev/null || true; printf 'PTY_READY\\n'; exec /bin/cat"],
+        "conpty": true,
+        "conpty_cols": 96,
+        "conpty_rows": 28,
+    }));
+    assert_eq!(spawn.get("ok").and_then(Value::as_bool), Some(true), "{spawn}");
+    let hid = spawn.get("handle_id").and_then(Value::as_u64).expect("hid");
+
+    let _ = wait_for_unix_marker(&mut client, hid, "PTY_READY");
+    let resize = client.call(json!({
+        "op": "resize_pty",
+        "handle_id": hid,
+        "cols": 132,
+        "rows": 40,
+    }));
+    assert_eq!(resize.get("ok").and_then(Value::as_bool), Some(true));
+
+    // Ctrl+C (ETX 0x03) over PTY terminates foreground `/bin/cat` quickly.
+    let ctrl_c = client.call(json!({
+        "op": "write_stdin",
+        "handle_id": hid,
+        "data_base64": zain_contracts::encode_chunk_base64(&[0x03]),
+    }));
+    assert_eq!(ctrl_c.get("ok").and_then(Value::as_bool), Some(true));
+
+    let wait_resp = client.call(json!({
+        "op": "wait",
+        "handle_id": hid,
+        "timeout_ms": 4000,
+    }));
+    assert_eq!(wait_resp.get("exited").and_then(Value::as_bool), Some(true));
+    let _ = client.call(json!({ "op": "close", "handle_id": hid }));
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_concurrent_wait_terminate_tree_and_parent_pid_watchdog() {
+    // 1. Concurrent wait + terminate reclaims parent and grandchild in < 2s.
+    let mut client = RpcClient::spawn(&[]);
+    let spawn = client.call(json!({
+        "op": "spawn",
+        "program": "/bin/sh",
+        "args": ["-c", "sleep 30 & child=$!; printf 'GC=%s!\\n' \"$child\"; wait"],
+    }));
+    assert_eq!(spawn.get("ok").and_then(Value::as_bool), Some(true));
+    let hid = spawn.get("handle_id").and_then(Value::as_u64).expect("hid");
+    let direct_id = ProcessIdentity {
+        pid: spawn.get("pid").and_then(Value::as_u64).expect("pid") as u32,
+        creation_time_100ns: 0,
+    };
+    let out = wait_for_unix_marker(&mut client, hid, "GC=");
+    let gc_token = out
+        .split("GC=")
+        .nth(1)
+        .and_then(|s| s.split('!').next())
+        .expect("grandchild pid")
+        .trim()
+        .parse::<u32>()
+        .expect("u32 gc pid");
+    let grandchild_id = ProcessIdentity {
+        pid: gc_token,
+        creation_time_100ns: 0,
+    };
+    assert_eq!(
+        attest_quiescence(&[direct_id, grandchild_id], false),
+        QuiescenceStatus::Running
+    );
+
+    let start = Instant::now();
+    let wait_req_id = client.send_async(json!({
+        "op": "wait",
+        "handle_id": hid,
+        "timeout_ms": 15000,
+    }));
+    let term_resp = client.call(json!({
+        "op": "terminate",
+        "handle_id": hid,
+    }));
+    assert_eq!(term_resp.get("ok").and_then(Value::as_bool), Some(true));
+    let wait_resp = client.recv_id(wait_req_id);
+    assert_eq!(wait_resp.get("exited").and_then(Value::as_bool), Some(true));
+    assert!(start.elapsed() < Duration::from_secs(2));
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline
+        && attest_quiescence(&[direct_id, grandchild_id], false) == QuiescenceStatus::Running
+    {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        attest_quiescence(&[direct_id, grandchild_id], false),
+        QuiescenceStatus::Terminated
+    );
+    drop(client);
+
+    // 2. `--parent-pid` watchdog reclaims contained child on supervisor exit.
+    let mut supervisor = Command::new("/bin/sh")
+        .args(["-c", "sleep 30"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn dummy unix supervisor");
+    let sup_pid_str = supervisor.id().to_string();
+    let mut watched_client = RpcClient::spawn(&["--parent-pid", &sup_pid_str]);
+    let child_spawn = watched_client.call(json!({
+        "op": "spawn",
+        "program": "/bin/sh",
+        "args": ["-c", "sleep 30"],
+    }));
+    assert_eq!(child_spawn.get("ok").and_then(Value::as_bool), Some(true));
+    let child_id = ProcessIdentity {
+        pid: child_spawn.get("pid").and_then(Value::as_u64).expect("pid") as u32,
+        creation_time_100ns: 0,
+    };
+    assert_eq!(attest_quiescence(&[child_id], false), QuiescenceStatus::Running);
+
+    supervisor.kill().expect("kill unix supervisor");
+    let _ = supervisor.wait();
+
+    let watchdog_deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < watchdog_deadline
+        && attest_quiescence(&[child_id], false) == QuiescenceStatus::Running
+    {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        attest_quiescence(&[child_id], false),
+        QuiescenceStatus::Terminated
+    );
+}

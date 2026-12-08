@@ -873,19 +873,25 @@ export function ConnectionsSettings({ view }: { readonly view: "environments" | 
           }
         />
         {desktopWslState.enabled ? (
-          <SettingsRow
-            title="WSL only"
-            description="Run only the WSL backend. Zain restarts when this changes."
-            className="bg-muted/20 pl-7 sm:pl-8"
-            control={
-              <Switch
-                checked={desktopWslState.wslOnly}
-                disabled={isUpdatingWslBackend}
-                onCheckedChange={(checked) => handleToggleWslOnly(checked)}
-                aria-label="Run WSL only"
-              />
-            }
-          />
+          <>
+            <SettingsRow
+              title="WSL only"
+              description="Run only the WSL backend. Zain restarts when this changes."
+              className="bg-muted/20 pl-7 sm:pl-8"
+              control={
+                <Switch
+                  checked={desktopWslState.wslOnly}
+                  disabled={isUpdatingWslBackend}
+                  onCheckedChange={(checked) => handleToggleWslOnly(checked)}
+                  aria-label="Run WSL only"
+                />
+              }
+            />
+            <div className="border-t border-border/40 bg-muted/10 px-4 py-2 pl-7 text-xs text-muted-foreground sm:pl-8">
+              WSL sessions run inside the Linux VM outside Windows ProcessHost Job Objects, FsGate,
+              and kill-switch containment (coverage: UNKNOWN).
+            </div>
+          </>
         ) : null}
       </>
     );
