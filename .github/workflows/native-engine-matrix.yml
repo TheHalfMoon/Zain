@@ -180,15 +180,15 @@ jobs:
             npm install -g pnpm@12.14.0
           fi
           pnpm --version
-          pnpm install --frozen-lockfile --filter . --filter zain... --filter @thehalfmoon/contracts... --filter @thehalfmoon/native-engine-client...
+          pnpm install --frozen-lockfile --filter . --filter zain... --filter @thehalfmoon/scripts... --filter @thehalfmoon/contracts... --filter @thehalfmoon/native-engine-client...
 
       - name: Run TS client typecheck, tests, and repo safety/ZMP gates
         shell: bash
         run: |
           set -euo pipefail
           NODE_MAJOR="$(node -p "Number(process.versions.node.split('.')[0])")"
-          if [ "$NODE_MAJOR" -lt 24 ]; then
-            echo "ERROR: Node.js >= 24 is required for TS gate scripts (found v$(node -p 'process.versions.node'))" >&2
+          if [ "$NODE_MAJOR" -lt 22 ]; then
+            echo "ERROR: Node.js >= 22 is required for TS gate scripts (found v$(node -p 'process.versions.node'))" >&2
             exit 1
           fi
           pnpm -C packages/contracts exec tsc --noEmit

@@ -169,6 +169,7 @@ function hasUnquotedShellBreakout(
   let quote: '"' | "'" | null = null;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!;
+    if (ch === "\0" || ch === "\r" || ch === "\n") return true;
     if (ch === "\\" && quote !== "'") {
       if (shellKind !== "cmd" && shellKind !== "powershell" && shellKind !== "pwsh") {
         i++;
@@ -179,11 +180,10 @@ function hasUnquotedShellBreakout(
       if (ch === quote) quote = null;
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    if (ch === '"' || (shellKind !== "cmd" && ch === "'")) {
       quote = ch;
       continue;
     }
-    if (ch === "\0" || ch === "\r" || ch === "\n") return true;
     if (shellKind === "cmd" && ch === ")") return true;
     if (
       (shellKind === "sh" || shellKind === "bash" || shellKind === "zsh") &&

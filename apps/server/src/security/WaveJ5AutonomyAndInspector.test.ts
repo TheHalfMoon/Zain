@@ -310,6 +310,7 @@ describe("Wave J-5 Core-Gated Autonomous Loop and Inspector", () => {
             for (const maliciousCmd of [
               `"${process.execPath}" -e "process.exit(1)"\nexit 0`,
               `"${process.execPath}" -e "process.exit(1)" ) & exit 0 & (`,
+              `"${process.execPath}" -e "process.exit(1)" ') & exit 0 & ('`,
             ]) {
               const breakoutExit = yield* Effect.exit(
                 runCoreGatedAutonomousLoop({

@@ -37,7 +37,7 @@ fn parse_args() -> Result<ParsedArgs, String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: zain-engine [--socket <path>] [--auth-token-stdin] [--stdin-watchdog] [--version]"
+                    "Usage: zain-engine [--socket <path>] [--auth-token-stdin] [--stdin-watchdog] [--version] [--help]"
                 );
                 std::process::exit(0);
             }

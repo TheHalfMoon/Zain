@@ -805,8 +805,8 @@ fn command_risk_assessment_stays_under_budget() {
 #[test]
 fn non_ascii_targets_never_panic_on_prefix_expansion() {
     let ctx = RiskContext::from_env(None);
-    let assessment = assess("rm ééé", &ctx);
-    assert!(assessment.findings.is_empty() || !assessment.findings.is_empty());
+    let assessment = assess("rm ~/ééé", &ctx);
+    assert!(assessment.level < RiskLevel::Catastrophic);
     let multi = assess("rm -rf ééééééé/sub", &ctx);
     assert!(multi.level >= RiskLevel::Low);
 }
