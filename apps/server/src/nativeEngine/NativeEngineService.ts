@@ -140,6 +140,50 @@ export interface NativeEngineServiceShape {
   readonly compactSession: (
     sessionId: string,
   ) => Effect.Effect<{ readonly message: string }, NativeEngineError>;
+  readonly transferSession: (sessionId: string) => Effect.Effect<SessionInfo, NativeEngineError>;
+  readonly peekSession: (
+    sessionId: string,
+    limit?: number,
+  ) => Effect.Effect<ReadonlyArray<HistoryMessage>, NativeEngineError>;
+  readonly softInterrupt: (input: {
+    readonly sessionId: string;
+    readonly content: string;
+    readonly urgent?: boolean;
+    readonly clientId?: string;
+  }) => Effect.Effect<void, NativeEngineError>;
+  readonly cancelSoftInterrupts: (input: {
+    readonly sessionId: string;
+    readonly clientIds?: ReadonlyArray<string>;
+  }) => Effect.Effect<
+    { readonly cancelled: ReadonlyArray<string>; readonly not_queued: ReadonlyArray<string> },
+    NativeEngineError
+  >;
+  readonly exportSessionSnapshot: (
+    sessionId: string,
+  ) => Effect.Effect<Record<string, unknown>, NativeEngineError>;
+  readonly hydrateSessionSnapshot: (
+    sessionId: string,
+    snapshot: Record<string, unknown>,
+  ) => Effect.Effect<
+    { readonly session: SessionInfo; readonly restoredMessages: number },
+    NativeEngineError
+  >;
+  readonly mediateToolCall: (input: {
+    readonly sessionId: string;
+    readonly caller: DeskGateCaller;
+    readonly callId: string;
+    readonly name: string;
+    readonly rawArgs: Record<string, unknown>;
+    readonly auth?: DeskGateEffectAuth | undefined;
+    readonly toolTimeoutMs?: number;
+    readonly onBeforeToolExecute?: (() => Effect.Effect<void>) | undefined;
+  }) => Effect.Effect<
+    MediatedToolExecutionRecord & {
+      readonly truncated: boolean;
+      readonly omittedBytes: number;
+    },
+    NativeEngineError
+  >;
   /** Fail-closed Core mediation helper proving direct engine mutations cannot bypass Core. */
   readonly dispatchDirectEngineEffect: (input: NativeEngineDirectEffectInput) => Effect.Effect<
     {
@@ -154,6 +198,43 @@ export interface NativeEngineServiceShape {
     },
     NativeEngineError
   >;
+}
+
+const toJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const IPC_PRECLAMP_MAX_BYTES = 512 * 1024;
+const IPC_PRECLAMP_ERROR_BYTES = 16 * 1024;
+
+function floorUtf8Boundary(buf: Buffer, maxOffset: number): number {
+  let idx = Math.max(0, Math.min(maxOffset, buf.length));
+  while (idx > 0 && idx < buf.length && (buf[idx]! & 0xc0) === 0x80) {
+    idx -= 1;
+  }
+  return idx;
+}
+
+function ceilUtf8Boundary(buf: Buffer, minOffset: number): number {
+  let idx = Math.max(0, Math.min(minOffset, buf.length));
+  while (idx < buf.length && (buf[idx]! & 0xc0) === 0x80) {
+    idx += 1;
+  }
+  return idx;
+}
+
+function clampIpcPayloadString(raw: string, maxBytes: number = IPC_PRECLAMP_MAX_BYTES): string {
+  const buf = Buffer.from(raw, "utf8");
+  const totalBytes = buf.length;
+  if (totalBytes <= maxBytes) return raw;
+  const notice = `\n... [host ipc pre-clamp: omitted from ${totalBytes} bytes; engine limit follows] ...\n`;
+  const budget = Math.max(0, maxBytes - Buffer.byteLength(notice, "utf8"));
+  if (budget === 0) {
+    return buf.subarray(0, floorUtf8Boundary(buf, maxBytes)).toString("utf8");
+  }
+  const headBudget = Math.floor((budget * 2) / 5);
+  const tailBudget = budget - headBudget;
+  const headEnd = floorUtf8Boundary(buf, headBudget);
+  const tailStart = Math.max(headEnd, ceilUtf8Boundary(buf, totalBytes - tailBudget));
+  return `${buf.subarray(0, headEnd).toString("utf8")}${notice}${buf.subarray(tailStart).toString("utf8")}`;
 }
 
 interface ActiveTurnState {
@@ -457,6 +538,7 @@ export class NativeEngineService extends Context.Service<
           readonly rawArgs: Record<string, unknown>;
           readonly auth?: DeskGateEffectAuth | undefined;
           readonly toolTimeoutMs: number;
+          readonly reportViaToolResult?: boolean | undefined;
           readonly onBeforeToolExecute?: (() => Effect.Effect<void>) | undefined;
         }): Effect.fn.Return<MediatedToolExecutionRecord, NativeEngineError> {
           if (input.onBeforeToolExecute !== undefined) {
@@ -494,14 +576,16 @@ export class NativeEngineService extends Context.Service<
 
           const epochCheckBefore = yield* Effect.result(checkEpochValid);
           if (epochCheckBefore._tag === "Failure") {
-            yield* Effect.tryPromise(() =>
-              client.sendToolResult({
-                sessionId: input.turn.sessionId,
-                callId: input.callId,
-                output: "",
-                error: epochCheckBefore.failure.message,
-              }),
-            ).pipe(Effect.ignore);
+            if (input.reportViaToolResult !== false) {
+              yield* Effect.tryPromise(() =>
+                client.sendToolResult({
+                  sessionId: input.turn.sessionId,
+                  callId: input.callId,
+                  output: "",
+                  error: epochCheckBefore.failure.message,
+                }),
+              ).pipe(Effect.ignore);
+            }
             return yield* Effect.fail(epochCheckBefore.failure);
           }
 
@@ -652,14 +736,16 @@ export class NativeEngineService extends Context.Service<
 
           const epochCheckAfter = yield* Effect.result(checkEpochValid);
           if (epochCheckAfter._tag === "Failure") {
-            yield* Effect.tryPromise(() =>
-              client.sendToolResult({
-                sessionId: input.turn.sessionId,
-                callId: input.callId,
-                output: "",
-                error: epochCheckAfter.failure.message,
-              }),
-            ).pipe(Effect.ignore);
+            if (input.reportViaToolResult !== false) {
+              yield* Effect.tryPromise(() =>
+                client.sendToolResult({
+                  sessionId: input.turn.sessionId,
+                  callId: input.callId,
+                  output: "",
+                  error: epochCheckAfter.failure.message,
+                }),
+              ).pipe(Effect.ignore);
+            }
             return yield* Effect.fail(epochCheckAfter.failure);
           }
 
@@ -684,21 +770,28 @@ export class NativeEngineService extends Context.Service<
             });
           }
 
-          yield* Effect.tryPromise({
-            try: () =>
-              client.sendToolResult({
-                sessionId: input.turn.sessionId,
-                callId: input.callId,
-                output,
-                ...(toolError !== undefined ? { error: toolError } : {}),
-              }),
-            catch: (err) =>
-              new NativeEngineError(
-                "protocol_error",
-                `failed to report ToolResult to zain-engine: ${String(err)}`,
-                err,
-              ),
-          });
+          if (input.reportViaToolResult !== false) {
+            const clampedOutput = clampIpcPayloadString(output);
+            const clampedError =
+              toolError !== undefined
+                ? clampIpcPayloadString(toolError, IPC_PRECLAMP_ERROR_BYTES)
+                : undefined;
+            yield* Effect.tryPromise({
+              try: () =>
+                client.sendToolResult({
+                  sessionId: input.turn.sessionId,
+                  callId: input.callId,
+                  output: clampedOutput,
+                  ...(clampedError !== undefined ? { error: clampedError } : {}),
+                }),
+              catch: (err) =>
+                new NativeEngineError(
+                  "protocol_error",
+                  `failed to report ToolResult to zain-engine: ${String(err)}`,
+                  err,
+                ),
+            });
+          }
 
           return {
             callId: input.callId,
@@ -1085,24 +1178,51 @@ export class NativeEngineService extends Context.Service<
         });
         if (input.command === "context") {
           const subcommand = input.args?.[0] ?? "status";
-          if (subcommand === "status") {
+          if (subcommand === "status" || subcommand === "record_usage") {
             recordNativeEngineSessionSnapshot({
               sessionId: input.sessionId,
-              tokensEstimate: Number(res.data.tokens_estimate ?? 0),
+              tokensEstimate: Number(res.data.actual_input_tokens ?? res.data.tokens_estimate ?? 0),
               effectiveBudget: Number(res.data.effective_budget ?? 128_000),
               utilizationPct: Number(res.data.utilization_pct ?? 0),
               compactionCount: Number(res.data.compaction_count ?? 0),
-              preservedAnchors: Number(res.data.preserved_anchors ?? 0),
+              preservedAnchors: Number(res.data.anchor_count ?? res.data.preserved_anchors ?? 0),
+            });
+          } else if (subcommand === "prepare_turn" && isPlainRecord(res.data.context)) {
+            const ctx = res.data.context;
+            recordNativeEngineSessionSnapshot({
+              sessionId: input.sessionId,
+              tokensEstimate: Number(ctx.actual_input_tokens ?? ctx.tokens_estimate ?? 0),
+              effectiveBudget: Number(ctx.effective_budget ?? 128_000),
+              utilizationPct: Number(ctx.utilization_pct ?? 0),
+              compactionCount: Number(ctx.compaction_count ?? 0),
+              preservedAnchors: Number(ctx.anchor_count ?? ctx.preserved_anchors ?? 0),
             });
           } else if (subcommand === "compact") {
             recordNativeEngineSessionSnapshot({
               sessionId: input.sessionId,
               tokensEstimate: Number(res.data.tokens_after ?? 0),
+              ...(typeof res.data.compaction_count === "number"
+                ? { compactionCount: res.data.compaction_count }
+                : {}),
               ...(typeof res.data.preserved_anchors === "number"
                 ? { preservedAnchors: res.data.preserved_anchors }
                 : {}),
             });
           }
+        } else if (
+          input.command === "continue" &&
+          input.args?.[0] === "hydrate_snapshot" &&
+          isPlainRecord(res.data.context)
+        ) {
+          const ctx = res.data.context;
+          recordNativeEngineSessionSnapshot({
+            sessionId: input.sessionId,
+            tokensEstimate: Number(ctx.actual_input_tokens ?? ctx.tokens_estimate ?? 0),
+            effectiveBudget: Number(ctx.effective_budget ?? 128_000),
+            utilizationPct: Number(ctx.utilization_pct ?? 0),
+            compactionCount: Number(ctx.compaction_count ?? 0),
+            preservedAnchors: Number(ctx.anchor_count ?? ctx.preserved_anchors ?? 0),
+          });
         } else if (input.command === "autonomy") {
           const subcommand = input.args?.[0] ?? "status";
           if (
@@ -1145,6 +1265,179 @@ export class NativeEngineService extends Context.Service<
         }).pipe(Effect.map((res) => ({ message: res.message }))),
       );
 
+      const transferSession = Effect.fn("NativeEngineService.transferSession")(
+        (sessionId: string) =>
+          Effect.tryPromise({
+            try: () => client.transferSession(sessionId),
+            catch: (err) =>
+              new NativeEngineError(
+                "protocol_error",
+                `transferSession failed: ${String(err)}`,
+                err,
+              ),
+          }),
+      );
+
+      const peekSession = Effect.fn("NativeEngineService.peekSession")(
+        (sessionId: string, limit?: number) =>
+          Effect.tryPromise({
+            try: () => client.peekSession(sessionId, limit),
+            catch: (err) =>
+              new NativeEngineError("protocol_error", `peekSession failed: ${String(err)}`, err),
+          }),
+      );
+
+      const softInterrupt = Effect.fn("NativeEngineService.softInterrupt")(function* (input: {
+        readonly sessionId: string;
+        readonly content: string;
+        readonly urgent?: boolean;
+        readonly clientId?: string;
+      }) {
+        yield* Effect.tryPromise({
+          try: () =>
+            client.softInterrupt(input.sessionId, input.content, {
+              ...(input.urgent !== undefined ? { urgent: input.urgent } : {}),
+              ...(input.clientId !== undefined ? { clientId: input.clientId } : {}),
+            }),
+          catch: (err) =>
+            new NativeEngineError("protocol_error", `softInterrupt failed: ${String(err)}`, err),
+        });
+      });
+
+      const cancelSoftInterrupts = Effect.fn("NativeEngineService.cancelSoftInterrupts")(
+        (input: { readonly sessionId: string; readonly clientIds?: ReadonlyArray<string> }) =>
+          Effect.tryPromise({
+            try: () => client.cancelSoftInterrupts(input.sessionId, input.clientIds),
+            catch: (err) =>
+              new NativeEngineError(
+                "protocol_error",
+                `cancelSoftInterrupts failed: ${String(err)}`,
+                err,
+              ),
+          }),
+      );
+
+      const exportSessionSnapshot = Effect.fn("NativeEngineService.exportSessionSnapshot")(
+        (sessionId: string) =>
+          runtimeCommand({
+            sessionId,
+            command: "continue",
+            args: ["export_snapshot"],
+          }).pipe(Effect.map((res) => res.data)),
+      );
+
+      const hydrateSessionSnapshot = Effect.fn("NativeEngineService.hydrateSessionSnapshot")(
+        function* (sessionId: string, snapshot: Record<string, unknown>) {
+          const res = yield* runtimeCommand({
+            sessionId,
+            command: "continue",
+            args: ["hydrate_snapshot", toJsonString(snapshot)],
+          });
+          const session = res.data.session as SessionInfo | undefined;
+          if (!session || typeof session.session_id !== "string") {
+            return yield* Effect.fail(
+              new NativeEngineError(
+                "protocol_error",
+                "hydrate_snapshot returned invalid session metadata",
+              ),
+            );
+          }
+          return {
+            session,
+            restoredMessages: Number(res.data.restored_messages ?? 0),
+          };
+        },
+      );
+
+      const mediateToolCall = Effect.fn("NativeEngineService.mediateToolCall")(function* (input: {
+        readonly sessionId: string;
+        readonly caller: DeskGateCaller;
+        readonly callId: string;
+        readonly name: string;
+        readonly rawArgs: Record<string, unknown>;
+        readonly auth?: DeskGateEffectAuth | undefined;
+        readonly toolTimeoutMs?: number;
+        readonly onBeforeToolExecute?: (() => Effect.Effect<void>) | undefined;
+      }) {
+        const mediationEnforced = yield* coreBridge.isMediationEnforced;
+        const startEpoch = yield* coreBridge.fencingEpoch;
+        if (mediationEnforced && startEpoch === null) {
+          return yield* Effect.fail(
+            new NativeEngineError(
+              "core_unavailable",
+              "Trusted Core fencing_epoch is required before executing mediated tool call",
+            ),
+          );
+        }
+
+        const turn: ActiveTurnState = {
+          sessionId: input.sessionId,
+          stale: false,
+        };
+        const untrustedArgs: Record<string, unknown> = { ...input.rawArgs };
+        delete untrustedArgs._zain_advisory_risk;
+
+        // Assess command risk through zain-engine BEFORE DeskGate execution so escalatory gates apply.
+        const prepTool = yield* runtimeCommand({
+          sessionId: input.sessionId,
+          command: "context",
+          args: ["prepare_tool_call", toJsonString({ name: input.name, input: untrustedArgs })],
+        });
+        const enrichedRawArgs = isPlainRecord(prepTool.data.enriched_input)
+          ? prepTool.data.enriched_input
+          : untrustedArgs;
+
+        const record = yield* executeMediatedToolCall({
+          caller: input.caller,
+          turn,
+          startEpoch,
+          mediationEnforced,
+          callId: input.callId,
+          name: input.name,
+          rawArgs: enrichedRawArgs,
+          auth: input.auth,
+          toolTimeoutMs: input.toolTimeoutMs ?? 10_000,
+          reportViaToolResult: false,
+          onBeforeToolExecute: input.onBeforeToolExecute,
+        });
+
+        const clampedOutput = clampIpcPayloadString(record.output);
+        const clampedError =
+          record.error !== undefined
+            ? clampIpcPayloadString(record.error, IPC_PRECLAMP_ERROR_BYTES)
+            : undefined;
+
+        const step = yield* runtimeCommand({
+          sessionId: input.sessionId,
+          command: "context",
+          args: [
+            "record_tool_step",
+            toJsonString({
+              call_id: input.callId,
+              name: input.name,
+              input: untrustedArgs,
+              output: clampedOutput,
+              ...(clampedError !== undefined ? { error: clampedError } : {}),
+            }),
+          ],
+        });
+
+        const resolvedAdvisoryRisk =
+          prepTool.data.advisory_risk !== undefined && prepTool.data.advisory_risk !== null
+            ? prepTool.data.advisory_risk
+            : step.data.advisory_risk !== undefined && step.data.advisory_risk !== null
+              ? step.data.advisory_risk
+              : record.advisoryRisk;
+
+        return {
+          ...record,
+          ...(resolvedAdvisoryRisk !== undefined ? { advisoryRisk: resolvedAdvisoryRisk } : {}),
+          output: typeof step.data.output === "string" ? step.data.output : clampedOutput,
+          truncated: Boolean(step.data.truncated) || clampedOutput !== record.output,
+          omittedBytes: Number(step.data.omitted_bytes ?? 0),
+        };
+      });
+
       return {
         endpoint,
         socketPath,
@@ -1164,6 +1457,13 @@ export class NativeEngineService extends Context.Service<
         runtimeCommand,
         setContextCap,
         compactSession,
+        transferSession,
+        peekSession,
+        softInterrupt,
+        cancelSoftInterrupts,
+        exportSessionSnapshot,
+        hydrateSessionSnapshot,
+        mediateToolCall,
         dispatchDirectEngineEffect,
       };
     }),

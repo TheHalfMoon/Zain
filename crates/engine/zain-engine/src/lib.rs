@@ -21,6 +21,7 @@ pub mod search_rank;
 pub mod server;
 pub mod state;
 pub mod swarm;
+pub mod truncation;
 
 pub use config::{ConfigError, DEFAULT_MAX_FRAME_BYTES, EngineConfig};
 pub use server::{EngineHandle, spawn_engine_server};

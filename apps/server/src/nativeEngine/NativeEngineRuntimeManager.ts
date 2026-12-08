@@ -3,6 +3,7 @@
  * according to `settings.nativeEngineEnabled`. Default is opt-in (disabled = zero child spawns).
  */
 import { DeskGateHost } from "@thehalfmoon/deskgate";
+import type { SessionInfo } from "@thehalfmoon/native-engine-client";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -18,7 +19,11 @@ import { CoreBridgeService } from "../coreBridge/CoreBridgeService.ts";
 import { ProcessHost } from "../process/ProcessHost.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { recordNativeEngineDaemonState } from "./NativeEngineInspector.ts";
-import { NativeEngineService, type NativeEngineServiceShape } from "./NativeEngineService.ts";
+import {
+  NativeEngineError,
+  NativeEngineService,
+  type NativeEngineServiceShape,
+} from "./NativeEngineService.ts";
 
 export interface NativeEngineSyncResult {
   readonly enabled: boolean;
@@ -30,6 +35,13 @@ export interface NativeEngineRuntimeManagerShape {
   readonly syncEnabled: (enabled: boolean) => Effect.Effect<NativeEngineSyncResult>;
   readonly getActiveService: Effect.Effect<Option.Option<NativeEngineServiceShape>>;
   readonly isEnabled: Effect.Effect<boolean>;
+  readonly recoverAndHydrateSession: (input: {
+    readonly snapshot: Record<string, unknown>;
+    readonly targetSessionId?: string;
+  }) => Effect.Effect<
+    { readonly session: SessionInfo; readonly restoredMessages: number },
+    NativeEngineError
+  >;
 }
 
 interface ActiveEngineInstance {
@@ -155,10 +167,48 @@ export class NativeEngineRuntimeManager extends Context.Service<
         }),
       ).pipe(Effect.ignore, Effect.forkScoped);
 
+      const recoverAndHydrateSession = Effect.fn(
+        "NativeEngineRuntimeManager.recoverAndHydrateSession",
+      )(function* (input: {
+        readonly snapshot: Record<string, unknown>;
+        readonly targetSessionId?: string;
+      }) {
+        const maybeService = yield* getActiveService;
+        if (Option.isNone(maybeService)) {
+          return yield* Effect.fail(
+            new NativeEngineError("protocol_error", "native engine is disabled or unavailable"),
+          );
+        }
+        if (input.snapshot.version !== 1 || !Array.isArray(input.snapshot.history)) {
+          return yield* Effect.fail(
+            new NativeEngineError(
+              "protocol_error",
+              "invalid session snapshot: expected version=1 and history array",
+            ),
+          );
+        }
+        const service = maybeService.value;
+        const workingDir =
+          typeof input.snapshot.working_dir === "string" ? input.snapshot.working_dir : undefined;
+        const systemPrompt =
+          typeof input.snapshot.system_prompt === "string"
+            ? input.snapshot.system_prompt
+            : undefined;
+        const sessionId =
+          typeof input.targetSessionId === "string" && input.targetSessionId.length > 0
+            ? input.targetSessionId
+            : (yield* service.createSession({
+                ...(workingDir !== undefined ? { workingDir } : {}),
+                ...(systemPrompt !== undefined ? { systemPrompt } : {}),
+              })).session_id;
+        return yield* service.hydrateSessionSnapshot(sessionId, input.snapshot);
+      });
+
       return {
         syncEnabled,
         getActiveService,
         isEnabled: Effect.sync(() => desiredEnabled),
+        recoverAndHydrateSession,
       } satisfies NativeEngineRuntimeManagerShape;
     }),
   );

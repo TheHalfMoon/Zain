@@ -286,4 +286,71 @@ describe("@thehalfmoon/native-engine-client", () => {
     expect(closedErrors).toHaveLength(1);
     expect(closedErrors[0]?.message).toContain("expected JSON object frame");
   });
+
+  it("supports transferSession, peekSession, softInterrupt, and cancelSoftInterrupts", async () => {
+    const transport = new MockDuplexTransport();
+    transport.onSend = (req, push) => {
+      const id = Number(req.id);
+      if (req.req === "hello") {
+        push({
+          v: 1,
+          reply_to: id,
+          ev: "hello_ok",
+          version: 1,
+          server: "zain-engine/0.1.0",
+          capabilities: ["auth_token", "soft_interrupt_ids", "session_transfer", "peek_session"],
+        });
+      } else if (req.req === "transfer_session") {
+        push({
+          v: 1,
+          reply_to: id,
+          ev: "session_forked",
+          session: {
+            session_id: "sess-xfer-2",
+            parent_session_id: String(req.session_id),
+            status: "idle",
+          },
+        });
+      } else if (req.req === "peek_session") {
+        push({
+          v: 1,
+          reply_to: id,
+          ev: "history",
+          session_id: String(req.session_id),
+          messages: [{ role: "assistant", content: "tail-msg" }],
+        });
+      } else if (req.req === "soft_interrupt") {
+        push({ v: 1, reply_to: id, ev: "ok" });
+      } else if (req.req === "cancel_soft_interrupts") {
+        if (Array.isArray(req.client_ids)) {
+          push({
+            v: 1,
+            reply_to: id,
+            ev: "soft_interrupts_cancelled",
+            cancelled: ["c1"],
+            not_queued: ["c2"],
+          });
+        } else {
+          push({ v: 1, reply_to: id, ev: "ok" });
+        }
+      }
+    };
+
+    const client = await ZainEngineClient.connect({ transport, authToken: "token-123" });
+    const xfer = await client.transferSession("sess-1");
+    expect(xfer.session_id).toBe("sess-xfer-2");
+    expect(xfer.parent_session_id).toBe("sess-1");
+
+    const peek = await client.peekSession("sess-1", 5);
+    expect(peek).toHaveLength(1);
+    expect(peek[0]?.content).toBe("tail-msg");
+
+    await client.softInterrupt("sess-1", "urgent check", { urgent: true, clientId: "c1" });
+    const cancelled = await client.cancelSoftInterrupts("sess-1", ["c1", "c2"]);
+    expect(cancelled).toEqual({ cancelled: ["c1"], not_queued: ["c2"] });
+
+    const clearAll = await client.cancelSoftInterrupts("sess-1");
+    expect(clearAll).toEqual({ cancelled: [], not_queued: [] });
+    client.close();
+  });
 });

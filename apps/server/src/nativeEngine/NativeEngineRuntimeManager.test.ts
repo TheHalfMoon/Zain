@@ -263,7 +263,33 @@ describe("NativeEngineRuntimeManager", () => {
             expect(yield* manager.isEnabled).toBe(true);
             expect(getNativeEngineStatusSnapshot().daemonRunning).toBe(true);
             if (Option.isSome(activeOpt)) {
-              yield* activeOpt.value.ping;
+              const active = activeOpt.value;
+              yield* active.ping;
+              const created = yield* active.createSession({
+                workingDir: tmpRoot,
+                systemPrompt: "Runtime manager recovery test",
+              });
+              yield* active.runtimeCommand({
+                sessionId: created.session_id,
+                command: "context",
+                args: [
+                  "append_assistant",
+                  JSON.stringify({ content: "checkpointed assistant summary" }),
+                ],
+              });
+              const snapshot = yield* active.exportSessionSnapshot(created.session_id);
+
+              const disabled = yield* manager.syncEnabled(false);
+              expect(disabled.running).toBe(false);
+              expect(Option.isNone(yield* manager.getActiveService)).toBe(true);
+
+              const reEnabled = yield* manager.syncEnabled(true);
+              expect(reEnabled.running).toBe(true);
+              const hydrated = yield* manager.recoverAndHydrateSession({ snapshot });
+              expect(hydrated.restoredMessages).toBe(1);
+              const restartedSvc = Option.getOrThrow(yield* manager.getActiveService);
+              const history = yield* restartedSvc.getHistory(hydrated.session.session_id);
+              expect(history[0]?.content).toBe("checkpointed assistant summary");
             }
           }).pipe(Effect.provide(layer)),
         );

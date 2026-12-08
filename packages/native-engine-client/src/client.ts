@@ -326,6 +326,63 @@ export class ZainEngineClient {
     return reply.session;
   }
 
+  async transferSession(sessionId: string): Promise<SessionInfo> {
+    const reply = await this.requestOrThrow(
+      { req: "transfer_session", session_id: sessionId },
+      "session_forked",
+    );
+    return reply.session;
+  }
+
+  async peekSession(sessionId: string, limit?: number): Promise<HistoryMessage[]> {
+    const reply = await this.requestOrThrow(
+      {
+        req: "peek_session",
+        session_id: sessionId,
+        ...(limit !== undefined ? { limit } : {}),
+      },
+      "history",
+    );
+    return reply.messages;
+  }
+
+  async softInterrupt(
+    sessionId: string,
+    content: string,
+    options?: {
+      readonly images?: ReadonlyArray<ImageAttachment>;
+      readonly urgent?: boolean;
+      readonly clientId?: string;
+    },
+  ): Promise<void> {
+    await this.requestOrThrow(
+      {
+        req: "soft_interrupt",
+        session_id: sessionId,
+        content,
+        ...(options?.images && options.images.length > 0 ? { images: options.images } : {}),
+        ...(options?.urgent !== undefined ? { urgent: options.urgent } : {}),
+        ...(options?.clientId !== undefined ? { client_id: options.clientId } : {}),
+      },
+      "ok",
+    );
+  }
+
+  async cancelSoftInterrupts(
+    sessionId: string,
+    clientIds?: ReadonlyArray<string>,
+  ): Promise<{ readonly cancelled: string[]; readonly not_queued: string[] }> {
+    if (clientIds === undefined) {
+      await this.requestOrThrow({ req: "cancel_soft_interrupts", session_id: sessionId }, "ok");
+      return { cancelled: [], not_queued: [] };
+    }
+    const reply = await this.requestOrThrow(
+      { req: "cancel_soft_interrupts", session_id: sessionId, client_ids: clientIds },
+      "soft_interrupts_cancelled",
+    );
+    return { cancelled: reply.cancelled, not_queued: reply.not_queued };
+  }
+
   async configureTools(sessionId: string, tools: ToolConfiguration): Promise<void> {
     await this.requestOrThrow({ req: "configure_tools", session_id: sessionId, tools }, "ok");
   }

@@ -32,6 +32,16 @@ pub struct ContextStatusSnapshot {
     pub message_count: usize,
     pub compaction_count: u64,
     pub anchor_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub total_output_tokens: u64,
+    #[serde(default)]
+    pub total_cache_read_tokens: u64,
+    #[serde(default)]
+    pub total_cache_creation_tokens: u64,
+    #[serde(default)]
+    pub auto_compact_recommended: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -137,21 +147,45 @@ fn history_to_indexed_messages(history: &[HistoryMessage]) -> (Vec<Message>, Vec
     (messages, history_indices)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContextUsageCounters {
+    pub actual_input_tokens: Option<u64>,
+    pub total_output_tokens: u64,
+    pub total_cache_read_tokens: u64,
+    pub total_cache_creation_tokens: u64,
+}
+
 pub fn inspect_context(
     history: &[HistoryMessage],
     max_context_tokens: Option<usize>,
     compaction_count: u64,
+) -> ContextStatusSnapshot {
+    inspect_context_with_usage(
+        history,
+        max_context_tokens,
+        compaction_count,
+        ContextUsageCounters::default(),
+    )
+}
+
+pub fn inspect_context_with_usage(
+    history: &[HistoryMessage],
+    max_context_tokens: Option<usize>,
+    compaction_count: u64,
+    usage: ContextUsageCounters,
 ) -> ContextStatusSnapshot {
     let effective_budget = effective_budget_for(max_context_tokens);
     let (messages, _) = history_to_indexed_messages(history);
     let total_chars: usize = messages.iter().map(message_char_count).sum();
     let tokens_estimate = estimate_compaction_tokens(None, total_chars, effective_budget);
     let anchors = collect_unique_anchors(&messages);
+    let measured_tokens = usage.actual_input_tokens.unwrap_or(tokens_estimate as u64);
     let utilization_pct = if effective_budget == 0 {
         0.0
     } else {
-        (tokens_estimate as f64 / effective_budget as f64) * 100.0
+        (measured_tokens as f64 / effective_budget as f64) * 100.0
     };
+    let auto_compact_recommended = utilization_pct >= 80.0;
 
     ContextStatusSnapshot {
         tokens_estimate,
@@ -160,6 +194,11 @@ pub fn inspect_context(
         message_count: history.len(),
         compaction_count,
         anchor_count: anchors.len(),
+        actual_input_tokens: usage.actual_input_tokens,
+        total_output_tokens: usage.total_output_tokens,
+        total_cache_read_tokens: usage.total_cache_read_tokens,
+        total_cache_creation_tokens: usage.total_cache_creation_tokens,
+        auto_compact_recommended,
     }
 }
 

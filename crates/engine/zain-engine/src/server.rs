@@ -295,6 +295,9 @@ async fn handle_connection(
                 "compaction".to_string(),
                 "context_cap".to_string(),
                 "fuzzy_rerank".to_string(),
+                "soft_interrupt_ids".to_string(),
+                "session_transfer".to_string(),
+                "peek_session".to_string(),
             ],
         },
     );
@@ -428,6 +431,15 @@ async fn dispatch_authenticated_request(
                 None => unknown_session_error(&session_id),
             }
         }
+        ApiRequest::TransferSession { session_id } => {
+            match state
+                .transfer_session(&session_id, conn_id, tx.clone())
+                .await
+            {
+                Some(session) => ApiEvent::SessionForked { session },
+                None => unknown_session_error(&session_id),
+            }
+        }
         ApiRequest::ConfigureTools { session_id, tools } => {
             match state.configure_tools(&session_id, tools).await {
                 Some(_) => ApiEvent::Ok,
@@ -446,6 +458,16 @@ async fn dispatch_authenticated_request(
             },
             None => unknown_session_error(&session_id),
         },
+        ApiRequest::PeekSession { session_id, limit } => {
+            match state.peek_session(&session_id, limit).await {
+                Some(messages) => ApiEvent::History {
+                    session_id,
+                    messages,
+                    images: Vec::new(),
+                },
+                None => unknown_session_error(&session_id),
+            }
+        }
         ApiRequest::Clear { session_id } => match state.clear_history(&session_id).await {
             Some(()) => ApiEvent::Ok,
             None => unknown_session_error(&session_id),
@@ -476,6 +498,26 @@ async fn dispatch_authenticated_request(
         },
         ApiRequest::Cancel { session_id } => match state.cancel_session(&session_id).await {
             Ok(()) => ApiEvent::Ok,
+            Err((code, message)) => ApiEvent::Error { code, message },
+        },
+        ApiRequest::SoftInterrupt {
+            session_id,
+            content,
+            images,
+            urgent,
+            client_id,
+        } => match state
+            .queue_soft_interrupt(&session_id, content, images, urgent, client_id)
+            .await
+        {
+            Ok(()) => ApiEvent::Ok,
+            Err((code, message)) => ApiEvent::Error { code, message },
+        },
+        ApiRequest::CancelSoftInterrupts {
+            session_id,
+            client_ids,
+        } => match state.cancel_soft_interrupts(&session_id, client_ids).await {
+            Ok(event) => event,
             Err((code, message)) => ApiEvent::Error { code, message },
         },
         ApiRequest::SetContextCap {

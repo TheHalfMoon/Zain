@@ -162,7 +162,26 @@ export type ApiRequest =
       readonly args?: ReadonlyArray<string>;
     }
   | { readonly req: "get_runtime_info"; readonly session_id: string }
-  | { readonly req: "list_models"; readonly session_id: string };
+  | { readonly req: "list_models"; readonly session_id: string }
+  | { readonly req: "transfer_session"; readonly session_id: string }
+  | {
+      readonly req: "peek_session";
+      readonly session_id: string;
+      readonly limit?: number;
+    }
+  | {
+      readonly req: "soft_interrupt";
+      readonly session_id: string;
+      readonly content: string;
+      readonly images?: ReadonlyArray<ImageAttachment>;
+      readonly urgent?: boolean;
+      readonly client_id?: string;
+    }
+  | {
+      readonly req: "cancel_soft_interrupts";
+      readonly session_id: string;
+      readonly client_ids?: ReadonlyArray<string>;
+    };
 
 export type ClientFrame = ApiRequest & {
   readonly v: number;
@@ -185,7 +204,12 @@ export type ApiEvent =
   | { readonly ev: "tools"; readonly session_id: string; readonly tools: SessionToolDefinition[] }
   | { readonly ev: "history"; readonly session_id: string; readonly messages: HistoryMessage[] }
   | { readonly ev: "message_accepted"; readonly session_id: string }
-  | { readonly ev: "session_status"; readonly session_id: string; readonly status: string }
+  | {
+      readonly ev: "session_status";
+      readonly session_id: string;
+      readonly status: string;
+      readonly pending_soft_interrupts?: number;
+    }
   | {
       readonly ev: "tool_start";
       readonly session_id: string;
@@ -220,7 +244,11 @@ export type ApiEvent =
       readonly reason: TurnStopReason | string;
       readonly message: string;
     }
-  | { readonly ev: "turn_done"; readonly session_id: string }
+  | {
+      readonly ev: "turn_done";
+      readonly session_id: string;
+      readonly pending_soft_interrupts?: number;
+    }
   | {
       readonly ev: "context_cap_changed";
       readonly session_id: string;
@@ -250,6 +278,28 @@ export type ApiEvent =
       readonly session_id: string;
       readonly models: string[];
       readonly current?: string;
+    }
+  | {
+      readonly ev: "token_usage";
+      readonly session_id: string;
+      readonly input: number;
+      readonly output: number;
+      readonly cache_read_input?: number;
+      readonly cache_creation_input?: number;
+      readonly effective_budget?: number;
+    }
+  | {
+      readonly ev: "soft_interrupt_injected";
+      readonly session_id: string;
+      readonly client_ids: string[];
+      readonly point: string;
+      readonly tools_skipped?: number;
+      readonly display_role?: string;
+    }
+  | {
+      readonly ev: "soft_interrupts_cancelled";
+      readonly cancelled: string[];
+      readonly not_queued: string[];
     };
 
 export type ServerFrame = ApiEvent & {
