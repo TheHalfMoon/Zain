@@ -32,6 +32,7 @@ zain-memory-types = { path = "../zain-memory-types" }
 zain-message-types = { path = "../zain-message-types" }
 zain-plan = { path = "../zain-plan" }
 zain-provider-core = { path = "../zain-provider-core" }
+zain-schema-dialect = { path = "../zain-schema-dialect" }
 zain-session-types = { path = "../zain-session-types" }
 zain-swarm = { path = "../zain-swarm" }
 zain-task-types = { path = "../zain-task-types" }

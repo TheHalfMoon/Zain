@@ -96,6 +96,155 @@ export type RouteAuthorizationErr = {
 
 export type RouteAuthorizationResult = RouteAuthorizationOk | RouteAuthorizationErr;
 
+export type RouteSelectionRequest = RouteAuthorizationRequest & {
+  readonly minContextTokens?: number;
+  /** Default false: never silently fall back from local/LAN to remote/paid routes. */
+  readonly allowRemoteFallback?: boolean;
+  readonly excludeRouteIds?: ReadonlyArray<string>;
+};
+
+export type RouteSelectionOk = {
+  readonly ok: true;
+  readonly route: ModelRouteRecord;
+  readonly rankedRouteIds: ReadonlyArray<string>;
+  readonly fallbackUsed: boolean;
+};
+
+export type RouteSelectionErr = {
+  readonly ok: false;
+  readonly reason: string;
+  readonly blockedRemoteRouteIds: ReadonlyArray<string>;
+};
+
+export type RouteSelectionResult = RouteSelectionOk | RouteSelectionErr;
+
+function localityRank(locality: RouteLocality): number {
+  switch (locality) {
+    case "local":
+      return 0;
+    case "lan":
+      return 1;
+    case "remote":
+      return 2;
+  }
+}
+
+function compareCodePoint(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function finiteOrNull(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) ? value : null;
+}
+
+function compareRankedRoutes(a: ModelRouteRecord, b: ModelRouteRecord): number {
+  const locDiff = localityRank(a.probe.locality) - localityRank(b.probe.locality);
+  if (locDiff !== 0) return locDiff;
+
+  const latA = finiteOrNull(a.probe.latency_p50_ms);
+  const latB = finiteOrNull(b.probe.latency_p50_ms);
+  if (latA !== null && latB !== null && latA !== latB) return latA - latB;
+  if (latA !== null && latB === null) return -1;
+  if (latA === null && latB !== null) return 1;
+
+  const ctxA = finiteOrNull(a.probe.context_tokens);
+  const ctxB = finiteOrNull(b.probe.context_tokens);
+  if (ctxA !== null && ctxB !== null && ctxA !== ctxB) return ctxB - ctxA;
+  if (ctxA !== null && ctxB === null) return -1;
+  if (ctxA === null && ctxB !== null) return 1;
+
+  return compareCodePoint(a.id, b.id);
+}
+
+/**
+ * Deterministic local-first candidate selection (`local -> lan -> remote`).
+ * Never silently falls back to `remote` unless `allowRemoteFallback === true`.
+ */
+export function selectBestRoute(
+  routes: ReadonlyArray<ModelRouteRecord>,
+  request: RouteSelectionRequest,
+): RouteSelectionResult {
+  if (!isKnownDataClass(request.dataClass)) {
+    return {
+      ok: false,
+      reason: `Unknown data class refused: ${JSON.stringify(request.dataClass)}`,
+      blockedRemoteRouteIds: [],
+    };
+  }
+  if (request.dataClass === "secrets") {
+    return {
+      ok: false,
+      reason: "Data class secrets is never allowed on a model route",
+      blockedRemoteRouteIds: [],
+    };
+  }
+  if (
+    request.minContextTokens !== undefined &&
+    (!Number.isFinite(request.minContextTokens) || request.minContextTokens < 0)
+  ) {
+    return {
+      ok: false,
+      reason: `INVALID_MIN_CONTEXT_TOKENS: minContextTokens must be a non-negative finite number`,
+      blockedRemoteRouteIds: [],
+    };
+  }
+
+  const excluded = new Set(request.excludeRouteIds ?? []);
+  const eligible: ModelRouteRecord[] = [];
+  for (const route of routes) {
+    if (excluded.has(route.id)) continue;
+    const auth = authorizeRoute(route, request);
+    if (!auth.ok) continue;
+    const ctxTokens = finiteOrNull(route.probe.context_tokens);
+    if (
+      request.minContextTokens !== undefined &&
+      (ctxTokens === null || ctxTokens < request.minContextTokens)
+    ) {
+      continue;
+    }
+    eligible.push(route);
+  }
+
+  const ranked = [...eligible].sort(compareRankedRoutes);
+  const nonRemote = ranked.filter((route) => route.probe.locality !== "remote");
+  if (nonRemote.length > 0) {
+    const selected = nonRemote[0]!;
+    const rankedVisible =
+      request.allowRemoteFallback === true ? ranked.map((r) => r.id) : nonRemote.map((r) => r.id);
+    return {
+      ok: true,
+      route: selected,
+      rankedRouteIds: rankedVisible,
+      fallbackUsed: false,
+    };
+  }
+
+  const remoteCandidates = ranked.filter((route) => route.probe.locality === "remote");
+  if (remoteCandidates.length > 0) {
+    if (request.allowRemoteFallback !== true) {
+      return {
+        ok: false,
+        reason: `LOCAL_FIRST_NO_REMOTE_FALLBACK: no authorized local or LAN route matched; ${remoteCandidates.length} remote route(s) withheld unless allowRemoteFallback=true`,
+        blockedRemoteRouteIds: remoteCandidates.map((r) => r.id),
+      };
+    }
+    return {
+      ok: true,
+      route: remoteCandidates[0]!,
+      rankedRouteIds: remoteCandidates.map((r) => r.id),
+      fallbackUsed: true,
+    };
+  }
+
+  return {
+    ok: false,
+    reason: `NO_AUTHORIZED_ROUTE: no route satisfied dataClass=${request.dataClass} and required capabilities [${request.requiredCapabilities.join(", ")}]`,
+    blockedRemoteRouteIds: [],
+  };
+}
+
 const KNOWN_DATA_CLASS_SET: ReadonlySet<string> = new Set(KNOWN_DATA_CLASSES);
 
 export function isKnownDataClass(value: string): value is DataClass {
@@ -238,6 +387,10 @@ export class ModelRouteRegistry {
       return { ok: false, reason: `Unknown route refused: ${routeId}` };
     }
     return authorizeRoute(route, request);
+  }
+
+  selectBestRoute(request: RouteSelectionRequest): RouteSelectionResult {
+    return selectBestRoute(this.list(), request);
   }
 }
 

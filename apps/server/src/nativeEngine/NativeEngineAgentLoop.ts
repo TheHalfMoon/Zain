@@ -2,7 +2,7 @@ import type { DeskGateCaller, DeskGateEffectAuth } from "@thehalfmoon/deskgate";
 import type { HistoryMessage, SessionToolDefinition } from "@thehalfmoon/native-engine-client";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { HttpClient, HttpClientRequest } from "effect/http";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -10,6 +10,7 @@ import * as Stream from "effect/Stream";
 const encodeJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeJsonOption = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
+import { isLocalhostEndpointUrl } from "../modelGateway/HostedEffectiveEndpoint.ts";
 import {
   classifyProjectDataClass,
   hostedRouteId,
@@ -30,6 +31,27 @@ import {
   type MediatedToolExecutionRecord,
 } from "./NativeEngineService.ts";
 
+export interface NativeEngineFailoverCandidate {
+  readonly routeId: string;
+  readonly model: string;
+  readonly provider: string;
+  readonly apiMethod: string;
+  readonly locality: "local" | "lan" | "remote";
+  readonly available: boolean;
+  readonly detail?: string | undefined;
+}
+
+export interface NativeEngineFailoverAdvisory {
+  readonly decision: string;
+  readonly shouldFailover: boolean;
+  readonly markUnavailable: boolean;
+  readonly credentialFailure: boolean;
+  readonly retryAfterSecs: number | null;
+  readonly recommendedRouteId: string | null;
+  readonly rankedRouteIds: ReadonlyArray<string>;
+  readonly blockedSilentRemoteFallback: boolean;
+}
+
 export interface NativeEngineAgentLoopInput {
   readonly sessionId: string;
   readonly userMessage: string;
@@ -41,6 +63,9 @@ export interface NativeEngineAgentLoopInput {
   readonly endpointUrl: string;
   readonly model: string;
   readonly providerLabel?: string | undefined;
+  readonly schemaDialect?: string | undefined;
+  readonly failoverCandidates?: ReadonlyArray<NativeEngineFailoverCandidate> | undefined;
+  readonly allowRemoteFallback?: boolean | undefined;
   readonly bearerToken?: string | undefined;
   readonly extraHeaders?: Readonly<Record<string, string>> | undefined;
   readonly maxSteps?: number | undefined;
@@ -85,6 +110,9 @@ export interface NativeEngineAgentLoopResult {
   readonly usage: NativeEngineLoopUsageTotals;
   readonly toolCompressions: number;
   readonly compactions: number;
+  readonly schemaDialect?: string | undefined;
+  readonly schemaRecoveries: number;
+  readonly failoverAdvisory?: NativeEngineFailoverAdvisory | undefined;
   readonly capsulesPersisted: ReadonlyArray<string>;
   readonly injectionSignalsDetected: ReadonlyArray<NativeEngineInjectionSignalRecord>;
   readonly softInterruptsInjected: ReadonlyArray<{
@@ -370,6 +398,42 @@ function parseSseDataPayload(
   return null;
 }
 
+function isLocalOrLanEndpointUrl(rawUrl: string): boolean {
+  if (isLocalhostEndpointUrl(rawUrl)) return true;
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (host.endsWith(".local") || host.endsWith(".lan")) return true;
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (ipv4) {
+      const a = Number(ipv4[1]);
+      const b = Number(ipv4[2]);
+      if (a === 10 || a === 127) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 169 && b === 254) return true;
+    }
+    if (
+      host.includes(":") &&
+      (host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd"))
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+type SseStreamAttemptResult =
+  | { readonly ok: true; readonly stream: SseStreamOutcome }
+  | {
+      readonly ok: false;
+      readonly status: number;
+      readonly bodyText: string;
+      readonly retryAfterHeader: string | null;
+    };
+
 const streamOpenAiSseCompletion = Effect.fn("NativeEngineAgentLoop.streamOpenAiSseCompletion")(
   function* (input: {
     readonly endpointUrl: string;
@@ -377,7 +441,7 @@ const streamOpenAiSseCompletion = Effect.fn("NativeEngineAgentLoop.streamOpenAiS
     readonly extraHeaders?: Readonly<Record<string, string>> | undefined;
     readonly body: Record<string, unknown>;
     readonly onTextDelta?: ((delta: string) => Effect.Effect<void> | void) | undefined;
-  }): Effect.fn.Return<SseStreamOutcome, NativeEngineError, HttpClient.HttpClient> {
+  }): Effect.fn.Return<SseStreamAttemptResult, NativeEngineError, HttpClient.HttpClient> {
     const httpClient = yield* HttpClient.HttpClient;
     let req = HttpClientRequest.post(input.endpointUrl).pipe(
       HttpClientRequest.setHeader("accept", "text/event-stream"),
@@ -392,17 +456,56 @@ const streamOpenAiSseCompletion = Effect.fn("NativeEngineAgentLoop.streamOpenAiS
       }
     }
 
-    const response = yield* httpClient.execute(req).pipe(
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.mapError(
-        (err) =>
-          new NativeEngineError(
-            "protocol_error",
-            `LLM SSE request to '${input.endpointUrl}' failed: ${String(err)}`,
-            err,
-          ),
-      ),
-    );
+    const response = yield* httpClient
+      .execute(req)
+      .pipe(
+        Effect.mapError(
+          (err) =>
+            new NativeEngineError(
+              "protocol_error",
+              `LLM SSE request to '${input.endpointUrl}' failed: ${String(err)}`,
+              err,
+            ),
+        ),
+      );
+
+    if (response.status < 200 || response.status >= 300) {
+      const byteChunks: Array<Uint8Array> = [];
+      let totalBytes = 0;
+      yield* response.stream.pipe(
+        Stream.map((chunk) => {
+          const remaining = 8_192 - totalBytes;
+          const sliced = remaining > 0 ? chunk.subarray(0, remaining) : new Uint8Array(0);
+          totalBytes += sliced.byteLength;
+          return sliced;
+        }),
+        Stream.takeUntil(() => totalBytes >= 8_192),
+        Stream.runForEach((chunk) =>
+          Effect.sync(() => {
+            if (chunk.byteLength > 0) byteChunks.push(chunk);
+          }),
+        ),
+        Effect.orElseSucceed(() => undefined),
+      );
+      const merged = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const part of byteChunks) {
+        merged.set(part, offset);
+        offset += part.byteLength;
+      }
+      const bodyText = new TextDecoder().decode(merged);
+      const rawRetryAfter = response.headers["retry-after"];
+      const retryAfterHeader =
+        typeof rawRetryAfter === "string" && rawRetryAfter.trim().length > 0
+          ? rawRetryAfter.trim()
+          : null;
+      return {
+        ok: false as const,
+        status: response.status,
+        bodyText,
+        retryAfterHeader,
+      };
+    }
 
     let lineBuffer = "";
     const state: {
@@ -469,10 +572,13 @@ const streamOpenAiSseCompletion = Effect.fn("NativeEngineAgentLoop.streamOpenAiS
       .filter((call) => call.name.length > 0);
 
     return {
-      assistantText: state.text,
-      toolCalls,
-      finishReason: state.finishReason,
-      usage: state.usage,
+      ok: true as const,
+      stream: {
+        assistantText: state.text,
+        toolCalls,
+        finishReason: state.finishReason,
+        usage: state.usage,
+      },
     };
   },
 );
@@ -509,6 +615,10 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
 
   let toolCompressions = 0;
   let compactions = 0;
+  let schemaRecoveries = 0;
+  let resolvedDialectId: string | undefined;
+  const requestedDialect =
+    input.schemaDialect?.trim() || input.providerLabel?.trim() || input.routeAuth.driverKind;
   let lastInputTokens = 0;
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
@@ -679,6 +789,7 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
         "prepare_turn",
         encodeJsonString({
           content: input.userMessage,
+          dialect: requestedDialect,
           ...(initialReminder !== undefined ? { system_reminder: initialReminder } : {}),
           ...(input.keepRecent !== undefined ? { keep_recent: input.keepRecent } : {}),
           ...(input.autoCompressToolsThresholdPct !== undefined
@@ -690,6 +801,9 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
         }),
       ],
     });
+    if (typeof prep.data.schema_dialect === "string" && prep.data.schema_dialect.length > 0) {
+      resolvedDialectId = prep.data.schema_dialect;
+    }
     yield* handlePrepareTurnOutcomes(prep.data);
     const turnStartCount = Number(prep.data.drained_count ?? 0);
     const turnStartIds = asStringArray(prep.data.drained_client_ids);
@@ -704,37 +818,182 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
     for (let step = 0; step < maxSteps; step += 1) {
       steps = step + 1;
 
-      // Mandatory fail-closed network authorization and URL binding before every outbound model call.
-      yield* routeGate.authorizeBeforeNetwork(input.routeAuth);
-      yield* assertEndpointBoundToRouteAuth(input.endpointUrl, input.routeAuth);
-
       const history = Array.isArray(prep.data.messages)
         ? (prep.data.messages as ReadonlyArray<HistoryMessage>)
         : [];
       const engineSystemPrompt =
         typeof prep.data.system_prompt === "string" ? prep.data.system_prompt : undefined;
-      const tools = Array.isArray(prep.data.tools)
+      let tools = Array.isArray(prep.data.tools)
         ? (prep.data.tools as ReadonlyArray<SessionToolDefinition>)
         : [];
 
-      const sse = yield* streamOpenAiSseCompletion({
-        endpointUrl: input.endpointUrl,
-        bearerToken: input.bearerToken,
-        extraHeaders: input.extraHeaders,
-        body: {
-          model: input.model,
-          stream: true,
-          stream_options: { include_usage: true },
-          messages: toOpenAiMessages(history, {
-            systemPrompt: input.systemPromptOverride ?? engineSystemPrompt,
-            isolationNonce,
-            recordedInjectionKeys,
-            injectionSignalsDetected,
-          }),
-          ...(tools.length > 0 ? { tools: toOpenAiTools(tools) } : {}),
-        },
-        onTextDelta: input.onTextDelta,
+      const invokeModelOnce = Effect.fn("NativeEngineAgentLoop.invokeModelOnce")(function* (
+        activeTools: ReadonlyArray<SessionToolDefinition>,
+      ) {
+        // Mandatory fail-closed network authorization and URL binding before every outbound model call.
+        yield* routeGate.authorizeBeforeNetwork(input.routeAuth);
+        yield* assertEndpointBoundToRouteAuth(input.endpointUrl, input.routeAuth);
+        return yield* streamOpenAiSseCompletion({
+          endpointUrl: input.endpointUrl,
+          bearerToken: input.bearerToken,
+          extraHeaders: input.extraHeaders,
+          body: {
+            model: input.model,
+            stream: true,
+            stream_options: { include_usage: true },
+            messages: toOpenAiMessages(history, {
+              systemPrompt: input.systemPromptOverride ?? engineSystemPrompt,
+              isolationNonce,
+              recordedInjectionKeys,
+              injectionSignalsDetected,
+            }),
+            ...(activeTools.length > 0 ? { tools: toOpenAiTools(activeTools) } : {}),
+          },
+          onTextDelta: input.onTextDelta,
+        });
       });
+
+      let attempt = yield* invokeModelOnce(tools);
+      if (!attempt.ok && attempt.status === 400 && tools.length > 0) {
+        const recoverRes = yield* engine.runtimeCommand({
+          sessionId: input.sessionId,
+          command: "swarm",
+          args: [
+            "schema_recover",
+            encodeJsonString({
+              dialect: resolvedDialectId ?? requestedDialect,
+              error_message: attempt.bodyText,
+            }),
+          ],
+        });
+        if (typeof recoverRes.data.dialect_id === "string") {
+          resolvedDialectId = recoverRes.data.dialect_id;
+        }
+        if (recoverRes.data.should_retry === true) {
+          const normalizedRes = yield* engine.runtimeCommand({
+            sessionId: input.sessionId,
+            command: "swarm",
+            args: [
+              "schema_normalize",
+              encodeJsonString({
+                dialect: resolvedDialectId ?? requestedDialect,
+                tools: tools.map((t) => ({
+                  name: t.name,
+                  parameters: t.parameters ?? { type: "object", properties: {} },
+                })),
+              }),
+            ],
+          });
+          const rawNormalizedTools = Array.isArray(normalizedRes.data.tools)
+            ? normalizedRes.data.tools
+            : null;
+          if (rawNormalizedTools) {
+            const byName = new Map<string, Record<string, unknown>>();
+            for (const item of rawNormalizedTools) {
+              if (isRecord(item) && typeof item.name === "string" && isRecord(item.parameters)) {
+                byName.set(item.name, item.parameters);
+              }
+            }
+            tools = tools.map((tool) => {
+              const nextParams = byName.get(tool.name);
+              return nextParams ? { ...tool, parameters: nextParams } : tool;
+            });
+          }
+          schemaRecoveries += 1;
+          attempt = yield* invokeModelOnce(tools);
+        }
+      }
+
+      if (!attempt.ok) {
+        const currentIsLocalOrLan = isLocalOrLanEndpointUrl(input.endpointUrl);
+        const candidates = input.failoverCandidates ?? [];
+        let blockedSilentRemoteFallback = false;
+        const filteredCandidates = candidates.filter((candidate) => {
+          if (
+            currentIsLocalOrLan &&
+            input.allowRemoteFallback !== true &&
+            candidate.locality === "remote"
+          ) {
+            blockedSilentRemoteFallback = true;
+            return false;
+          }
+          return true;
+        });
+
+        let failoverAdvisory: NativeEngineFailoverAdvisory | undefined;
+        if (
+          attempt.status === 401 ||
+          attempt.status === 403 ||
+          attempt.status === 429 ||
+          attempt.status >= 500
+        ) {
+          const failoverRes = yield* Effect.result(
+            engine.runtimeCommand({
+              sessionId: input.sessionId,
+              command: "swarm",
+              args: [
+                "failover_recommend",
+                encodeJsonString({
+                  error_message:
+                    attempt.bodyText.length > 0
+                      ? `HTTP ${attempt.status}: ${attempt.bodyText}`
+                      : `HTTP ${attempt.status}`,
+                  current_model: input.model,
+                  current_provider: input.providerLabel ?? input.routeAuth.driverKind,
+                  current_api_method: input.routeAuth.driverKind,
+                  ...(attempt.retryAfterHeader !== null
+                    ? { retry_after_header: attempt.retryAfterHeader }
+                    : {}),
+                  ...(attempt.bodyText.length > 0 ? { retry_after_body: attempt.bodyText } : {}),
+                  candidates: filteredCandidates.map((c) => ({
+                    route_id: c.routeId,
+                    model: c.model,
+                    provider: c.provider,
+                    api_method: c.apiMethod,
+                    available: c.available,
+                    ...(c.detail !== undefined ? { detail: c.detail } : {}),
+                  })),
+                }),
+              ],
+            }),
+          );
+          if (failoverRes._tag === "Success" && isRecord(failoverRes.success.data)) {
+            const data = failoverRes.success.data;
+            failoverAdvisory = {
+              decision: typeof data.decision === "string" ? data.decision : "none",
+              shouldFailover: data.should_failover === true,
+              markUnavailable: data.mark_unavailable === true,
+              credentialFailure: data.credential_failure === true,
+              retryAfterSecs:
+                typeof data.retry_after_secs === "number" && Number.isFinite(data.retry_after_secs)
+                  ? data.retry_after_secs
+                  : null,
+              recommendedRouteId:
+                typeof data.recommended_route_id === "string" ? data.recommended_route_id : null,
+              rankedRouteIds: asStringArray(data.ranked_route_ids),
+              blockedSilentRemoteFallback,
+            };
+          }
+        }
+
+        const advisoryNote = failoverAdvisory
+          ? ` [failover=${failoverAdvisory.decision} recommended=${failoverAdvisory.recommendedRouteId ?? "none"} retryAfterSecs=${failoverAdvisory.retryAfterSecs ?? "none"} blockedSilentRemoteFallback=${failoverAdvisory.blockedSilentRemoteFallback}]`
+          : "";
+        return yield* Effect.fail(
+          new NativeEngineError(
+            "protocol_error",
+            `LLM SSE request to '${input.endpointUrl}' failed with HTTP ${attempt.status}${advisoryNote}: ${attempt.bodyText.slice(0, 512)}`,
+            {
+              httpStatus: attempt.status,
+              bodyText: attempt.bodyText,
+              retryAfterHeader: attempt.retryAfterHeader,
+              failoverAdvisory,
+            },
+          ),
+        );
+      }
+
+      const sse = attempt.stream;
 
       if (sse.usage !== null) {
         lastInputTokens = sse.usage.input;
@@ -876,6 +1135,8 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
             },
             toolCompressions,
             compactions,
+            schemaDialect: resolvedDialectId,
+            schemaRecoveries,
             capsulesPersisted,
             injectionSignalsDetected,
             softInterruptsInjected,
@@ -889,6 +1150,7 @@ export const runNativeEngineAgentLoop = Effect.fn("NativeEngineAgentLoop.run")(f
         args: [
           "prepare_turn",
           encodeJsonString({
+            dialect: requestedDialect,
             ...(input.keepRecent !== undefined ? { keep_recent: input.keepRecent } : {}),
             ...(input.autoCompressToolsThresholdPct !== undefined
               ? { auto_compress_tools_threshold_pct: input.autoCompressToolsThresholdPct }

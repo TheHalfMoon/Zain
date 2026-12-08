@@ -11,8 +11,16 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { isLocalhostEndpointUrl } from "./HostedEffectiveEndpoint.ts";
 import type { LocalOpenAiCompatibleRoute, ModelRouteRecord } from "./ModelRouteRegistry.ts";
 
-/** Default founder allowlist for provisional local runtimes (Windows-first). */
-export const DEFAULT_ALLOWED_PROCESS_IMAGE_NAMES = ["ollama.exe", "llama-server.exe"] as const;
+/** Default founder allowlist for provisional local runtimes across OSes (Python hosts require sessionToken or explicit route allowlist). */
+export const DEFAULT_ALLOWED_PROCESS_IMAGE_NAMES = [
+  "ollama.exe",
+  "ollama",
+  "llama-server.exe",
+  "llama-server",
+  "mlx_lm.server",
+  "lm-studio.exe",
+  "lm-studio",
+] as const;
 
 export const LOCAL_SESSION_TOKEN_HEADER = "x-zain-local-session-token";
 export const LOCAL_SESSION_TOKEN_QUERY = "zain_local_session_token";

@@ -8,6 +8,10 @@ use crate::context::{
     inspect_context_with_usage, record_engine_tool_usage_metrics, sanitize_usage_model_label,
 };
 use crate::routing::{FailoverRecommendRequest, recommend_failover};
+use crate::schema_dialect::{
+    DaemonSchemaQuirkStore, NormalizeToolsRequest, SchemaRecoverRequest, normalize_tool_schemas,
+    normalize_tool_value, recover_schema_rejection, resolve_dialect,
+};
 use crate::search_rank::{
     FuzzyRankRequest, MemoryNormalizeRequest, normalize_memory_payload, rank_candidates_fuzzy,
 };
@@ -184,6 +188,7 @@ impl ManagedSession {
 pub struct EngineState {
     sessions: RwLock<HashMap<String, Arc<Mutex<ManagedSession>>>>,
     swarms: RwLock<HashMap<String, Arc<Mutex<CoordinatorSwarm>>>>,
+    schema_quirks: Arc<DaemonSchemaQuirkStore>,
     counter: std::sync::atomic::AtomicU64,
     turn_counter: std::sync::atomic::AtomicU64,
     tool_counter: std::sync::atomic::AtomicU64,
@@ -207,9 +212,16 @@ struct NewWorkerSessionSpec<'a> {
 
 impl EngineState {
     pub fn new() -> Self {
+        Self::with_quirk_store_path(None)
+    }
+
+    pub fn with_quirk_store_path(schema_quirks_path: Option<PathBuf>) -> Self {
         Self {
             sessions: RwLock::new(HashMap::new()),
             swarms: RwLock::new(HashMap::new()),
+            schema_quirks: Arc::new(DaemonSchemaQuirkStore::from_state_path(
+                schema_quirks_path,
+            )),
             counter: std::sync::atomic::AtomicU64::new(1),
             turn_counter: std::sync::atomic::AtomicU64::new(1),
             tool_counter: std::sync::atomic::AtomicU64::new(1),
@@ -749,6 +761,86 @@ impl EngineState {
                                 rec.recommended_route_id.as_deref().unwrap_or("none")
                             ),
                             data: serde_json::to_value(&rec).unwrap_or(Value::Null),
+                        }
+                    }
+                    "schema_normalize" => {
+                        let Some(raw) = args.get(1) else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: "swarm schema_normalize requires JSON payload in args[1]"
+                                    .to_string(),
+                            };
+                        };
+                        let req: NormalizeToolsRequest = match serde_json::from_str(raw) {
+                            Ok(parsed) => parsed,
+                            Err(err) => {
+                                return ApiEvent::Error {
+                                    code: ErrorCode::InvalidRequest,
+                                    message: format!("invalid schema_normalize payload: {err}"),
+                                };
+                            }
+                        };
+                        let resp = normalize_tool_schemas(&req, &self.schema_quirks);
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!(
+                                "normalized {} tool(s) for dialect '{}'",
+                                resp.tools.len(),
+                                resp.dialect_id
+                            ),
+                            data: serde_json::to_value(&resp).unwrap_or(Value::Null),
+                        }
+                    }
+                    "schema_recover" => {
+                        let Some(raw) = args.get(1) else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: "swarm schema_recover requires JSON payload in args[1]"
+                                    .to_string(),
+                            };
+                        };
+                        let req: SchemaRecoverRequest = match serde_json::from_str(raw) {
+                            Ok(parsed) => parsed,
+                            Err(err) => {
+                                return ApiEvent::Error {
+                                    code: ErrorCode::InvalidRequest,
+                                    message: format!("invalid schema_recover payload: {err}"),
+                                };
+                            }
+                        };
+                        let resp = recover_schema_rejection(&req, &self.schema_quirks);
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!(
+                                "schema_recover dialect='{}' action={}",
+                                resp.dialect_id, resp.action
+                            ),
+                            data: serde_json::to_value(&resp).unwrap_or(Value::Null),
+                        }
+                    }
+                    "schema_quirks_forget" => {
+                        let Some(raw_dialect) = args.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                            return ApiEvent::Error {
+                                code: ErrorCode::InvalidRequest,
+                                message: "swarm schema_quirks_forget requires dialect id in args[1]"
+                                    .to_string(),
+                            };
+                        };
+                        let resolved = resolve_dialect(raw_dialect);
+                        let removed = self.schema_quirks.forget(resolved.id);
+                        ApiEvent::RuntimeCommandResult {
+                            session_id: session_id.to_string(),
+                            command,
+                            message: format!(
+                                "schema_quirks_forget dialect='{}' removed={}",
+                                resolved.id, removed
+                            ),
+                            data: serde_json::json!({
+                                "dialect_id": resolved.id,
+                                "removed": removed,
+                            }),
                         }
                     }
                     "status" => {
@@ -1348,6 +1440,28 @@ impl EngineState {
                             compaction_outcome = Some(outcome);
                         }
                         let snapshot = guard.context_snapshot();
+                        let dialect_str = req
+                            .dialect
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let mut tools = effective_tools(&guard.tools);
+                        let resolved_dialect_id = if let Some(dialect) = dialect_str {
+                            let spec = resolve_dialect(dialect);
+                            for tool in &mut tools {
+                                let normalized = normalize_tool_value(
+                                    spec.id,
+                                    &Value::Object(tool.parameters.clone()),
+                                    &self.schema_quirks,
+                                );
+                                if let Some(map) = normalized.as_object() {
+                                    tool.parameters = map.clone();
+                                }
+                            }
+                            Some(spec.id)
+                        } else {
+                            None
+                        };
                         let data = serde_json::json!({
                             "session_id": session_id,
                             "tool_compression": tool_compression_outcome,
@@ -1356,7 +1470,8 @@ impl EngineState {
                             "system_prompt": guard.system_prompt,
                             "working_dir": guard.working_dir,
                             "messages": guard.history,
-                            "tools": effective_tools(&guard.tools),
+                            "tools": tools,
+                            "schema_dialect": resolved_dialect_id,
                             "drained_count": drained.drained_count,
                             "drained_client_ids": drained.client_ids,
                             "drained_content": drained.injected_content,
@@ -2520,6 +2635,8 @@ struct PrepareTurnRequest {
     auto_compress_tools_threshold_pct: Option<f64>,
     #[serde(default)]
     auto_compact_threshold_pct: Option<f64>,
+    #[serde(default)]
+    dialect: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

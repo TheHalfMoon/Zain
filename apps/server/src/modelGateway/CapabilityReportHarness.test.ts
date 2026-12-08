@@ -19,21 +19,23 @@ import {
 } from "./CapabilityReportHarness.ts";
 
 describe("Z-11 CapabilityReportFixtures", () => {
-  it("ships a SCALED set of at least 8 fixtures covering core roles", () => {
-    expect(SCALED_CAPABILITY_FIXTURES.length).toBeGreaterThanOrEqual(8);
+  it("ships the complete 20-fixture set covering all core capability roles", () => {
+    expect(SCALED_CAPABILITY_FIXTURES.length).toBe(20);
     expect(SCALED_CAPABILITY_FIXTURES.length).toBe(CAPABILITY_REPORT_SCALE.shipped);
-    expect(CAPABILITY_REPORT_SCALE.note).toBe("SCALED");
+    expect(CAPABILITY_REPORT_SCALE.note).toBe("COMPLETE");
 
     const byRole = fixturesByRole();
-    expect(byRole.chat.length).toBeGreaterThanOrEqual(2);
-    expect(byRole.tool_calls.length).toBeGreaterThanOrEqual(2);
-    expect(byRole.json_schema.length).toBeGreaterThanOrEqual(2);
+    expect(byRole.chat.length).toBe(5);
+    expect(byRole.tool_calls.length).toBe(6);
+    expect(byRole.json_schema.length).toBe(5);
+    expect(byRole.latency.length).toBe(2);
+    expect(byRole.fim.length).toBe(2);
   });
 
-  it("documents a clear path from scaled count to contract target 20", () => {
+  it("reaches contract target 20 with zero remaining PATH_TO_20 items", () => {
     expect(contractFixtureTargetCount()).toBe(CAPABILITY_REPORT_SCALE.contractTarget);
     expect(SCALED_CAPABILITY_FIXTURES.length + PATH_TO_20.length).toBe(20);
-    expect(PATH_TO_20.length).toBeGreaterThan(0);
+    expect(PATH_TO_20.length).toBe(0);
   });
 });
 
@@ -47,7 +49,7 @@ describe("Z-11 CapabilityReportHarness", () => {
     }
   });
 
-  it("runs the scaled fixture set against the mock server and writes CSV/JSON", async () => {
+  it("runs the full 20-fixture set against the mock server and writes CSV/JSON", async () => {
     const outDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "z11-cap-report-"));
     tempDirs.push(outDir);
 
@@ -58,9 +60,10 @@ describe("Z-11 CapabilityReportHarness", () => {
     });
 
     expect(summary.mode).toBe("mock");
-    expect(summary.scale).toBe("SCALED");
-    expect(summary.fixtureCount).toBe(SCALED_CAPABILITY_FIXTURES.length);
-    expect(summary.matched).toBe(summary.fixtureCount);
+    expect(summary.qualificationSource).toBe("simulated_mock");
+    expect(summary.scale).toBe("COMPLETE");
+    expect(summary.fixtureCount).toBe(20);
+    expect(summary.matched).toBe(20);
     expect(summary.mismatched).toBe(0);
     expect(capabilityReportExitCode(summary)).toBe(0);
 
@@ -69,15 +72,21 @@ describe("Z-11 CapabilityReportHarness", () => {
 
     const csv = NodeFS.readFileSync(summary.csvPath, "utf8");
     expect(csv).toContain("tool_calls_forced");
+    expect(csv).toContain("tool_calls_parallel_two");
     expect(csv).toContain("json_schema_strict");
+    expect(csv).toContain("json_schema_refuse_extra_keys");
+    expect(csv).toContain("latency_cold_vs_warm");
+    expect(csv).toContain("fim_multiline_block");
     expect(csv).toContain("chat_echo");
 
     const json = JSON.parse(NodeFS.readFileSync(summary.jsonPath, "utf8")) as {
       pathTo20: unknown[];
       fixtureCount: number;
+      qualificationSource: string;
     };
-    expect(json.fixtureCount).toBe(12);
-    expect(json.pathTo20).toHaveLength(PATH_TO_20.length);
+    expect(json.fixtureCount).toBe(20);
+    expect(json.pathTo20).toHaveLength(0);
+    expect(json.qualificationSource).toBe("simulated_mock");
   });
 
   it("starts a mock server that answers chat/completions", async () => {
@@ -117,6 +126,7 @@ describe("Z-11 CapabilityReportHarness", () => {
     });
 
     expect(summary.mode).toBe("live");
+    expect(summary.qualificationSource).toBe("live_local_runtime");
     expect(summary.passCount).toBe(0);
     expect(summary.mismatched).toBeGreaterThan(0);
     expect(capabilityReportExitCode(summary)).toBe(1);

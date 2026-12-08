@@ -17,6 +17,7 @@ pub mod autonomy;
 pub mod config;
 pub mod context;
 pub mod routing;
+pub mod schema_dialect;
 pub mod search_rank;
 pub mod server;
 pub mod state;

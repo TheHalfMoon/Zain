@@ -41,7 +41,12 @@ pub async fn spawn_engine_server(config: EngineConfig) -> io::Result<EngineHandl
     let endpoint = compute_endpoint_label(&config)?;
     let listener = Listener::bind(&config.socket_path)?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let state = Arc::new(EngineState::new());
+    let quirk_store_path = config
+        .socket_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.join("schema-quirks.json"));
+    let state = Arc::new(EngineState::with_quirk_store_path(quirk_store_path));
     let cfg = Arc::new(config);
 
     let join_handle = tokio::spawn(async move {

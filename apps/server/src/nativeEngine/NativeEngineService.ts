@@ -17,6 +17,7 @@ import {
   type RuntimeCommand,
   type ServerFrame,
   type SessionInfo,
+  type ToolConfiguration,
 } from "@thehalfmoon/native-engine-client";
 import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -134,6 +135,10 @@ export interface NativeEngineServiceShape {
     input: NativeEngineSendTurnInput,
   ) => Effect.Effect<NativeEngineTurnResult, NativeEngineError>;
   readonly cancelSession: (sessionId: string) => Effect.Effect<void, NativeEngineError>;
+  readonly configureTools: (
+    sessionId: string,
+    tools: ToolConfiguration,
+  ) => Effect.Effect<void, NativeEngineError>;
   readonly runtimeCommand: (input: {
     readonly sessionId: string;
     readonly command: RuntimeCommand;
@@ -1705,6 +1710,15 @@ export class NativeEngineService extends Context.Service<
           }),
       );
 
+      const configureTools = Effect.fn("NativeEngineService.configureTools")(
+        (sessionId: string, tools: ToolConfiguration) =>
+          Effect.tryPromise({
+            try: () => client.configureTools(sessionId, tools),
+            catch: (err) =>
+              new NativeEngineError("protocol_error", `configureTools failed: ${String(err)}`, err),
+          }),
+      );
+
       const softInterrupt = Effect.fn("NativeEngineService.softInterrupt")(function* (input: {
         readonly sessionId: string;
         readonly content: string;
@@ -1872,6 +1886,7 @@ export class NativeEngineService extends Context.Service<
         getHistory,
         sendTurn,
         cancelSession,
+        configureTools,
         runtimeCommand,
         setContextCap,
         compactSession,

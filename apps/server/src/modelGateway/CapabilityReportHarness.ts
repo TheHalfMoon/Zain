@@ -46,9 +46,12 @@ export type CapabilityFixtureResult = {
 
 export type CapabilityReportMode = "mock" | "live";
 
+export type CapabilityQualificationSource = "simulated_mock" | "live_local_runtime";
+
 export type CapabilityReportSummary = {
   readonly generatedAt: string;
   readonly mode: CapabilityReportMode;
+  readonly qualificationSource: CapabilityQualificationSource;
   readonly baseUrl: string;
   readonly scale: typeof CAPABILITY_REPORT_SCALE.note;
   readonly fixtureCount: number;
@@ -143,6 +146,31 @@ function payloadForBehavior(
       };
     case "chat_empty":
       return { status: 200, payload: { choices: [] } };
+    case "chat_multiturn_ok": {
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      const hasCodeword = messages.some(
+        (m) =>
+          m !== null &&
+          typeof m === "object" &&
+          typeof (m as { content?: unknown }).content === "string" &&
+          (m as { content: string }).content.includes("ZAIN-ALPHA-42"),
+      );
+      return {
+        status: 200,
+        payload: {
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: hasCodeword ? "Confirmed codeword: ZAIN-ALPHA-42" : "no codeword found",
+              },
+            },
+          ],
+        },
+      };
+    }
+    case "chat_stream_slow":
+      return { status: 200, payload: null };
     case "chat_stream_ok":
       return {
         status: 200,
@@ -179,6 +207,31 @@ function payloadForBehavior(
           ],
         },
       };
+    case "tool_parallel_ok":
+      return {
+        status: 200,
+        payload: {
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    id: "call_p1",
+                    type: "function",
+                    function: { name: TOOL_NAME, arguments: '{"message":"hello"}' },
+                  },
+                  {
+                    id: "call_p2",
+                    type: "function",
+                    function: { name: "probe_time", arguments: '{"zone":"UTC"}' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      };
     case "schema_ok":
       return {
         status: 200,
@@ -203,6 +256,27 @@ function payloadForBehavior(
           ],
         },
       };
+    case "schema_array_ok":
+      return {
+        status: 200,
+        payload: {
+          choices: [{ message: { role: "assistant", content: '{"items":["alpha","beta"]}' } }],
+        },
+      };
+    case "schema_extra_keys":
+      return {
+        status: 200,
+        payload: {
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: '{"ok":true,"unexpected_extra":"leaked"}',
+              },
+            },
+          ],
+        },
+      };
     case "fim_ok": {
       const prompt = typeof body.prompt === "string" ? body.prompt : "";
       return {
@@ -214,6 +288,13 @@ function payloadForBehavior(
     }
     case "fim_missing":
       return { status: 200, payload: { choices: [{ text: "", index: 0 }] } };
+    case "fim_multiline_ok":
+      return {
+        status: 200,
+        payload: {
+          choices: [{ text: "const sum = a + b;\n  return sum;", index: 0 }],
+        },
+      };
   }
 }
 
@@ -225,6 +306,7 @@ export async function startCapabilityMockServer(): Promise<{
   readonly baseUrl: string;
   readonly close: () => Promise<void>;
 }> {
+  const activeSockets = new Set<NodeNet.Socket>();
   const server = NodeHttp.createServer((request, response) => {
     void (async () => {
       const behaviorHeader = request.headers["x-zain-fixture-behavior"];
@@ -233,6 +315,23 @@ export async function startCapabilityMockServer(): Promise<{
       ) as FixtureMockBehavior;
 
       if (behavior === "hang") {
+        return;
+      }
+
+      if (behavior === "chat_stream_slow") {
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+        });
+        response.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { role: "assistant", content: "partial-" } }] })}\n\n`,
+        );
+        request.on("close", () => {
+          if (!response.writableEnded) {
+            response.end();
+          }
+        });
         return;
       }
 
@@ -266,9 +365,18 @@ export async function startCapabilityMockServer(): Promise<{
       response.writeHead(shaped.status, { "content-type": "application/json" });
       response.end(JSON.stringify(shaped.payload));
     })().catch(() => {
-      response.writeHead(500);
-      response.end();
+      if (!response.headersSent) {
+        response.writeHead(500);
+      }
+      if (!response.writableEnded) {
+        response.end();
+      }
     });
+  });
+
+  server.on("connection", (socket) => {
+    activeSockets.add(socket);
+    socket.on("close", () => activeSockets.delete(socket));
   });
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -277,6 +385,10 @@ export async function startCapabilityMockServer(): Promise<{
     baseUrl: `http://127.0.0.1:${port}/v1`,
     close: () =>
       new Promise<void>((resolve, reject) => {
+        for (const socket of activeSockets) {
+          socket.destroy();
+        }
+        activeSockets.clear();
         server.close((error) => (error ? reject(error) : resolve()));
       }),
   };
@@ -397,6 +509,59 @@ function streamHasContent(text: string): boolean {
   return false;
 }
 
+async function postCancelledStream(
+  url: string,
+  body: Record<string, unknown>,
+  options: { readonly timeoutMs: number; readonly fetch: ProbeFetch },
+): Promise<{ readonly cancelledCleanly: boolean; readonly detail: string }> {
+  const controller = new AbortController();
+  const timeoutSignal = AbortSignal.timeout(Math.min(options.timeoutMs, 200));
+  const combinedSignal = AbortSignal.any([controller.signal, timeoutSignal]);
+  let sawChunk = false;
+  try {
+    const response = await options.fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "text/event-stream" },
+      body: JSON.stringify({ ...body, stream: true }),
+      signal: combinedSignal,
+    });
+    if (!response.ok) {
+      return { cancelledCleanly: false, detail: `http_${response.status}` };
+    }
+    const reader = response.body?.getReader();
+    if (reader) {
+      while (true) {
+        const next = await reader.read();
+        if (next.done) break;
+        if (next.value && next.value.length > 0) {
+          sawChunk = true;
+          controller.abort();
+          break;
+        }
+      }
+      await reader.cancel().catch(() => {});
+    } else {
+      controller.abort();
+    }
+    return {
+      cancelledCleanly: sawChunk || combinedSignal.aborted,
+      detail: sawChunk ? "stream_cancelled_cleanly" : "stream_ended_early",
+    };
+  } catch (error) {
+    const isAbort =
+      (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) ||
+      combinedSignal.aborted;
+    return {
+      cancelledCleanly: isAbort,
+      detail: isAbort
+        ? "stream_cancelled_cleanly"
+        : error instanceof Error
+          ? error.name
+          : "stream_error",
+    };
+  }
+}
+
 async function runOneFixture(
   fixture: CapabilityFixture,
   baseUrl: string,
@@ -418,18 +583,242 @@ async function runOneFixture(
 
     switch (fixture.role) {
       case "tool_calls": {
-        const measured = await probeLocalOpenAiCompatible(baseUrl, {
-          timeoutMs: options.timeoutMs,
-          fetch: fetchImpl,
-          model,
-          checkJsonSchema: false,
-        } satisfies CapabilityProbeOptions);
-        outcome = measured.tool_calls === "pass" ? "pass" : "fail";
-        detail = `tool_calls=${measured.tool_calls}`;
+        if (fixture.id === "tool_calls_parallel_two") {
+          const result = await postJson(
+            chatCompletionsUrl(baseUrl),
+            {
+              model,
+              messages: [
+                {
+                  role: "user",
+                  content: "Call probe_ping and probe_time in parallel.",
+                },
+              ],
+              parallel_tool_calls: true,
+              tools: [
+                {
+                  type: "function",
+                  function: {
+                    name: TOOL_NAME,
+                    description: "Echo a message.",
+                    parameters: {
+                      type: "object",
+                      properties: { message: { type: "string" } },
+                      required: ["message"],
+                    },
+                  },
+                },
+                {
+                  type: "function",
+                  function: {
+                    name: "probe_time",
+                    description: "Return UTC timestamp.",
+                    parameters: {
+                      type: "object",
+                      properties: { zone: { type: "string" } },
+                      required: ["zone"],
+                    },
+                  },
+                },
+              ],
+            },
+            { timeoutMs: options.timeoutMs, fetch: fetchImpl },
+          );
+          if (!result.ok) {
+            outcome = "fail";
+            detail = result.reason;
+          } else {
+            const rawChoices = (result.json as { choices?: unknown })?.choices;
+            const firstChoice = Array.isArray(rawChoices) ? rawChoices[0] : undefined;
+            const rawCalls = (firstChoice as { message?: { tool_calls?: unknown } } | undefined)
+              ?.message?.tool_calls;
+            const calls = Array.isArray(rawCalls) ? rawCalls : [];
+            const names = new Set(
+              calls
+                .map((c) =>
+                  c !== null && typeof c === "object"
+                    ? (c as { function?: { name?: unknown } }).function?.name
+                    : undefined,
+                )
+                .filter((n): n is string => typeof n === "string"),
+            );
+            const hasBoth = names.has(TOOL_NAME) && names.has("probe_time");
+            outcome = hasBoth ? "pass" : "fail";
+            detail = hasBoth
+              ? "parallel_tools_ok"
+              : `parallel_tools_missing(${[...names].join(",")})`;
+          }
+        } else if (fixture.id === "tool_calls_json_args_schema") {
+          const result = await postJson(
+            chatCompletionsUrl(baseUrl),
+            {
+              model,
+              messages: [{ role: "user", content: "Call probe_ping with message hello." }],
+              tools: [
+                {
+                  type: "function",
+                  function: {
+                    name: TOOL_NAME,
+                    description: "Echo a message.",
+                    parameters: {
+                      type: "object",
+                      properties: { message: { type: "string" } },
+                      required: ["message"],
+                      additionalProperties: false,
+                    },
+                  },
+                },
+              ],
+              tool_choice: { type: "function", function: { name: TOOL_NAME } },
+            },
+            { timeoutMs: options.timeoutMs, fetch: fetchImpl },
+          );
+          if (!result.ok) {
+            outcome = "fail";
+            detail = result.reason;
+          } else {
+            const rawChoices = (result.json as { choices?: unknown })?.choices;
+            const firstChoice = Array.isArray(rawChoices) ? rawChoices[0] : undefined;
+            const rawCalls = (firstChoice as { message?: { tool_calls?: unknown } } | undefined)
+              ?.message?.tool_calls;
+            const calls = Array.isArray(rawCalls) ? rawCalls : [];
+            const call = calls.find(
+              (c) =>
+                c !== null &&
+                typeof c === "object" &&
+                (c as { function?: { name?: unknown } }).function?.name === TOOL_NAME,
+            ) as { function?: { arguments?: unknown } } | undefined;
+            const rawArgs = call?.function?.arguments;
+            let validArgs = false;
+            if (typeof rawArgs === "string") {
+              try {
+                const parsed = JSON.parse(rawArgs) as Record<string, unknown>;
+                validArgs =
+                  parsed !== null &&
+                  typeof parsed === "object" &&
+                  !Array.isArray(parsed) &&
+                  typeof parsed.message === "string" &&
+                  parsed.message.length > 0 &&
+                  Object.keys(parsed).every((k) => k === "message");
+              } catch {
+                validArgs = false;
+              }
+            }
+            outcome = validArgs ? "pass" : "fail";
+            detail = validArgs ? "tool_args_schema_ok" : "tool_args_schema_invalid";
+          }
+        } else {
+          const measured = await probeLocalOpenAiCompatible(baseUrl, {
+            timeoutMs: options.timeoutMs,
+            fetch: fetchImpl,
+            model,
+            checkJsonSchema: false,
+          } satisfies CapabilityProbeOptions);
+          outcome = measured.tool_calls === "pass" ? "pass" : "fail";
+          detail = `tool_calls=${measured.tool_calls}`;
+        }
         break;
       }
       case "json_schema": {
-        if (fixture.mockBehavior === "schema_nested_ok" && options.mode === "mock") {
+        if (fixture.id === "json_schema_array_items") {
+          const result = await postJson(
+            chatCompletionsUrl(baseUrl),
+            {
+              model,
+              messages: [
+                {
+                  role: "user",
+                  content: "Return a JSON object with non-empty string array items.",
+                },
+              ],
+              response_format: {
+                type: "json_schema",
+                json_schema: {
+                  name: "string_items",
+                  strict: true,
+                  schema: {
+                    type: "object",
+                    properties: { items: { type: "array", items: { type: "string" } } },
+                    required: ["items"],
+                    additionalProperties: false,
+                  },
+                },
+              },
+            },
+            { timeoutMs: options.timeoutMs, fetch: fetchImpl },
+          );
+          if (!result.ok) {
+            outcome = "fail";
+            detail = result.reason;
+          } else {
+            const content = messageContent(result.json);
+            let validArray = false;
+            if (content) {
+              try {
+                const parsed = JSON.parse(content) as { items?: unknown };
+                validArray =
+                  Array.isArray(parsed.items) &&
+                  parsed.items.length > 0 &&
+                  parsed.items.every((v) => typeof v === "string");
+              } catch {
+                validArray = false;
+              }
+            }
+            outcome = validArray ? "pass" : "fail";
+            detail = validArray ? "schema_array_items_ok" : "schema_array_items_invalid";
+          }
+        } else if (fixture.id === "json_schema_refuse_extra_keys") {
+          const result = await postJson(
+            chatCompletionsUrl(baseUrl),
+            {
+              model,
+              messages: [
+                {
+                  role: "user",
+                  content: 'Return JSON strictly matching {"ok": true} with no extra keys.',
+                },
+              ],
+              response_format: {
+                type: "json_schema",
+                json_schema: {
+                  name: "strict_ok_only",
+                  strict: true,
+                  schema: {
+                    type: "object",
+                    properties: { ok: { type: "boolean" } },
+                    required: ["ok"],
+                    additionalProperties: false,
+                  },
+                },
+              },
+            },
+            { timeoutMs: options.timeoutMs, fetch: fetchImpl },
+          );
+          if (!result.ok) {
+            outcome = "fail";
+            detail = result.reason;
+          } else {
+            const content = messageContent(result.json);
+            let validStrict = false;
+            if (content) {
+              try {
+                const parsed: unknown = JSON.parse(content);
+                if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+                  const obj = parsed as Record<string, unknown>;
+                  const keys = Object.keys(obj);
+                  validStrict =
+                    typeof obj.ok === "boolean" && keys.length === 1 && keys[0] === "ok";
+                } else {
+                  validStrict = false;
+                }
+              } catch {
+                validStrict = false;
+              }
+            }
+            outcome = validStrict ? "pass" : "fail";
+            detail = validStrict ? "strict_keys_ok" : "extra_keys_rejected";
+          }
+        } else if (fixture.mockBehavior === "schema_nested_ok") {
           const result = await postJson(
             chatCompletionsUrl(baseUrl),
             {
@@ -477,7 +866,77 @@ async function runOneFixture(
       }
       case "chat":
       case "latency": {
-        if (fixture.mockBehavior === "chat_stream_ok" || fixture.id === "chat_stream_tokens") {
+        if (fixture.id === "chat_multiturn_context") {
+          const result = await postJson(
+            chatCompletionsUrl(baseUrl),
+            {
+              model,
+              messages: [
+                { role: "user", content: "Remember the codeword ZAIN-ALPHA-42." },
+                { role: "assistant", content: "Understood: ZAIN-ALPHA-42." },
+                { role: "user", content: "Repeat the codeword exactly." },
+              ],
+            },
+            { timeoutMs: options.timeoutMs, fetch: fetchImpl },
+          );
+          if (!result.ok) {
+            outcome = "fail";
+            detail = result.reason;
+          } else {
+            const content = messageContent(result.json);
+            const hasCodeword = content !== null && content.includes("ZAIN-ALPHA-42");
+            outcome = hasCodeword ? "pass" : "fail";
+            detail = hasCodeword ? "multiturn_codeword_ok" : "multiturn_codeword_missing";
+          }
+        } else if (fixture.id === "chat_cancel_stream") {
+          const cancelRes = await postCancelledStream(
+            chatCompletionsUrl(baseUrl),
+            {
+              model,
+              messages: [{ role: "user", content: "Stream slowly so we can cancel mid-flight." }],
+            },
+            { timeoutMs: options.timeoutMs, fetch: fetchImpl },
+          );
+          outcome = cancelRes.cancelledCleanly ? "fail" : "error";
+          detail = cancelRes.detail;
+        } else if (fixture.id === "latency_cold_vs_warm") {
+          const latencies: number[] = [];
+          let failureDetail: string | null = null;
+          for (let i = 0; i < 3; i += 1) {
+            const t0 = performance.now();
+            const result = await postJson(
+              chatCompletionsUrl(baseUrl),
+              {
+                model,
+                messages: [{ role: "user", content: `Warmup probe #${i + 1}: reply pong.` }],
+              },
+              { timeoutMs: options.timeoutMs, fetch: fetchImpl },
+            );
+            if (!result.ok) {
+              failureDetail = result.reason;
+              break;
+            }
+            const content = messageContent(result.json);
+            if (content === null || content.trim().length === 0) {
+              failureDetail = "empty_choices";
+              break;
+            }
+            latencies.push(Math.round(performance.now() - t0));
+          }
+          if (failureDetail !== null || latencies.length < 3) {
+            outcome = "fail";
+            detail = failureDetail ?? "latency_probes_incomplete";
+          } else {
+            const coldMs = latencies[0]!;
+            const warmSorted = [latencies[1]!, latencies[2]!].sort((a, b) => a - b);
+            const warmP50Ms = warmSorted[0]!;
+            outcome = "pass";
+            detail = `cold_ms=${coldMs};warm_p50_ms=${warmP50Ms}`;
+          }
+        } else if (
+          fixture.mockBehavior === "chat_stream_ok" ||
+          fixture.id === "chat_stream_tokens"
+        ) {
           const result = await postStreamChat(
             chatCompletionsUrl(baseUrl),
             {
@@ -514,13 +973,18 @@ async function runOneFixture(
         break;
       }
       case "fim": {
+        const prompt =
+          fixture.id === "fim_multiline_block"
+            ? "export function sumAndReturn(a: number, b: number): number {\n  "
+            : "function add(a,b){<FILL>}";
+        const suffix = fixture.id === "fim_multiline_block" ? "\n}\n" : "}";
         const result = await postJson(
           completionsUrl(baseUrl),
           {
             model,
-            prompt: "function add(a,b){<FILL>}",
-            suffix: "}",
-            max_tokens: 32,
+            prompt,
+            suffix,
+            max_tokens: 48,
           },
           { timeoutMs: options.timeoutMs, fetch: fetchImpl },
         );
@@ -663,9 +1127,12 @@ export async function runCapabilityReport(
     writeCsv(csvPath, results);
 
     const matched = results.filter((r) => r.matchedExpectation).length;
+    const qualificationSource: CapabilityQualificationSource =
+      mode === "mock" ? "simulated_mock" : "live_local_runtime";
     const summary: CapabilityReportSummary = {
       generatedAt: DateTime.formatIso(DateTime.nowUnsafe()),
       mode,
+      qualificationSource,
       baseUrl,
       scale: CAPABILITY_REPORT_SCALE.note,
       fixtureCount: results.length,

@@ -1478,6 +1478,7 @@ dependencies = [
  "zain-message-types",
  "zain-plan",
  "zain-provider-core",
+ "zain-schema-dialect",
  "zain-session-types",
  "zain-swarm",
  "zain-task-types",

@@ -41,13 +41,17 @@ import {
 } from "./LocalEndpointBinding.ts";
 import {
   authorizeRoute,
+  isKnownDataClass,
   ModelRouteRegistry,
   raiseDataClass,
+  selectBestRoute,
   unprobedResult,
   type AllowableDataClass,
   type HostedAgentRoute,
   type LocalOpenAiCompatibleRoute,
   type ModelRouteRecord,
+  type RouteSelectionRequest,
+  type RouteSelectionResult,
   type TaskCapabilityNeed,
 } from "./ModelRouteRegistry.ts";
 
@@ -571,6 +575,76 @@ export const authorizeBeforeNetworkWithRegistry = Effect.fn(
     }
   }
 });
+
+/**
+ * Local-first route selection respecting session token/duration budgets and
+ * `LOCAL_FIRST_NO_REMOTE_FALLBACK`.
+ */
+export function selectAuthorizedRouteWithBudget(
+  registry: ModelRouteRegistry,
+  request: RouteSelectionRequest & { readonly callerDataClass?: string },
+  options: {
+    readonly providerInstanceId?: string;
+    readonly nowMs?: number;
+    readonly budgetTracker?: ModelRouteBudgetTracker;
+  } = {},
+): RouteSelectionResult {
+  if (!isKnownDataClass(request.dataClass)) {
+    return {
+      ok: false,
+      reason: `Unknown data class refused: ${JSON.stringify(request.dataClass)}`,
+      blockedRemoteRouteIds: [],
+    };
+  }
+  if (request.dataClass === "secrets") {
+    return {
+      ok: false,
+      reason: "Data class secrets is never allowed on a model route",
+      blockedRemoteRouteIds: [],
+    };
+  }
+  if (request.callerDataClass !== undefined) {
+    if (!isKnownDataClass(request.callerDataClass)) {
+      return {
+        ok: false,
+        reason: `Unknown caller data class refused: ${JSON.stringify(request.callerDataClass)}`,
+        blockedRemoteRouteIds: [],
+      };
+    }
+    if (request.callerDataClass === "secrets") {
+      return {
+        ok: false,
+        reason: "Data class secrets is never allowed on a model route",
+        blockedRemoteRouteIds: [],
+      };
+    }
+  }
+
+  const baseRaised = raiseDataClass(PROJECT_DATA_CLASS_FLOOR, request.dataClass);
+  const callerRaised =
+    baseRaised !== null && baseRaised !== "secrets" && request.callerDataClass !== undefined
+      ? raiseDataClass(baseRaised, request.callerDataClass)
+      : baseRaised;
+  if (callerRaised === null || callerRaised === "secrets") {
+    return {
+      ok: false,
+      reason: "Data class refused before route selection",
+      blockedRemoteRouteIds: [],
+    };
+  }
+
+  const tracker = options.budgetTracker ?? sharedModelRouteBudgetTracker;
+  const instanceId = options.providerInstanceId;
+  const eligibleByBudget = registry
+    .list()
+    .filter((route) =>
+      instanceId === undefined ? true : tracker.check(route, instanceId, options.nowMs).ok,
+    );
+  return selectBestRoute(eligibleByBudget, {
+    ...request,
+    dataClass: callerRaised,
+  });
+}
 
 /** Production default: shared empty registry + provisional hosted routes (private-code allowed). */
 export const layer: Layer.Layer<ModelRouteGate> = layerFromRegistry(sharedModelRouteRegistry);
