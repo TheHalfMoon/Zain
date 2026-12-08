@@ -15,11 +15,13 @@ import {
 } from "../modelGateway/ModelRouteGate.ts";
 import {
   checkHostedProviderConfigBeforeNetwork,
+  isLocalhostEndpointUrl,
   type HostedProviderConfig,
 } from "../modelGateway/HostedEffectiveEndpoint.ts";
 import {
   authorizeRoute,
   type ModelRouteRegistry,
+  type RouteLocality,
   type TaskCapabilityNeed,
 } from "../modelGateway/ModelRouteRegistry.ts";
 import type { RoleRouteCandidate } from "../modelGateway/RoleRoutePinning.ts";
@@ -48,6 +50,7 @@ export interface FailoverCandidateDescriptor {
   readonly apiMethod: string;
   readonly available: boolean;
   readonly detail?: string | undefined;
+  readonly locality?: RouteLocality | undefined;
   readonly providerConfig?: Omit<HostedProviderConfig, "driverKind"> | undefined;
   readonly localSessionToken?: string | null | undefined;
   readonly accountRef?: string | undefined;
@@ -89,6 +92,9 @@ export interface SelectFailoverRouteInput {
   readonly currentModel: string;
   readonly currentProvider: string;
   readonly currentApiMethod: string;
+  readonly currentLocality?: RouteLocality | undefined;
+  readonly currentEndpointUrl?: string | undefined;
+  readonly allowRemoteFallback?: boolean | undefined;
   readonly retryAfterHeader?: string | undefined;
   readonly retryAfterBody?: string | undefined;
   readonly poolMembers?: ReadonlyArray<string> | undefined;
@@ -141,7 +147,7 @@ const authorizeExactRouteBeforeGateway = Effect.fn(
         });
       }
     }
-  } else if (routeId !== `hosted:${input.driverKind}` && registry.list().length > 0) {
+  } else if (routeId !== `hosted:${input.driverKind}`) {
     return yield* new ModelRouteAuthorizationError({
       routeId,
       dataClass,
@@ -160,6 +166,25 @@ function readStringArray(value: unknown): string[] {
 function readOptionalString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
+
+export const getSwarmStatus = Effect.fn("NativeEngineSwarmCoordinator.getSwarmStatus")(function* (
+  sessionId: string,
+) {
+  const engine = yield* NativeEngineService;
+  const res = yield* engine.runtimeCommand({
+    sessionId,
+    command: "swarm",
+    args: ["status"],
+  });
+  return {
+    version: Number(res.data.version ?? 0),
+    activeWorkerCount: Number(res.data.active_worker_count ?? 0),
+    dispatchableIds: readStringArray(res.data.dispatchable_ids),
+    conflictDeferredIds: readStringArray(res.data.conflict_deferred_ids),
+    graph: (res.data.graph ?? {}) as Record<string, unknown>,
+    workers: Array.isArray(res.data.workers) ? res.data.workers : [],
+  };
+});
 
 export const submitSwarmPlan = Effect.fn("NativeEngineSwarmCoordinator.submitSwarmPlan")(
   function* (input: {
@@ -305,6 +330,26 @@ export const completeSwarmTask = Effect.fn("NativeEngineSwarmCoordinator.complet
   },
 );
 
+function isLocalOrLanUrl(rawUrl: string): boolean {
+  if (isLocalhostEndpointUrl(rawUrl)) return true;
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    if (host.endsWith(".local")) return true;
+    const parts = host.split(".").map((n) => Number.parseInt(n, 10));
+    if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      const [a, b] = parts as [number, number, number, number];
+      if (a === 10) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+    }
+    if (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export const selectAuthorizedFailoverRoute = Effect.fn(
   "NativeEngineSwarmCoordinator.selectAuthorizedFailoverRoute",
 )(function* (input: SelectFailoverRouteInput) {
@@ -344,11 +389,38 @@ export const selectAuthorizedFailoverRoute = Effect.fn(
 
   const candidateById = new Map(input.candidates.map((c) => [c.routeId, c]));
   const refusedCandidates: Array<{ readonly routeId: string; readonly reason: string }> = [];
+  const currentIsLocalOrLan =
+    input.currentLocality === "local" ||
+    input.currentLocality === "lan" ||
+    (input.currentEndpointUrl !== undefined && isLocalOrLanUrl(input.currentEndpointUrl));
 
   for (const routeId of rankedRouteIds) {
     const candidate = candidateById.get(routeId);
     if (!candidate) {
       refusedCandidates.push({ routeId, reason: `Unknown candidate routeId: ${routeId}` });
+      continue;
+    }
+    const registeredRoute = registry.get(candidate.routeId);
+    const candidateUrl =
+      typeof candidate.providerConfig?.baseUrl === "string"
+        ? candidate.providerConfig.baseUrl
+        : typeof candidate.providerConfig?.openaiCompatibleBaseUrl === "string"
+          ? candidate.providerConfig.openaiCompatibleBaseUrl
+          : undefined;
+    const candidateLocality: RouteLocality =
+      candidate.locality ??
+      registeredRoute?.probe.locality ??
+      (candidateUrl !== undefined && isLocalOrLanUrl(candidateUrl) ? "local" : "remote");
+    if (
+      currentIsLocalOrLan &&
+      input.allowRemoteFallback !== true &&
+      candidateLocality === "remote"
+    ) {
+      refusedCandidates.push({
+        routeId: candidate.routeId,
+        reason:
+          "LOCAL_FIRST_NO_REMOTE_FALLBACK: local/LAN route cannot silently fail over to remote route unless allowRemoteFallback=true",
+      });
       continue;
     }
     const effectiveAccountRef = candidate.accountRef ?? input.accountRef;

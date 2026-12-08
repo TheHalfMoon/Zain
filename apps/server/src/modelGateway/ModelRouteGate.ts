@@ -310,47 +310,42 @@ export const authorizeBeforeNetworkWithRegistry = Effect.fn(
 ) {
   const dataClass = classifyProjectDataClass(input.callerDataClass);
   const route = resolveRoute(registry, input.driverKind);
-  const result = authorizeRoute(route, {
-    dataClass,
-    requiredCapabilities: input.requiredCapabilities ?? [],
-  });
-  if (!result.ok) {
-    yield* Effect.logWarning("model-gateway.route-refused", {
-      routeId: route.id,
-      providerInstanceId: input.providerInstanceId,
-      driverKind: input.driverKind,
-      dataClass,
-      reason: result.reason,
-    });
-    return yield* new ModelRouteAuthorizationError({
-      routeId: route.id,
-      dataClass,
-      reason: result.reason,
-    });
-  }
+  const trimmedRouteIdOverride = input.routeIdOverride?.trim();
+  const overrideRoute =
+    trimmedRouteIdOverride && trimmedRouteIdOverride.length > 0
+      ? registry.get(trimmedRouteIdOverride)
+      : undefined;
 
   // Z-11: refuse unauthorized hosted effective endpoints / OpenCode relays before network.
-  const hostedRoute = route.kind === "hosted_agent" ? route : null;
+  const hostedRouteForEndpoint =
+    overrideRoute !== undefined
+      ? overrideRoute.kind === "hosted_agent"
+        ? overrideRoute
+        : null
+      : route.kind === "hosted_agent"
+        ? route
+        : null;
   const endpoint = checkHostedProviderConfigBeforeNetwork(
     {
       driverKind: input.driverKind,
       ...input.providerConfig,
     },
     {
-      route: hostedRoute,
+      route: hostedRouteForEndpoint,
       registryRoutes: registry.list(),
     },
   );
   if (!endpoint.ok) {
+    const endpointRouteId = (overrideRoute ?? route).id;
     yield* Effect.logWarning("model-gateway.endpoint-refused", {
-      routeId: route.id,
+      routeId: endpointRouteId,
       providerInstanceId: input.providerInstanceId,
       driverKind: input.driverKind,
       dataClass,
       reason: endpoint.reason,
     });
     return yield* new ModelRouteAuthorizationError({
-      routeId: route.id,
+      routeId: endpointRouteId,
       dataClass,
       reason: endpoint.reason,
     });
@@ -367,13 +362,37 @@ export const authorizeBeforeNetworkWithRegistry = Effect.fn(
           undefined)
         : undefined))
     : undefined;
-  const trimmedRouteIdOverride = input.routeIdOverride?.trim();
+  const effectiveAuthRoute = overrideRoute ?? matchedLocalRoute ?? route;
   const effectiveRouteId =
     trimmedRouteIdOverride && trimmedRouteIdOverride.length > 0
       ? trimmedRouteIdOverride
       : (matchedLocalRoute?.id ?? route.id);
+
+  // Enforce data class & required capabilities against the actual resolved route (never provisional fallback when explicit/matched route exists).
+  const result = authorizeRoute(effectiveAuthRoute, {
+    dataClass,
+    requiredCapabilities: input.requiredCapabilities ?? [],
+  });
+  if (!result.ok) {
+    yield* Effect.logWarning("model-gateway.route-refused", {
+      routeId: effectiveAuthRoute.id,
+      providerInstanceId: input.providerInstanceId,
+      driverKind: input.driverKind,
+      dataClass,
+      reason: result.reason,
+    });
+    return yield* new ModelRouteAuthorizationError({
+      routeId: effectiveAuthRoute.id,
+      dataClass,
+      reason: result.reason,
+    });
+  }
+
   if (effectiveUrl && isLocalhostEndpointUrl(effectiveUrl)) {
-    const localRoute = matchedLocalRoute ?? provisionalLocalOpenAiCompatibleRoute();
+    const localRoute =
+      (overrideRoute?.kind === "local_openai_compatible" ? overrideRoute : undefined) ??
+      matchedLocalRoute ??
+      provisionalLocalOpenAiCompatibleRoute();
     const binding = yield* Effect.promise(async () => {
       try {
         return await checkLocalEndpointBinding({
@@ -409,18 +428,18 @@ export const authorizeBeforeNetworkWithRegistry = Effect.fn(
     }
   }
 
-  // Z-11: refuse further turns when the route's session token/time budget is exhausted.
-  const budget = budgetTracker.check(route, input.providerInstanceId, input.nowMs);
+  // Z-11: refuse further turns when the resolved route's session token/time budget is exhausted.
+  const budget = budgetTracker.check(effectiveAuthRoute, input.providerInstanceId, input.nowMs);
   if (!budget.ok) {
     yield* Effect.logWarning("model-gateway.budget-exhausted", {
-      routeId: route.id,
+      routeId: effectiveAuthRoute.id,
       providerInstanceId: input.providerInstanceId,
       driverKind: input.driverKind,
       dataClass,
       reason: budget.reason,
     });
     return yield* new ModelRouteAuthorizationError({
-      routeId: route.id,
+      routeId: effectiveAuthRoute.id,
       dataClass,
       reason: budget.reason,
     });
