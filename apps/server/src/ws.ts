@@ -107,6 +107,7 @@ import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import { getNativeEngineStatusSnapshot } from "./nativeEngine/NativeEngineInspector.ts";
+import * as HostProcess from "@thehalfmoon/shared/HostProcess";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ModelRouteGate from "./modelGateway/ModelRouteGate.ts";
 import * as ServerConfig from "./config.ts";
@@ -2515,8 +2516,17 @@ export const layerWsRpc = (
                   ),
             ),
           ),
-        [WS_METHODS.nativeEngineInspect]: (input) =>
-          Effect.sync(() => getNativeEngineStatusSnapshot(input.sessionId)),
+        [WS_METHODS.nativeEngineInspect]: Effect.fn("WsServer.nativeEngineInspect")(
+          function* (input) {
+            const env = yield* Effect.serviceOption(HostProcess.Environment);
+            const platform = yield* Effect.serviceOption(HostProcess.Platform);
+            const hostContext =
+              Option.isSome(env) && Option.isSome(platform)
+                ? { env: env.value, platform: platform.value }
+                : undefined;
+            return getNativeEngineStatusSnapshot(input.sessionId, hostContext);
+          },
+        ),
         [WS_METHODS.peerLinksList]: (_input) =>
           peerLinks.list.pipe(Effect.map((links) => ({ links }))),
         [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),

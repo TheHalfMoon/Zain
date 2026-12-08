@@ -122,7 +122,7 @@ jobs:
             exit 1
           fi
 
-          if grep -rnE 'telemetry\.jcode\.sh|1jehuang|jcode-' crates/engine; then
+          if grep -rniE 'telemetry\.jcode\.sh|1jehuang|jcode' crates/engine; then
             echo "ERROR: upstream reference or telemetry leak found in crates/engine" >&2
             exit 1
           fi
@@ -186,16 +186,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          NODE_MAJOR="$(node -p "Number(process.versions.node.split('.')[0])")"
+          if [ "$NODE_MAJOR" -lt 24 ]; then
+            echo "ERROR: Node.js >= 24 is required for TS gate scripts (found v$(node -p 'process.versions.node'))" >&2
+            exit 1
+          fi
           pnpm -C packages/contracts exec tsc --noEmit
           pnpm -C packages/contracts exec vp test run
           pnpm -C packages/native-engine-client exec tsc --noEmit
           pnpm -C packages/native-engine-client exec vp test run
+          pnpm -C apps/server exec tsc --noEmit --singleThreaded
           node scripts/check-process-host-imports.mjs
           node scripts/check-deskgate-imports.mjs
-          NODE_MAJOR="$(node -p "Number(process.versions.node.split('.')[0])")"
-          if [ "$NODE_MAJOR" -ge 24 ]; then
-            node scripts/generate-r1-bounded-claims-doc.ts --check
-          fi
+          node scripts/generate-r1-bounded-claims-doc.ts --check
           if command -v python3 >/dev/null 2>&1; then
             python3 docs/zain-master-plan/tools/zmp.py check
           else

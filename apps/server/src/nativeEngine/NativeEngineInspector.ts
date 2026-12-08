@@ -163,17 +163,22 @@ export function updateNativeEngineSwarmNode(input: {
   }
 }
 
-function checkEngineBinaryAvailable(): boolean {
+function checkEngineBinaryAvailable(hostContext?: {
+  readonly env: NodeJS.ProcessEnv;
+  readonly platform: NodeJS.Platform;
+}): boolean {
   if (inspectorState.engineBinaryFound) {
     return true;
   }
-  if (inspectorState.env === null || inspectorState.platform === null) {
+  const probeEnv = inspectorState.env ?? hostContext?.env ?? null;
+  const probePlatform = inspectorState.platform ?? hostContext?.platform ?? null;
+  if (probeEnv === null || probePlatform === null) {
     return false;
   }
   try {
     resolveZainEnginePath({
-      env: inspectorState.env,
-      platform: inspectorState.platform,
+      env: probeEnv,
+      platform: probePlatform,
     });
     return true;
   } catch {
@@ -203,7 +208,10 @@ export function parseAutonomySummaryFromRuntimeData(
   };
 }
 
-export function getNativeEngineStatusSnapshot(sessionId?: string): NativeEngineStatusSnapshot {
+export function getNativeEngineStatusSnapshot(
+  sessionId?: string,
+  hostContext?: { readonly env: NodeJS.ProcessEnv; readonly platform: NodeJS.Platform },
+): NativeEngineStatusSnapshot {
   const allSessions = [...inspectorState.sessions.values()].sort(
     (a, b) => b.updatedAtMs - a.updatedAtMs,
   );
@@ -213,7 +221,7 @@ export function getNativeEngineStatusSnapshot(sessionId?: string): NativeEngineS
       : allSessions;
 
   return {
-    engineBinaryFound: checkEngineBinaryAvailable(),
+    engineBinaryFound: checkEngineBinaryAvailable(hostContext),
     daemonRunning: inspectorState.daemonRunning,
     coreMediationEnforced: inspectorState.coreMediationEnforced,
     fencingEpoch: inspectorState.fencingEpoch,

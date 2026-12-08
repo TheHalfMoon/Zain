@@ -94,7 +94,7 @@ pub trait Provider: Send + Sync {
     fn set_working_dir(&self, _dir: &std::path::Path) {}
 
     /// Whether the official provider runtime owns task planning and tool execution.
-    /// Such backends receive user conversation input, not Jcode's inference
+    /// Such backends receive user conversation input, not Zain's inference
     /// prompt, tools, memory injections, or synthetic continuation requests.
     fn owns_agent_loop(&self) -> bool {
         false
@@ -513,7 +513,7 @@ pub trait Provider: Send + Sync {
         String::new()
     }
 
-    /// Returns true if jcode should use its own compaction for this provider.
+    /// Returns true if zain should use its own compaction for this provider.
     fn supports_compaction(&self) -> bool {
         false
     }

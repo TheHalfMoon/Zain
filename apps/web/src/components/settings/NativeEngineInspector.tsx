@@ -4,19 +4,19 @@ import type {
   NativeEngineStatusSnapshot,
   NativeEngineSwarmNode,
 } from "@thehalfmoon/contracts";
+import { RegistryContext } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
+  runAtomCommand,
   squashAtomCommandFailure,
 } from "@thehalfmoon/client-runtime/state/runtime";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { cn } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import {
-  applySwarmStreamDelta,
   computeSwarmDagLevels,
   EMPTY_NATIVE_ENGINE_SNAPSHOT,
   formatContextUtilization,
@@ -38,30 +38,19 @@ function statusPillClass(status: string): string {
   }
 }
 
-function mergeIncomingSnapshot(
-  prev: NativeEngineStatusSnapshot,
-  incoming: NativeEngineStatusSnapshot,
-): NativeEngineStatusSnapshot {
-  const samePlanShape =
-    incoming.swarmPlanVersion === prev.swarmPlanVersion &&
-    incoming.swarmNodes.length === prev.swarmNodes.length &&
-    incoming.swarmNodes.length > 0 &&
-    prev.swarmNodes.every((node, index) => node.id === incoming.swarmNodes[index]?.id);
+type AtomRegistry = React.ContextType<typeof RegistryContext>;
 
-  return {
-    ...incoming,
-    swarmNodes: samePlanShape
-      ? applySwarmStreamDelta(
-          prev.swarmNodes,
-          incoming.swarmNodes.map((n) => ({
-            id: n.id,
-            status: n.status,
-            ...(n.assignedTo !== undefined ? { assignedTo: n.assignedTo } : {}),
-            ...(n.updatedAtMs !== undefined ? { updatedAtMs: n.updatedAtMs } : {}),
-          })),
-        )
-      : incoming.swarmNodes,
-  };
+async function fetchNativeEngineSnapshot(registry: AtomRegistry, environmentId: EnvironmentId) {
+  return runAtomCommand(
+    registry,
+    serverEnvironment.inspectNativeEngine,
+    { environmentId, input: {} },
+    {
+      label: serverEnvironment.inspectNativeEngine.label,
+      reportFailure: false,
+      reportDefect: true,
+    },
+  );
 }
 
 function SwarmTaskCard({ node }: { node: NativeEngineSwarmNode }) {
@@ -163,9 +152,7 @@ export function NativeEngineInspector({
   environmentId: EnvironmentId | null;
   initialSnapshot?: NativeEngineStatusSnapshot | undefined;
 }) {
-  const inspectNativeEngine = useAtomCommand(serverEnvironment.inspectNativeEngine, {
-    reportFailure: false,
-  });
+  const registry = useContext(RegistryContext);
   const [snapshot, setSnapshot] = useState<NativeEngineStatusSnapshot>(
     initialSnapshot ?? EMPTY_NATIVE_ENGINE_SNAPSHOT,
   );
@@ -177,26 +164,26 @@ export function NativeEngineInspector({
     setIsPending(true);
     setError(null);
     try {
-      const result = await inspectNativeEngine({ environmentId, input: {} });
+      const result = await fetchNativeEngineSnapshot(registry, environmentId);
       if (result._tag === "Failure") {
         if (!isAtomCommandInterrupted(result)) {
           setError(String(squashAtomCommandFailure(result)));
         }
         return;
       }
-      setSnapshot((prev) => mergeIncomingSnapshot(prev, result.value));
+      setSnapshot(result.value);
     } finally {
       setIsPending(false);
     }
   };
 
-  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- loads live native-engine diagnostics snapshot when Diagnostics attaches
+  // oxlint-disable-next-line zain/no-unreasoned-state-sync -- loads live native-engine diagnostics snapshot once when Diagnostics attaches
   useEffect(() => {
     if (initialSnapshot !== undefined || environmentId === null) {
       return;
     }
     let cancelled = false;
-    void inspectNativeEngine({ environmentId, input: {} }).then((result) => {
+    void fetchNativeEngineSnapshot(registry, environmentId).then((result) => {
       if (cancelled) return;
       if (result._tag === "Failure") {
         if (!isAtomCommandInterrupted(result)) {
@@ -205,12 +192,12 @@ export function NativeEngineInspector({
         return;
       }
       setError(null);
-      setSnapshot((prev) => mergeIncomingSnapshot(prev, result.value));
+      setSnapshot(result.value);
     });
     return () => {
       cancelled = true;
     };
-  }, [environmentId, initialSnapshot, inspectNativeEngine]);
+  }, [environmentId, initialSnapshot, registry]);
 
   const dagColumns = computeSwarmDagLevels(snapshot.swarmNodes);
 
@@ -279,7 +266,8 @@ export function NativeEngineInspector({
         </div>
       ) : (
         <div className="border-t border-border/60 px-4 py-3 text-xs text-muted-foreground sm:px-5">
-          No active native engine sessions. Enable in Settings &gt; Beta to route native sessions.
+          No active native engine sessions (Beta opt-in standby). Inspect status or enable in
+          Settings &gt; Beta.
         </div>
       )}
 

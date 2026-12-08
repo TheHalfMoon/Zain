@@ -35,6 +35,12 @@ fn parse_args() -> Result<ParsedArgs, String> {
                 println!("zain-engine {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
+            "-h" | "--help" => {
+                println!(
+                    "Usage: zain-engine [--socket <path>] [--auth-token-stdin] [--stdin-watchdog] [--version]"
+                );
+                std::process::exit(0);
+            }
             other => {
                 return Err(format!("unknown argument: {other}"));
             }

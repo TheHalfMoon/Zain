@@ -6,6 +6,152 @@ use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
 };
 
+#[allow(unsafe_code)]
+mod owner_dacl {
+    use std::ffi::c_void;
+    use std::io;
+    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        n_length: u32,
+        lp_security_descriptor: *mut c_void,
+        b_inherit_handle: i32,
+    }
+
+    #[repr(C)]
+    struct SidAndAttributes {
+        sid: *mut c_void,
+        attributes: u32,
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn GetTokenInformation(
+            token_handle: *mut c_void,
+            token_information_class: u32,
+            token_information: *mut c_void,
+            token_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+        fn ConvertSidToStringSidW(sid: *mut c_void, string_sid: *mut *mut u16) -> i32;
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string_security_descriptor: *const u16,
+            string_sd_revision: u32,
+            security_descriptor: *mut *mut c_void,
+            security_descriptor_size: *mut u32,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(hmem: *mut c_void) -> *mut c_void;
+    }
+
+    struct LocalAllocGuard(*mut c_void);
+
+    impl Drop for LocalAllocGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was allocated by `LocalAlloc` via Win32 security conversion APIs.
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
+    }
+
+    fn current_user_sid_string() -> io::Result<String> {
+        const TOKEN_USER_CLASS: u32 = 1;
+        // Win32 `GetCurrentProcessToken()` pseudo-handle (`(HANDLE)-4`) requires no `CloseHandle`.
+        let pseudo_token = (-4isize) as *mut c_void;
+        let mut needed: u32 = 0;
+        // SAFETY: Querying required byte size for `TokenUser` passes null buffer with length 0.
+        unsafe {
+            GetTokenInformation(
+                pseudo_token,
+                TOKEN_USER_CLASS,
+                std::ptr::null_mut(),
+                0,
+                &mut needed,
+            );
+        }
+        if needed == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8).max(4)];
+        // SAFETY: `buf` is at least `needed` bytes and aligned for `SidAndAttributes`.
+        let ok = unsafe {
+            GetTokenInformation(
+                pseudo_token,
+                TOKEN_USER_CLASS,
+                buf.as_mut_ptr().cast::<c_void>(),
+                (buf.len() * 8) as u32,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `GetTokenInformation(TokenUser)` initializes `SID_AND_ATTRIBUTES` at `buf` start.
+        let sid = unsafe { (*(buf.as_ptr().cast::<SidAndAttributes>())).sid };
+        let mut raw_sid: *mut u16 = std::ptr::null_mut();
+        // SAFETY: `sid` is valid inside `buf` and `raw_sid` receives a `LocalFree`-managed UTF-16 string.
+        let conv = unsafe { ConvertSidToStringSidW(sid, &mut raw_sid) };
+        if conv == 0 || raw_sid.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let _sid_guard = LocalAllocGuard(raw_sid.cast::<c_void>());
+        let mut len = 0usize;
+        // SAFETY: `ConvertSidToStringSidW` guarantees a NUL-terminated UTF-16 buffer.
+        unsafe {
+            while *raw_sid.add(len) != 0 {
+                len += 1;
+            }
+            Ok(String::from_utf16_lossy(std::slice::from_raw_parts(
+                raw_sid, len,
+            )))
+        }
+    }
+
+    pub(super) fn create_owner_only_pipe(
+        options: &mut ServerOptions,
+        pipe_name: &str,
+    ) -> io::Result<NamedPipeServer> {
+        const SDDL_REVISION_1: u32 = 1;
+        let user_sid = current_user_sid_string()?;
+        // Protected DACL granting GENERIC_ALL strictly to the current token user SID and LocalSystem.
+        let sddl = format!("D:P(A;;GA;;;{user_sid})(A;;GA;;;SY)");
+        let sddl_utf16: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut sd: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `sddl_utf16` is NUL-terminated UTF-16 and `sd` receives the allocated security descriptor.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_utf16.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || sd.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let _sd_guard = LocalAllocGuard(sd);
+        let mut attrs = SecurityAttributes {
+            n_length: std::mem::size_of::<SecurityAttributes>() as u32,
+            lp_security_descriptor: sd,
+            b_inherit_handle: 0,
+        };
+        // SAFETY: `attrs` and `_sd_guard` remain live and valid for `create_with_security_attributes_raw`.
+        unsafe {
+            options.create_with_security_attributes_raw(
+                pipe_name,
+                (&raw mut attrs).cast::<c_void>(),
+            )
+        }
+    }
+}
+
 /// Reject empty socket paths, NUL bytes, and parent directory (`..`) traversal
 /// before deriving a deterministic Windows named-pipe endpoint.
 pub fn validate_socket_path(path: &Path) -> io::Result<()> {
@@ -70,7 +216,7 @@ impl Listener {
         options
             .first_pipe_instance(true)
             .reject_remote_clients(true);
-        match options.create(&pipe_name) {
+        match owner_dacl::create_owner_only_pipe(&mut options, &pipe_name) {
             Ok(server) => Ok(Self {
                 pipe_name,
                 current_server: server,
@@ -84,7 +230,7 @@ impl Listener {
                 retry_options
                     .first_pipe_instance(true)
                     .reject_remote_clients(true);
-                let server = retry_options.create(&pipe_name)?;
+                let server = owner_dacl::create_owner_only_pipe(&mut retry_options, &pipe_name)?;
                 Ok(Self {
                     pipe_name,
                     current_server: server,
@@ -101,7 +247,7 @@ impl Listener {
         next_options.reject_remote_clients(true);
         let connected = std::mem::replace(
             &mut self.current_server,
-            next_options.create(&self.pipe_name)?,
+            owner_dacl::create_owner_only_pipe(&mut next_options, &self.pipe_name)?,
         );
 
         Ok((Stream::Server(connected), PipeAddr))
@@ -150,9 +296,11 @@ impl Stream {
         static PAIR_COUNTER: AtomicU64 = AtomicU64::new(0);
         let counter = PAIR_COUNTER.fetch_add(1, Ordering::Relaxed);
         let pipe_name = format!(r"\\.\pipe\zain-pair-{}-{}", std::process::id(), counter);
-        let server = ServerOptions::new()
+        let mut pair_options = ServerOptions::new();
+        pair_options
             .first_pipe_instance(true)
-            .create(&pipe_name)?;
+            .reject_remote_clients(true);
+        let server = owner_dacl::create_owner_only_pipe(&mut pair_options, &pipe_name)?;
         let client = ClientOptions::new().open(&pipe_name)?;
 
         use std::future::Future;

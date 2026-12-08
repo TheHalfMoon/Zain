@@ -12,7 +12,7 @@ fn usd_per_token_str_to_micros_per_mtok(raw: &str) -> Option<u64> {
 }
 
 /// True when an Anthropic service tier value means fast mode. The Anthropic
-/// API spells the latency-optimized tier `auto`; jcode also accepts `priority`
+/// API spells the latency-optimized tier `auto`; zain also accepts `priority`
 /// because `/fast on` is shared with OpenAI.
 fn anthropic_tier_is_fast(service_tier: Option<&str>) -> bool {
     matches!(
@@ -147,7 +147,7 @@ pub fn anthropic_oauth_pricing(model: &str, subscription: Option<&str>) -> Route
 ///
 /// Standard tier, short-context prices. GPT-5.4+/5.5 bill a higher tier for
 /// requests over ~272k input tokens; per-call estimates here use the standard
-/// tier since jcode cannot see the per-request tier split.
+/// tier since zain cannot see the per-request tier split.
 pub fn openai_api_pricing(model: &str) -> Option<RouteCheapnessEstimate> {
     openai_api_pricing_with_tier(model, None)
 }

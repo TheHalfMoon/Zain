@@ -987,8 +987,9 @@ pub fn extract_session_search_snippet(
         let end = ceil_char_boundary(text, end);
 
         let start = text[..start]
-            .rfind(char::is_whitespace)
-            .map(|p| p + 1)
+            .match_indices(char::is_whitespace)
+            .next_back()
+            .map(|(p, ws)| p + ws.len())
             .unwrap_or(start);
         let end = text[end..]
             .find(char::is_whitespace)
@@ -1137,6 +1138,15 @@ mod session_search_tests {
         let text = "αβγ before needle after δεζ";
         let snippet = extract_session_search_snippet(text, text.find("needle"), &query, 12);
         assert!(snippet.contains("needle"));
+
+        let unicode_ws_text = "前ワード\u{3000}αβγ\u{00A0}needle\u{3000}後";
+        let ws_snippet = extract_session_search_snippet(
+            unicode_ws_text,
+            unicode_ws_text.find("needle"),
+            &query,
+            10,
+        );
+        assert!(ws_snippet.contains("needle"));
     }
 
     #[test]

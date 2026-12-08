@@ -457,6 +457,13 @@ export class ZainEngineClient {
     }
 
     for (const raw of frames) {
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        this.handleClose(
+          new ZainEngineClientError("protocol_error", "expected JSON object frame from engine"),
+        );
+        this.transport.close();
+        return;
+      }
       const frame = raw as ServerFrame;
       if (typeof frame.reply_to === "number") {
         const waiter = this.pending.get(frame.reply_to);

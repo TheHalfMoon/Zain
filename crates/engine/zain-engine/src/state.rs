@@ -19,10 +19,10 @@ use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use zain_agent_runtime::InterruptSignal;
 use zain_command_risk::{RiskContext, RiskLevel, assess};
 use zain_harness_api::{
-    ApiEvent, ErrorCode, HistoryMessage, HistoryTool, ModelRouteInfo, RuntimeCommand, ServerFrame,
-    SessionInfo, SessionToolDefinition, ToolConfiguration, TurnStopReason,
+    ApiEvent, ErrorCode, HistoryMessage, HistoryTool, RuntimeCommand, ServerFrame, SessionInfo,
+    SessionToolDefinition, ToolConfiguration, TurnStopReason,
 };
-use zain_plan::{SwarmPlanDefinition, summarize_plan_graph};
+use zain_plan::summarize_plan_graph;
 use zain_swarm::derive_swarm_task_label;
 
 #[derive(Debug, Clone)]
@@ -49,13 +49,45 @@ pub struct ManagedSession {
     pub active_turn_id: Option<u64>,
     pub subscribers: HashMap<u64, mpsc::Sender<ServerFrame>>,
     pub pending_tools: HashMap<String, oneshot::Sender<PendingToolResult>>,
-    pub plan_definition: Option<SwarmPlanDefinition>,
     pub max_context_tokens: Option<usize>,
     pub compaction_count: u64,
     pub autonomy: AutonomousLoopState,
 }
 
 impl ManagedSession {
+    fn new(
+        id: String,
+        conn_id: u64,
+        conn_tx: mpsc::Sender<ServerFrame>,
+        working_dir: Option<String>,
+        system_prompt: Option<String>,
+        now: i64,
+    ) -> Self {
+        let mut subscribers = HashMap::new();
+        subscribers.insert(conn_id, conn_tx);
+        Self {
+            id,
+            parent_session_id: None,
+            agent_label: None,
+            swarm_status: None,
+            working_dir,
+            system_prompt,
+            title: None,
+            archived: false,
+            archived_at_ms: None,
+            updated_at_ms: now,
+            status: "idle".to_string(),
+            history: Vec::new(),
+            tools: ToolConfiguration::default(),
+            interrupt: InterruptSignal::new(),
+            active_turn_id: None,
+            subscribers,
+            pending_tools: HashMap::new(),
+            max_context_tokens: None,
+            compaction_count: 0,
+            autonomy: AutonomousLoopState::default(),
+        }
+    }
     pub fn info(&self) -> SessionInfo {
         let transcript_bytes = serde_json::to_vec(&self.history)
             .map(|b| b.len() as u64)
@@ -91,7 +123,6 @@ impl ManagedSession {
 pub struct EngineState {
     sessions: RwLock<HashMap<String, Arc<Mutex<ManagedSession>>>>,
     swarms: RwLock<HashMap<String, Arc<Mutex<CoordinatorSwarm>>>>,
-    session_model_routes: RwLock<HashMap<String, Vec<ModelRouteInfo>>>,
     counter: std::sync::atomic::AtomicU64,
     turn_counter: std::sync::atomic::AtomicU64,
     tool_counter: std::sync::atomic::AtomicU64,
@@ -118,7 +149,6 @@ impl EngineState {
         Self {
             sessions: RwLock::new(HashMap::new()),
             swarms: RwLock::new(HashMap::new()),
-            session_model_routes: RwLock::new(HashMap::new()),
             counter: std::sync::atomic::AtomicU64::new(1),
             turn_counter: std::sync::atomic::AtomicU64::new(1),
             tool_counter: std::sync::atomic::AtomicU64::new(1),
@@ -162,31 +192,14 @@ impl EngineState {
     ) -> SessionInfo {
         let id = self.next_session_id();
         let now = Self::now_ms();
-        let mut subscribers = HashMap::new();
-        subscribers.insert(conn_id, conn_tx);
-        let session = ManagedSession {
-            id: id.clone(),
-            parent_session_id: None,
-            agent_label: None,
-            swarm_status: None,
+        let session = ManagedSession::new(
+            id.clone(),
+            conn_id,
+            conn_tx,
             working_dir,
             system_prompt,
-            title: None,
-            archived: false,
-            archived_at_ms: None,
-            updated_at_ms: now,
-            status: "idle".to_string(),
-            history: Vec::new(),
-            tools: ToolConfiguration::default(),
-            interrupt: InterruptSignal::new(),
-            active_turn_id: None,
-            subscribers,
-            pending_tools: HashMap::new(),
-            plan_definition: None,
-            max_context_tokens: None,
-            compaction_count: 0,
-            autonomy: AutonomousLoopState::default(),
-        };
+            now,
+        );
         let info = session.info();
         self.sessions
             .write()
@@ -282,31 +295,17 @@ impl EngineState {
         };
         let new_id = self.next_session_id();
         let now = Self::now_ms();
-        let mut subscribers = HashMap::new();
-        subscribers.insert(conn_id, conn_tx);
-        let forked = ManagedSession {
-            id: new_id.clone(),
-            parent_session_id: None,
-            agent_label: None,
-            swarm_status: None,
+        let mut forked = ManagedSession::new(
+            new_id.clone(),
+            conn_id,
+            conn_tx,
             working_dir,
             system_prompt,
-            title,
-            archived: false,
-            archived_at_ms: None,
-            updated_at_ms: now,
-            status: "idle".to_string(),
-            history,
-            tools,
-            interrupt: InterruptSignal::new(),
-            active_turn_id: None,
-            subscribers,
-            pending_tools: HashMap::new(),
-            plan_definition: None,
-            max_context_tokens: None,
-            compaction_count: 0,
-            autonomy: AutonomousLoopState::default(),
-        };
+            now,
+        );
+        forked.title = title;
+        forked.history = history;
+        forked.tools = tools;
         let info = forked.info();
         self.sessions
             .write()
@@ -389,31 +388,17 @@ impl EngineState {
 
     async fn insert_worker_session(&self, spec: NewWorkerSessionSpec<'_>) -> SessionInfo {
         let now = Self::now_ms();
-        let mut subscribers = HashMap::new();
-        subscribers.insert(spec.conn_id, spec.conn_tx);
-        let session = ManagedSession {
-            id: spec.id.clone(),
-            parent_session_id: Some(spec.parent_session_id.to_string()),
-            agent_label: Some(spec.agent_label),
-            swarm_status: Some("ready".to_string()),
-            working_dir: spec.working_dir,
-            system_prompt: spec.system_prompt,
-            title: None,
-            archived: false,
-            archived_at_ms: None,
-            updated_at_ms: now,
-            status: "idle".to_string(),
-            history: Vec::new(),
-            tools: ToolConfiguration::default(),
-            interrupt: InterruptSignal::new(),
-            active_turn_id: None,
-            subscribers,
-            pending_tools: HashMap::new(),
-            plan_definition: None,
-            max_context_tokens: None,
-            compaction_count: 0,
-            autonomy: AutonomousLoopState::default(),
-        };
+        let mut session = ManagedSession::new(
+            spec.id.clone(),
+            spec.conn_id,
+            spec.conn_tx,
+            spec.working_dir,
+            spec.system_prompt,
+            now,
+        );
+        session.parent_session_id = Some(spec.parent_session_id.to_string());
+        session.agent_label = Some(spec.agent_label);
+        session.swarm_status = Some("ready".to_string());
         let info = session.info();
         self.sessions
             .write()
@@ -424,13 +409,6 @@ impl EngineState {
 
     pub async fn get_runtime_info(&self, session_id: &str) -> Option<ApiEvent> {
         let _ = self.get_session(session_id).await?;
-        let routes = self
-            .session_model_routes
-            .read()
-            .await
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default();
         Some(ApiEvent::RuntimeInfo {
             session_id: session_id.to_string(),
             provider: Some("zain-engine-advisory".to_string()),
@@ -438,22 +416,15 @@ impl EngineState {
             reasoning_effort: None,
             auth_method: None,
             account_label: None,
-            routes,
+            routes: Vec::new(),
         })
     }
 
     pub async fn list_models(&self, session_id: &str) -> Option<ApiEvent> {
         let _ = self.get_session(session_id).await?;
-        let models = self
-            .session_model_routes
-            .read()
-            .await
-            .get(session_id)
-            .map(|routes| routes.iter().map(|r| r.model.clone()).collect())
-            .unwrap_or_default();
         Some(ApiEvent::Models {
             session_id: session_id.to_string(),
-            models,
+            models: Vec::new(),
             current: None,
         })
     }
@@ -590,10 +561,10 @@ impl EngineState {
                             }
                         };
                         let swarm_arc = self.get_or_create_swarm(session_id).await;
-                        let (outcome, plan_def) = {
+                        let outcome = {
                             let mut guard = swarm_arc.lock().await;
                             match guard.set_plan(input) {
-                                Ok(res) => (res, guard.plan.plan_definition()),
+                                Ok(res) => res,
                                 Err((code, message)) => {
                                     return ApiEvent::Error { code, message };
                                 }
@@ -601,7 +572,6 @@ impl EngineState {
                         };
                         {
                             let mut coord_guard = coord_session.lock().await;
-                            coord_guard.plan_definition = Some(plan_def);
                             coord_guard.updated_at_ms = Self::now_ms();
                         }
                         ApiEvent::RuntimeCommandResult {
@@ -1295,6 +1265,65 @@ impl EngineState {
         working_dir: Option<String>,
         turn_id: u64,
     ) {
+        // RAII guard ensures active_turn_id / status cannot wedge if this task panics or aborts.
+        struct ActiveTurnGuard {
+            session_arc: Arc<Mutex<ManagedSession>>,
+            session_id: String,
+            turn_id: u64,
+            completed: bool,
+        }
+
+        impl Drop for ActiveTurnGuard {
+            fn drop(&mut self) {
+                if self.completed {
+                    return;
+                }
+                let arc = Arc::clone(&self.session_arc);
+                let session_id = self.session_id.clone();
+                let turn_id = self.turn_id;
+                let cleanup = async move {
+                    let mut guard = arc.lock().await;
+                    if guard.active_turn_id == Some(turn_id) {
+                        guard.active_turn_id = None;
+                        guard.status = "idle".to_string();
+                        guard.pending_tools.clear();
+                        guard.updated_at_ms = EngineState::now_ms();
+                        guard.broadcast(ServerFrame::event(ApiEvent::TurnStopped {
+                            session_id: session_id.clone(),
+                            reason: TurnStopReason::Crash,
+                            message: "turn terminated unexpectedly".to_string(),
+                            provider_stop_reason: None,
+                        }));
+                        guard.broadcast(ServerFrame::event(ApiEvent::SessionStatus {
+                            session_id: session_id.clone(),
+                            status: "idle".to_string(),
+                            pending_soft_interrupts: None,
+                        }));
+                        guard.broadcast(ServerFrame::event(ApiEvent::TurnDone {
+                            session_id,
+                            pending_soft_interrupts: None,
+                        }));
+                    }
+                };
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(cleanup);
+                } else if let Ok(mut guard) = self.session_arc.try_lock()
+                    && guard.active_turn_id == Some(turn_id)
+                {
+                    guard.active_turn_id = None;
+                    guard.status = "idle".to_string();
+                    guard.pending_tools.clear();
+                }
+            }
+        }
+
+        let mut turn_guard = ActiveTurnGuard {
+            session_arc: Arc::clone(&session_arc),
+            session_id: session_id.clone(),
+            turn_id,
+            completed: false,
+        };
+
         if let Some(directive) = parse_tool_directive(&content) {
             let call_id = self.next_call_id();
             let enriched_input = attach_command_risk_advisory(
@@ -1403,51 +1432,39 @@ impl EngineState {
                     message_id: Some(format!("msg-{turn_id}")),
                 }));
             }
-
-            if guard.active_turn_id == Some(turn_id) {
-                guard.active_turn_id = None;
-            }
-            guard.status = "idle".to_string();
-            guard.updated_at_ms = Self::now_ms();
-            guard.broadcast(ServerFrame::event(ApiEvent::SessionStatus {
-                session_id: session_id.clone(),
-                status: "idle".to_string(),
-                pending_soft_interrupts: None,
-            }));
-            guard.broadcast(ServerFrame::event(ApiEvent::TurnDone {
-                session_id,
-                pending_soft_interrupts: None,
-            }));
-            return;
-        }
-
-        // Plain deterministic message (Wave J-3 connects live model providers).
-        let mut guard = session_arc.lock().await;
-        if interrupt.is_set() {
-            guard.broadcast(ServerFrame::event(ApiEvent::TurnStopped {
-                session_id: session_id.clone(),
-                reason: TurnStopReason::Interrupted,
-                message: "turn cancelled".to_string(),
-                provider_stop_reason: None,
-            }));
+            drop(guard);
         } else {
-            let reply = format!("zain-engine acknowledged: {}", content.trim());
-            guard.history.push(HistoryMessage {
-                response_stats: None,
-                role: "assistant".to_string(),
-                content: reply.clone(),
-                tool: None,
-            });
-            guard.broadcast(ServerFrame::event(ApiEvent::TextDelta {
-                session_id: session_id.clone(),
-                text: reply,
-                message_id: Some(format!("msg-{turn_id}")),
-            }));
-            guard.broadcast(ServerFrame::event(ApiEvent::TextDone {
-                session_id: session_id.clone(),
-                message_id: Some(format!("msg-{turn_id}")),
-            }));
+            // Zero-network local engine acknowledges non-tool turns; outbound model calls execute via host ModelGateway.
+            let mut guard = session_arc.lock().await;
+            if interrupt.is_set() {
+                guard.broadcast(ServerFrame::event(ApiEvent::TurnStopped {
+                    session_id: session_id.clone(),
+                    reason: TurnStopReason::Interrupted,
+                    message: "turn cancelled".to_string(),
+                    provider_stop_reason: None,
+                }));
+            } else {
+                let reply = format!("zain-engine acknowledged: {}", content.trim());
+                guard.history.push(HistoryMessage {
+                    response_stats: None,
+                    role: "assistant".to_string(),
+                    content: reply.clone(),
+                    tool: None,
+                });
+                guard.broadcast(ServerFrame::event(ApiEvent::TextDelta {
+                    session_id: session_id.clone(),
+                    text: reply,
+                    message_id: Some(format!("msg-{turn_id}")),
+                }));
+                guard.broadcast(ServerFrame::event(ApiEvent::TextDone {
+                    session_id: session_id.clone(),
+                    message_id: Some(format!("msg-{turn_id}")),
+                }));
+            }
+            drop(guard);
         }
+
+        let mut guard = session_arc.lock().await;
         if guard.active_turn_id == Some(turn_id) {
             guard.active_turn_id = None;
         }
@@ -1462,6 +1479,7 @@ impl EngineState {
             session_id,
             pending_soft_interrupts: None,
         }));
+        turn_guard.completed = true;
     }
 }
 

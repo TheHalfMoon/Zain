@@ -221,7 +221,9 @@ fn expand_known_prefix(raw: &str, ctx: &RiskContext) -> String {
         ] {
             // Case-insensitive match for `%VAR%` and `$env:VAR` (and `USERPROFILE`).
             let matched = if prefix.starts_with('%') || prefix.starts_with("$env:") || *name == "USERPROFILE" {
-                raw.len() >= prefix.len() && raw[..prefix.len()].eq_ignore_ascii_case(&prefix)
+                raw.as_bytes()
+                    .get(..prefix.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
             } else {
                 raw.starts_with(&prefix)
             };
@@ -241,7 +243,11 @@ fn expand_known_prefix(raw: &str, ctx: &RiskContext) -> String {
             ("LOCALAPPDATA", "AppData/Local"),
         ] {
             for prefix in [format!("%{var}%"), format!("$env:{var}")] {
-                if raw.len() >= prefix.len() && raw[..prefix.len()].eq_ignore_ascii_case(&prefix) {
+                if raw
+                    .as_bytes()
+                    .get(..prefix.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+                {
                     let rest = &raw[prefix.len()..];
                     if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
                         return format!("{home_str}/{sub}{rest}");

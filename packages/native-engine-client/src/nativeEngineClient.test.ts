@@ -265,4 +265,25 @@ describe("@thehalfmoon/native-engine-client", () => {
     });
     client.close();
   });
+
+  it("closes cleanly with protocol_error on non-object NDJSON frames", async () => {
+    const transport = new MockDuplexTransport();
+    transport.onSend = (req, push) => {
+      const id = Number(req.id);
+      if (req.req === "hello") {
+        push({ v: 1, reply_to: id, ev: "hello_ok", version: 1, server: "zain-engine/0.1.0" });
+      }
+    };
+    const client = await ZainEngineClient.connect({ transport, authToken: "token-123" });
+    const closedErrors: Array<Error | undefined> = [];
+    client.onClose((err) => {
+      closedErrors.push(err);
+    });
+
+    const pendingPing = client.ping();
+    transport.pushRaw("null\n");
+    await expect(pendingPing).rejects.toMatchObject({ code: "protocol_error" });
+    expect(closedErrors).toHaveLength(1);
+    expect(closedErrors[0]?.message).toContain("expected JSON object frame");
+  });
 });

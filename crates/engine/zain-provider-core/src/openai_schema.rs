@@ -85,7 +85,7 @@ pub fn schema_supports_strict(schema: &Value) -> bool {
         // Branches are held to a stricter bar than properties: a bare `enum`
         // is enough to describe a property, but a combiner branch must name a
         // `type` (OpenAI reports "schema must have a 'type' key"), which is the
-        // same rule the registry-wide sweep already enforces on jcode's own
+        // same rule the registry-wide sweep already enforces on zain's own
         // tools.
         for combiner in ["anyOf", "oneOf", "allOf"] {
             if let Some(Value::Array(branches)) = map.get(combiner)
@@ -675,7 +675,7 @@ mod tests {
     }
 
     /// Issue #711, reproduced independently against master before fixing: four
-    /// constructs from a real MCP catalog that jcode marked `strict: true` and
+    /// constructs from a real MCP catalog that zain marked `strict: true` and
     /// OpenAI then rejected, failing the entire tool catalog.
     ///
     /// Each is legal JSON Schema that Anthropic accepts, so the fix is to fail

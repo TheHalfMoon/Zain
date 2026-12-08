@@ -21,7 +21,12 @@ impl EngineHandle {
     }
 }
 
-pub struct EngineServer;
+fn unknown_session_error(session_id: &str) -> ApiEvent {
+    ApiEvent::Error {
+        code: ErrorCode::UnknownSession,
+        message: format!("unknown session: {session_id}"),
+    }
+}
 
 pub async fn spawn_engine_server(config: EngineConfig) -> io::Result<EngineHandle> {
     if let Some(parent) = config.socket_path.parent()
@@ -396,63 +401,42 @@ async fn dispatch_authenticated_request(
         ApiRequest::AttachSession { session_id } => {
             match state.attach_session(&session_id, conn_id, tx.clone()).await {
                 Some(session) => ApiEvent::Attached { session },
-                None => ApiEvent::Error {
-                    code: ErrorCode::UnknownSession,
-                    message: format!("unknown session: {session_id}"),
-                },
+                None => unknown_session_error(&session_id),
             }
         }
         ApiRequest::DetachSession { session_id } => {
             match state.detach_session(&session_id, conn_id).await {
                 Some(_) => ApiEvent::Ok,
-                None => ApiEvent::Error {
-                    code: ErrorCode::UnknownSession,
-                    message: format!("unknown session: {session_id}"),
-                },
+                None => unknown_session_error(&session_id),
             }
         }
         ApiRequest::ArchiveSession { session_id } => {
             match state.archive_session(&session_id, true).await {
                 Some(_) => ApiEvent::Ok,
-                None => ApiEvent::Error {
-                    code: ErrorCode::UnknownSession,
-                    message: format!("unknown session: {session_id}"),
-                },
+                None => unknown_session_error(&session_id),
             }
         }
         ApiRequest::RestoreSession { session_id } => {
             match state.archive_session(&session_id, false).await {
                 Some(_) => ApiEvent::Ok,
-                None => ApiEvent::Error {
-                    code: ErrorCode::UnknownSession,
-                    message: format!("unknown session: {session_id}"),
-                },
+                None => unknown_session_error(&session_id),
             }
         }
         ApiRequest::ForkSession { session_id } => {
             match state.fork_session(&session_id, conn_id, tx.clone()).await {
                 Some(session) => ApiEvent::SessionForked { session },
-                None => ApiEvent::Error {
-                    code: ErrorCode::UnknownSession,
-                    message: format!("unknown session: {session_id}"),
-                },
+                None => unknown_session_error(&session_id),
             }
         }
         ApiRequest::ConfigureTools { session_id, tools } => {
             match state.configure_tools(&session_id, tools).await {
                 Some(_) => ApiEvent::Ok,
-                None => ApiEvent::Error {
-                    code: ErrorCode::UnknownSession,
-                    message: format!("unknown session: {session_id}"),
-                },
+                None => unknown_session_error(&session_id),
             }
         }
         ApiRequest::ListTools { session_id } => match state.list_tools(&session_id).await {
             Some(tools) => ApiEvent::Tools { session_id, tools },
-            None => ApiEvent::Error {
-                code: ErrorCode::UnknownSession,
-                message: format!("unknown session: {session_id}"),
-            },
+            None => unknown_session_error(&session_id),
         },
         ApiRequest::GetHistory { session_id } => match state.get_history(&session_id).await {
             Some(messages) => ApiEvent::History {
@@ -460,17 +444,11 @@ async fn dispatch_authenticated_request(
                 messages,
                 images: Vec::new(),
             },
-            None => ApiEvent::Error {
-                code: ErrorCode::UnknownSession,
-                message: format!("unknown session: {session_id}"),
-            },
+            None => unknown_session_error(&session_id),
         },
         ApiRequest::Clear { session_id } => match state.clear_history(&session_id).await {
             Some(()) => ApiEvent::Ok,
-            None => ApiEvent::Error {
-                code: ErrorCode::UnknownSession,
-                message: format!("unknown session: {session_id}"),
-            },
+            None => unknown_session_error(&session_id),
         },
         ApiRequest::SendMessage {
             session_id,
@@ -509,10 +487,7 @@ async fn dispatch_authenticated_request(
                 max_context_tokens: resolved_cap,
                 effective_budget,
             },
-            None => ApiEvent::Error {
-                code: ErrorCode::UnknownSession,
-                message: format!("unknown session: {session_id}"),
-            },
+            None => unknown_session_error(&session_id),
         },
         ApiRequest::Compact { session_id } => match state.compact_session(&session_id, None).await
         {
@@ -527,10 +502,7 @@ async fn dispatch_authenticated_request(
                     "compaction skipped (history already within kept tail)".to_string()
                 },
             },
-            None => ApiEvent::Error {
-                code: ErrorCode::UnknownSession,
-                message: format!("unknown session: {session_id}"),
-            },
+            None => unknown_session_error(&session_id),
         },
         ApiRequest::RuntimeCommand {
             session_id,
@@ -544,17 +516,11 @@ async fn dispatch_authenticated_request(
         ApiRequest::GetRuntimeInfo { session_id } => match state.get_runtime_info(&session_id).await
         {
             Some(event) => event,
-            None => ApiEvent::Error {
-                code: ErrorCode::UnknownSession,
-                message: format!("unknown session: {session_id}"),
-            },
+            None => unknown_session_error(&session_id),
         },
         ApiRequest::ListModels { session_id } => match state.list_models(&session_id).await {
             Some(event) => event,
-            None => ApiEvent::Error {
-                code: ErrorCode::UnknownSession,
-                message: format!("unknown session: {session_id}"),
-            },
+            None => unknown_session_error(&session_id),
         },
         ApiRequest::Unknown => ApiEvent::Error {
             code: ErrorCode::UnknownRequest,

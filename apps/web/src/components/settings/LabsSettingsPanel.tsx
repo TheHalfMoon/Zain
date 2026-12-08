@@ -39,8 +39,8 @@ function NativeEngineRow() {
       {...searchableSetting("native-engine")}
       description={
         <>
-          Enable the local-first Rust headless engine daemon (<code>zain-engine</code>) with
-          Core-mediated tool execution, context compaction, and swarm DAG coordination. Inspect live
+          Opt in to the local-first Rust headless engine daemon preview (<code>zain-engine</code>)
+          for Core-mediated tool execution, context compaction, and swarm DAG diagnostics. View
           status in{" "}
           <Link to="/settings/diagnostics" className="underline underline-offset-2">
             Diagnostics

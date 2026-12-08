@@ -13,7 +13,6 @@ import {
 import {
   ZainEngineClient,
   transportEndpoint,
-  waitForEndpointReady,
   type HistoryMessage,
   type RuntimeCommand,
   type ServerFrame,
@@ -163,8 +162,48 @@ interface ActiveTurnState {
   staleReason?: string | undefined;
 }
 
+function hasUnquotedShellBreakout(
+  command: string,
+  shellKind: ResolvedDeskGateShell["kind"],
+): boolean {
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (ch === "\\" && quote !== "'") {
+      if (shellKind !== "cmd" && shellKind !== "powershell" && shellKind !== "pwsh") {
+        i++;
+      }
+      continue;
+    }
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "\0" || ch === "\r" || ch === "\n") return true;
+    if (shellKind === "cmd" && ch === ")") return true;
+    if (
+      (shellKind === "sh" || shellKind === "bash" || shellKind === "zsh") &&
+      (ch === "}" || ch === "#")
+    ) {
+      return true;
+    }
+    if ((shellKind === "pwsh" || shellKind === "powershell") && ch === "#") return true;
+  }
+  return quote !== null;
+}
+
 function wrapOneShotExitCommand(command: string, shellKind: ResolvedDeskGateShell["kind"]): string {
   const trimmed = command.replace(/[\r\n]+$/u, "").trim();
+  if (trimmed.length === 0 || hasUnquotedShellBreakout(trimmed, shellKind)) {
+    throw new NativeEngineError(
+      "verification_failed",
+      "Verification command rejected: empty, multiline, unbalanced quotes, or shell-grouping breakout detected.",
+    );
+  }
   if (shellKind === "pwsh" || shellKind === "powershell") {
     return `$global:LASTEXITCODE = $null; ${trimmed}; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE } elseif ($?) { exit 0 } else { exit 1 }`;
   }
@@ -178,17 +217,31 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function buildSafeEngineChildEnv(
-  hostEnv: NodeJS.ProcessEnv,
-  authToken: string,
-): Record<string, string> {
+const ALLOWLISTED_ENGINE_ENV_KEYS = new Set([
+  "PATH",
+  "Path",
+  "PATHEXT",
+  "SystemRoot",
+  "SYSTEMROOT",
+  "WINDIR",
+  "ComSpec",
+  "COMSPEC",
+  "HOME",
+  "USERPROFILE",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "ZAIN_SCRATCH_DIR",
+]);
+
+function buildSafeEngineChildEnv(hostEnv: NodeJS.ProcessEnv): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(hostEnv)) {
-    if (typeof v === "string") {
-      out[k] = v;
+  for (const key of ALLOWLISTED_ENGINE_ENV_KEYS) {
+    const val = hostEnv[key];
+    if (typeof val === "string" && val.length > 0) {
+      out[key] = val;
     }
   }
-  out.ZAIN_ENGINE_AUTH_TOKEN = authToken;
   return out;
 }
 
@@ -227,29 +280,17 @@ export class NativeEngineService extends Context.Service<
         `zain-engine-${process.pid}-${NodeCrypto.randomBytes(6).toString("hex")}.sock`,
       );
       const endpoint = transportEndpoint(socketPath, platform);
-      const childEnv = buildSafeEngineChildEnv(env, authToken);
+      const childEnv = buildSafeEngineChildEnv(env);
 
       let closed = false;
-      let stdoutTail = "";
-      let readyLineSeen = false;
 
       const handle: ContainedProcessHandle = yield* processHost
         .spawnContained({
           program: enginePath,
-          args: ["--socket", socketPath, "--stdin-watchdog"],
+          args: ["--socket", socketPath, "--stdin-watchdog", "--auth-token-stdin"],
           cwd: NodeOS.tmpdir(),
           env: childEnv,
-          streamEvents: true,
-          onStdout: (chunk) => {
-            stdoutTail += chunk.toString("utf8");
-            const lines = stdoutTail.split(/\r?\n/u);
-            stdoutTail = lines.pop() ?? "";
-            for (const line of lines) {
-              if (line.trim().length > 0 && line.includes('"ready":true')) {
-                readyLineSeen = true;
-              }
-            }
-          },
+          clearEnv: true,
         })
         .pipe(
           Effect.mapError(
@@ -261,6 +302,20 @@ export class NativeEngineService extends Context.Service<
               ),
           ),
         );
+
+      yield* handle.writeStdin(`${authToken}\n`, false).pipe(
+        Effect.mapError(
+          (err) =>
+            new NativeEngineError(
+              "spawn_failed",
+              `failed to deliver auth token to zain-engine over stdin: ${String(err)}`,
+              err,
+            ),
+        ),
+        Effect.tapError(() =>
+          handle.terminate.pipe(Effect.andThen(handle.close.pipe(Effect.ignore)), Effect.ignore),
+        ),
+      );
 
       const cleanupProcessAndSocket = async (connectedClient: ZainEngineClient | null) => {
         closed = true;
@@ -298,34 +353,21 @@ export class NativeEngineService extends Context.Service<
 
       const client: ZainEngineClient = yield* Effect.tryPromise({
         try: () =>
-          waitForEndpointReady(socketPath, { platform, timeoutMs: 8_000, retryDelayMs: 10 }),
+          ZainEngineClient.connect({
+            socketPath,
+            platform,
+            authToken,
+            clientName: "zain-server/0.1.0",
+            connectTimeoutMs: 8_000,
+            requestTimeoutMs: 15_000,
+          }),
         catch: (err) =>
           new NativeEngineError(
-            "spawn_failed",
-            `zain-engine listener did not become ready (${readyLineSeen ? "ready-line" : "no-ready-line"}): ${String(err)}`,
+            "handshake_failed",
+            `failed to connect/authenticate to zain-engine at ${endpoint}: ${String(err)}`,
             err,
           ),
-      }).pipe(
-        Effect.andThen(
-          Effect.tryPromise({
-            try: () =>
-              ZainEngineClient.connect({
-                socketPath,
-                platform,
-                authToken,
-                clientName: "zain-server/0.1.0",
-                requestTimeoutMs: 15_000,
-              }),
-            catch: (err) =>
-              new NativeEngineError(
-                "handshake_failed",
-                `failed to authenticate to zain-engine at ${endpoint}: ${String(err)}`,
-                err,
-              ),
-          }),
-        ),
-        Effect.tapError(() => Effect.promise(() => cleanupProcessAndSocket(null))),
-      );
+      }).pipe(Effect.tapError(() => Effect.promise(() => cleanupProcessAndSocket(null))));
 
       const activeTurns = new Map<string, ActiveTurnState>();
       const grantedSessionIdsByGrantId = new Map<string, Set<string>>();
@@ -344,6 +386,17 @@ export class NativeEngineService extends Context.Service<
       const invalidateAllTurns = (reason: string) => {
         invalidateSessions(null, reason);
       };
+
+      const unsubServiceClose = client.onClose((err) => {
+        closed = true;
+        invalidateAllTurns(`engine_disconnected:${String(err ?? "eof")}`);
+        recordNativeEngineDaemonState({
+          daemonRunning: false,
+          engineBinaryFound: false,
+          coreMediationEnforced: false,
+          fencingEpoch: null,
+        });
+      });
 
       const unregisterGrantInvalidator = registerAdapterGrantInvalidator({
         id: `native-engine:${process.pid}:${NodeCrypto.randomBytes(4).toString("hex")}`,
@@ -381,8 +434,14 @@ export class NativeEngineService extends Context.Service<
 
       yield* Effect.addFinalizer(() =>
         Effect.promise(async () => {
+          unsubServiceClose();
           unregisterGrantInvalidator();
-          recordNativeEngineDaemonState({ daemonRunning: false });
+          recordNativeEngineDaemonState({
+            daemonRunning: false,
+            engineBinaryFound: false,
+            coreMediationEnforced: false,
+            fencingEpoch: null,
+          });
           await cleanupProcessAndSocket(client);
         }),
       );
@@ -554,8 +613,18 @@ export class NativeEngineService extends Context.Service<
                     message: "exec requires non-empty string 'command'",
                   });
                 }
-                // Advisory risk from zain-command-risk is logged/returned strictly as telemetry
-                // and NEVER loosens CorePolicyCompiler, MANDATORY_CRITICAL_SCOPES, or caller.runtimeMode.
+                if (
+                  isPlainRecord(advisoryRisk) &&
+                  (advisoryRisk.is_absolute_deny === true || advisoryRisk.level === "catastrophic")
+                ) {
+                  return yield* new DeskGateError({
+                    code: "core_denied",
+                    message:
+                      "Blocked by escalatory catastrophic command-risk gate (zain-command-risk).",
+                  });
+                }
+                // Non-catastrophic advisory risk from zain-command-risk NEVER loosens
+                // CorePolicyCompiler, MANDATORY_CRITICAL_SCOPES, or caller.runtimeMode.
                 const res = yield* deskGate.startProcess(input.caller, {
                   command: commandVal,
                   timeoutMs: input.toolTimeoutMs,
@@ -718,6 +787,7 @@ export class NativeEngineService extends Context.Service<
         const toolExecutions: MediatedToolExecutionRecord[] = [];
         let accumulatedText = "";
         let stoppedReason: string | undefined;
+        let cancelAndCleanup = () => {};
 
         return yield* Effect.tryPromise({
           try: () =>
@@ -734,21 +804,32 @@ export class NativeEngineService extends Context.Service<
                 );
               }, timeoutMs);
 
-              const finishOk = (val: NativeEngineTurnResult) => {
-                if (settled) return;
-                settled = true;
+              const disposeListeners = () => {
                 clearTimeout(timer);
                 unsubscribe();
                 unsubscribeClose();
+              };
+
+              cancelAndCleanup = () => {
+                if (settled) return;
+                settled = true;
+                turnState.stale = true;
+                turnState.staleReason = "turn fiber interrupted";
+                disposeListeners();
+                void client.cancel(input.sessionId).catch(() => {});
+              };
+
+              const finishOk = (val: NativeEngineTurnResult) => {
+                if (settled) return;
+                settled = true;
+                disposeListeners();
                 resolve(val);
               };
 
               const finishErr = (err: Error) => {
                 if (settled) return;
                 settled = true;
-                clearTimeout(timer);
-                unsubscribe();
-                unsubscribeClose();
+                disposeListeners();
                 reject(err);
               };
 
@@ -839,6 +920,11 @@ export class NativeEngineService extends Context.Service<
               ? err
               : new NativeEngineError("protocol_error", String(err), err),
         }).pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              cancelAndCleanup();
+            }),
+          ),
           Effect.ensuring(
             Effect.sync(() => {
               if (activeTurns.get(input.sessionId) === turnState) {
@@ -891,7 +977,13 @@ export class NativeEngineService extends Context.Service<
             : null;
         const launchCommand =
           resolvedShell !== null
-            ? wrapOneShotExitCommand(rawCommand, resolvedShell.kind)
+            ? yield* Effect.try({
+                try: () => wrapOneShotExitCommand(rawCommand, resolvedShell.kind),
+                catch: (err) =>
+                  err instanceof NativeEngineError
+                    ? err
+                    : new NativeEngineError("verification_failed", String(err), err),
+              })
             : rawCommand;
         const waitTimeoutMs = input.timeoutMs ?? 5_000;
 

@@ -4,7 +4,7 @@
 //! These providers each support *both* a subscription/OAuth login and a direct
 //! API key, so every request needs an explicit "which credential" decision.
 //!
-//! Historically jcode encoded that decision as free-form strings spread across
+//! Historically zain encoded that decision as free-form strings spread across
 //! several overlapping vocabularies:
 //!
 //! | concept              | runtime env (`ZAIN_RUNTIME_PROVIDER`) | route / stable-id    | CLI `--provider` | model prefix     |
@@ -127,7 +127,7 @@ impl AuthRoute {
         Self::new(DualAuthProvider::OpenAI, mode)
     }
 
-    /// Parse a dual-auth token from *any* of jcode's overlapping vocabularies
+    /// Parse a dual-auth token from *any* of zain's overlapping vocabularies
     /// (runtime env, route stable-id, CLI `--provider`, or bare model prefix).
     ///
     /// Returns `None` for tokens that do not pin a dual-auth credential route,

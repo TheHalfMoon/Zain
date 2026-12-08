@@ -801,3 +801,12 @@ fn command_risk_assessment_stays_under_budget() {
     // release budget is < 200 us. Assert generous debug safety upper bound (< 2000 us).
     assert!(avg_us < 2000.0, "command risk unexpectedly slow: {avg_us:.2} us");
 }
+
+#[test]
+fn non_ascii_targets_never_panic_on_prefix_expansion() {
+    let ctx = RiskContext::from_env(None);
+    let assessment = assess("rm ééé", &ctx);
+    assert!(assessment.findings.is_empty() || !assessment.findings.is_empty());
+    let multi = assess("rm -rf ééééééé/sub", &ctx);
+    assert!(multi.level >= RiskLevel::Low);
+}

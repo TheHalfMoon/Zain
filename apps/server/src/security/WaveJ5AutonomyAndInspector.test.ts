@@ -306,6 +306,38 @@ describe("Wave J-5 Core-Gated Autonomous Loop and Inspector", () => {
             }
             expect(NodeFS.existsSync(promoteTarget)).toBe(false);
 
+            // Control 2c-bis (ps-review Security P1): Embedded newline and cmd breakout verification commands MUST fail closed before ProcessHost.
+            for (const maliciousCmd of [
+              `"${process.execPath}" -e "process.exit(1)"\nexit 0`,
+              `"${process.execPath}" -e "process.exit(1)" ) & exit 0 & (`,
+            ]) {
+              const breakoutExit = yield* Effect.exit(
+                runCoreGatedAutonomousLoop({
+                  caller: fullCaller,
+                  threadId: "thread-j5-breakout-verify",
+                  planPath,
+                  baseCommit: "0000000000000000000000000000000000000000",
+                  worktreePath: worktreeDir,
+                  providerKind: "claude",
+                  todos: [
+                    { id: "t1", content: "Completed task", status: "completed", priority: "high" },
+                  ],
+                  initialPrompt: "reject breakout verifier",
+                  verificationCommand: maliciousCmd,
+                  promoteTarget,
+                  promoteContent: "must-not-write-on-breakout",
+                  approveGate: () => Effect.succeed({ approved: true }),
+                }),
+              );
+              expect(breakoutExit._tag).toBe("Failure");
+              if (breakoutExit._tag === "Failure") {
+                const squashed = Cause.squash(breakoutExit.cause);
+                expect(squashed).toBeInstanceOf(NativeEngineError);
+                expect((squashed as NativeEngineError).code).toBe("verification_failed");
+              }
+              expect(NodeFS.existsSync(promoteTarget)).toBe(false);
+            }
+
             // Control 2d (IRP-1 P2 #2): Exhausting iteration budget with incomplete todos MUST fail closed before verification/promotion.
             const incompleteBudgetExit = yield* Effect.exit(
               runCoreGatedAutonomousLoop({

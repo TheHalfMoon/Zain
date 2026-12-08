@@ -23,5 +23,5 @@ pub mod state;
 pub mod swarm;
 
 pub use config::{ConfigError, DEFAULT_MAX_FRAME_BYTES, EngineConfig};
-pub use server::{EngineHandle, EngineServer, spawn_engine_server};
+pub use server::{EngineHandle, spawn_engine_server};
 pub use state::{EngineState, ManagedSession};

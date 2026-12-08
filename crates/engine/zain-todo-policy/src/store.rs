@@ -266,7 +266,17 @@ pub fn apply_effects(home: &Path, session_id: &str, effects: TodoEffects) -> std
             state.review_delivered = true;
             let tmp = path.with_extension("json.tmp");
             std::fs::write(&tmp, serde_json::to_vec(&state)?)?;
-            std::fs::rename(tmp, path)?;
+            #[cfg(windows)]
+            if let Err(err) = std::fs::rename(&tmp, &path) {
+                if err.kind() == std::io::ErrorKind::AlreadyExists || path.exists() {
+                    let _ = std::fs::remove_file(&path);
+                    std::fs::rename(&tmp, &path)?;
+                } else {
+                    return Err(err);
+                }
+            }
+            #[cfg(not(windows))]
+            std::fs::rename(&tmp, &path)?;
         }
     }
     Ok(())

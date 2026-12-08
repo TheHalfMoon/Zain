@@ -405,7 +405,7 @@ mod tests {
     #[test]
     fn classifies_credential_failures() {
         assert!(error_looks_like_credential_failure(
-            "Claude OAuth refresh token was previously rejected by Anthropic and cannot be refreshed. Run `jcode login --provider claude` to mint a fresh token."
+            "Claude OAuth refresh token was previously rejected by Anthropic and cannot be refreshed. Run `zain login --provider claude` to mint a fresh token."
         ));
         assert!(error_looks_like_credential_failure(
             "OpenAI token refresh failed; run /login to re-authenticate: refresh_token_invalidated"

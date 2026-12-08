@@ -56,7 +56,7 @@ impl AnthropicContextMode {
         !matches!(self, AnthropicContextMode::Standard)
     }
 
-    /// Whether jcode should surface a distinct `[1m]` picker alias for this model.
+    /// Whether zain should surface a distinct `[1m]` picker alias for this model.
     /// Only opt-in models benefit, native-1M models already use 1M by default so
     /// a `[1m]` alias would be a redundant duplicate.
     pub fn exposes_1m_alias(self) -> bool {
@@ -169,7 +169,7 @@ pub fn anthropic_thinking_always_on(model: &str) -> bool {
 ///
 /// This matters more than it looks. Adaptive-thinking models spend their output
 /// budget on thinking *and* the visible tool call, so a budget that is too
-/// small truncates mid-tool-call and silently ends an agent turn. jcode used a
+/// small truncates mid-tool-call and silently ends an agent turn. zain used a
 /// flat 32K default for every Claude model, which cut long agentic turns on
 /// models that actually allow 128K.
 pub fn anthropic_max_output_tokens(model: &str) -> u32 {
@@ -206,7 +206,7 @@ pub fn anthropic_max_output_tokens(model: &str) -> u32 {
         return 64_000;
     }
 
-    // Older/unknown generations keep the conservative 32K jcode has always used.
+    // Older/unknown generations keep the conservative 32K zain has always used.
     32_768
 }
 
@@ -389,9 +389,9 @@ pub fn anthropic_reasoning_caps(model: &str) -> AnthropicReasoningCaps {
 
 /// Tool name sent to Anthropic on the OAuth path.
 ///
-/// Jcode used to rename its tools to Claude Code's PascalCase names (`bash` to
+/// Zain used to rename its tools to Claude Code's PascalCase names (`bash` to
 /// `Bash`, `subagent` to `Agent`, ...) on the way out. Live probes on
-/// 2026-11-05 showed OAuth requests with Jcode's own tool names are accepted,
+/// 2026-11-05 showed OAuth requests with Zain's own tool names are accepted,
 /// so tools now go out under their real names. Kept as a function so call
 /// sites don't churn. [`anthropic_map_tool_name_from_oauth`] still accepts the
 /// old PascalCase names, so a model that emits them out of habit, or a resumed
@@ -400,7 +400,7 @@ pub fn anthropic_map_tool_name_for_oauth(name: &str) -> String {
     name.to_string()
 }
 
-/// Map a tool name returned by Anthropic back to Jcode's local name. Accepts
+/// Map a tool name returned by Anthropic back to Zain's local name. Accepts
 /// the legacy Claude Code PascalCase names for compatibility.
 pub fn anthropic_map_tool_name_from_oauth(name: &str) -> String {
     match name {
@@ -608,7 +608,7 @@ mod tests {
     #[test]
     fn max_output_tokens_never_undercut_the_legacy_default() {
         // Regression guard: a per-model budget must never be *smaller* than the
-        // flat 32K default jcode shipped before, or turns that used to fit would
+        // flat 32K default zain shipped before, or turns that used to fit would
         // start truncating.
         for model in ALL_CLAUDE_MODELS {
             assert!(
